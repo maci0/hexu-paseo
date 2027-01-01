@@ -1453,8 +1453,10 @@ export default function contribute(server: PluginServerContext) {
           const dataFile = path.join(home, "plugin-data", id, "saved.json");
           await mkdir(path.dirname(dataFile), { recursive: true });
           await writeFile(dataFile, "saved data");
+          const originalSettings = await stat(settingsFile);
           await service.removePlugin(id);
           expect(await readFile(settingsFile, "utf8")).toBe(savedSettings);
+          expect((await stat(settingsFile)).ino).toBe(originalSettings.ino);
           expect(await readFile(dataFile, "utf8")).toBe("saved data");
           await expect(stat(path.join(home, "plugins", id))).rejects.toMatchObject({
             code: "ENOENT",
@@ -1471,6 +1473,13 @@ export default function contribute(server: PluginServerContext) {
             await expect(sources.describe(id, outside)).rejects.toThrow(
               "outside its managed installation",
             );
+          await expect(
+            service.installSource({ source: `${repository}:${pluginPath}`, id }),
+          ).resolves.toMatchObject({ id, status: "running" });
+          expect(
+            (await service.invokePluginRpc(id, "settings.preferences.read", {}, testOwnerCaller))
+              .output,
+          ).toMatchObject({ status: "ready", values: { message: "keep my settings" } });
         } finally {
           await service.stopAllPlugins();
         }
