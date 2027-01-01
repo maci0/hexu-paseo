@@ -175,9 +175,12 @@ export default function(server) {
     expect(await read(first)).toMatchObject({ values: { enabled: false } });
     await first.installDirectoryPlugin(directory, "other-installation");
     expect(await read(first, "other-installation")).toMatchObject({ values: { enabled: true } });
+    const settingsFile = path.join(daemon.paseoHome, "plugin-settings", "settings-test", "display.json");
+    const saved = await readFile(settingsFile);
     await first.removePlugin("settings-test");
+    expect(await readFile(settingsFile)).toEqual(saved);
     await first.installDirectoryPlugin(directory);
-    expect(await read(first)).toMatchObject({ values: { enabled: true } });
+    expect(await read(first)).toMatchObject({ values: { enabled: false } });
   } catch (error) {
     console.error(await first.getPluginLogs("settings-test"));
     throw error;
