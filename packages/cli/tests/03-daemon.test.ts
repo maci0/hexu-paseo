@@ -139,10 +139,13 @@ try {
     console.log("Test 4: daemon pair --json reports relay disabled");
     const result = await daemonCommand(["pair", "--json"]);
     assert.strictEqual(result.exitCode, 1, "daemon pair --json should require relay consent");
-    const errorLine = result.stderr.split("\n").find((line) => line.startsWith("{"));
-    assert(errorLine, "stderr should include a structured error");
-    const error = JSON.parse(errorLine);
+    const error = JSON.parse(result.stderr);
     assert.strictEqual(error.code, "RELAY_DISABLED", "error should identify relay state");
+    assert.match(
+      error.action,
+      /same command with --relay/,
+      "retry should keep the selected daemon",
+    );
     assert(!result.stdout.includes("#offer="), "output should not include a pairing offer");
     console.log("✓ daemon pair --json reports relay disabled\n");
   }
@@ -370,6 +373,11 @@ try {
       `persisted relay pairing should succeed while stopped: ${pairing.stderr}`,
     );
     const payload = JSON.parse(pairing.stdout);
+    assert.match(
+      pairing.stderr,
+      /Start the selected daemon/,
+      "offline offer should explain when it works",
+    );
     assert.strictEqual(payload.relayEnabled, true, "pairing should preserve persisted relay state");
     assert.match(payload.url, /#offer=/, "pairing should include the offline offer");
     const persistedRelay = await daemonCommand(["config", "get", "daemon.relay.enabled", "--json"]);

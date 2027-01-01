@@ -169,35 +169,34 @@ export async function runPairCommand(options: PairOptions): Promise<void> {
   const offline = target.kind === "instance" && !(await readDaemonInstance(target.home));
   const pairing = await resolveOffer(options.relay === true);
 
-  if (offline)
-    output.writeStderr(
-      `Offline pairing offer. Start with: paseo daemon start --home ${JSON.stringify(target.kind === "instance" ? target.home : "")}\n`,
-    );
-
-  outputPairingResult(pairing, options, output);
+  outputPairingResult(pairing, options, output, offline);
 }
 
 function outputPairingResult(
   pairing: PairingOffer,
   options: PairOptions,
   output: PairCommandOutput,
+  offline: boolean,
 ): void {
   if (!pairing.relayEnabled || !pairing.url) {
+    const action = "Run the same command with --relay to enable relay for this daemon.";
     if (options.json) {
       output.writeStderr(
         `${JSON.stringify({
           code: "RELAY_DISABLED",
           message: "Relay pairing is disabled for this daemon.",
-          action: "Run paseo daemon pair --relay --json to enable it explicitly.",
+          action,
         })}\n`,
       );
     } else {
       output.writeStderr(`${chalk.red("Relay pairing is disabled for this daemon.")}\n`);
-      output.writeStderr(`${chalk.yellow("Run paseo daemon pair --relay to enable it.")}\n`);
+      output.writeStderr(`${chalk.yellow(action)}\n`);
     }
     output.setExitCode(1);
     return;
   }
+
+  if (offline) output.writeStderr("Start the selected daemon before using this pairing offer.\n");
 
   const offer = parseConnectionOfferFromUrl(pairing.url);
   const connectionUri = offer ? serializeRelayConnectionUri({ offer }) : null;
