@@ -531,7 +531,7 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
 
       client = await waitForReplacement(harness, daemonPid);
       const log = readFileSync(logPath, "utf8");
-      const forced = log.indexOf("forcing process tree kill");
+      const forced = log.indexOf("killing only the worker");
       const cleaned = log.indexOf('"msg":"Terminal cleanup finished","when":"before_respawn"');
       const respawned = log.indexOf('"msg":"Spawning worker"', forced);
       expect(forced).toBeGreaterThan(-1);
