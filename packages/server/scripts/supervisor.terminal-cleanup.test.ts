@@ -157,11 +157,9 @@ describe("supervisor terminal cleanup", () => {
     ]);
   }, 30_000);
 
-  test.skipIf(process.platform === "win32")(
-    "a keep-agents restart whose worker hangs leaves the processes it started running",
-    async () => {
-      const result = await runSupervisorWith(
-        `
+  test("a keep-agents restart whose worker hangs leaves its agents running, except on Windows", async () => {
+    const result = await runSupervisorWith(
+      `
       const { spawn } = await import("node:child_process");
       process.on("message", (message) => {
         if (message.type === "paseo:graceful-shutdown" && generation === 2) process.exit(0);
@@ -169,7 +167,9 @@ describe("supervisor terminal cleanup", () => {
       const agentPath = counter + "-agent";
       process.send({ type: "paseo:ready", listen: "endpoint-" + generation, serverId: "srv" });
       if (generation === 1) {
-        const agent = spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+        const agent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], {
+          detached: true, stdio: "ignore",
+        });
         writeFileSync(agentPath, String(agent.pid));
         process.send({ type: "paseo:restart", reason: "test", keepTerminals: true, keepAgents: true });
         setInterval(() => {}, 1000);
@@ -181,13 +181,12 @@ describe("supervisor terminal cleanup", () => {
         ${stopKeeping}
       }
     `,
-        20_000,
-      );
-      expect(result.code, result.output).toBe(0);
-      expect(result.events).toEqual([{ started: 1 }, { started: 2 }, { survived: true }]);
-    },
-    30_000,
-  );
+      20_000,
+    );
+    const survived = process.platform !== "win32";
+    expect(result.code, result.output).toBe(0);
+    expect(result.events).toEqual([{ started: 1 }, { started: 2 }, { survived }]);
+  }, 30_000);
 
   test("a crash restart keeps terminals", async () => {
     const result = await runSupervisorWith(scriptedWorker(`process.exit(1);`, stopKeeping));

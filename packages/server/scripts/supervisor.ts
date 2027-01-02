@@ -344,8 +344,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       exitOptions.keepTerminals === true
         ? Promise.resolve()
         : runTerminalCleanup("supervisor_exit");
-    const agentCleanup =
-      exitOptions.keepAgents === true ? Promise.resolve() : runAgentCleanup();
+    const agentCleanup = exitOptions.keepAgents === true ? Promise.resolve() : runAgentCleanup();
     Promise.all([terminalCleanup, agentCleanup])
       .then(() => options.onSupervisorExit?.())
       .catch((error) => {
@@ -376,8 +375,10 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       if (child !== currentChild) {
         return;
       }
+      // On Windows no agent outlives its worker, so the tree kill has to end them.
+      const onlyWorker = pendingKeepAgents && process.platform !== "win32";
       writeLifecycleLog(
-        pendingKeepAgents
+        onlyWorker
           ? "Worker did not exit after graceful shutdown request; killing only the worker"
           : "Worker did not exit after graceful shutdown request; forcing process tree kill",
         {
@@ -386,7 +387,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
           workerPid: currentChild.pid ?? null,
         },
       );
-      if (pendingKeepAgents) {
+      if (onlyWorker) {
         // The agents it leaves running are its children, so a tree kill would end them too.
         currentChild.kill("SIGKILL");
         return;

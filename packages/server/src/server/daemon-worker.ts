@@ -209,7 +209,11 @@ async function main() {
       );
 
       shutdownPromise = (async () => {
-        const deadlineMs = keepAgents ? STOP_DEADLINE_KEEPING_AGENTS_MS : STOP_DEADLINE_MS;
+        // On Windows no agent outlives the worker, so the supervisor's tree kill has to end them.
+        const deadlineMs =
+          keepAgents && process.platform !== "win32"
+            ? STOP_DEADLINE_KEEPING_AGENTS_MS
+            : STOP_DEADLINE_MS;
         const forceExit = setTimeout(() => {
           logger.warn(
             { signal, reason, ...getProcessDiagnostics() },
