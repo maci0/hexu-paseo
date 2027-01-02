@@ -1,6 +1,6 @@
 # hexu-paseo roadmap
 
-Engineering tracks for `maci0/hexu-paseo` as one supported backend for [hexu](https://github.com/maci0/hexu).
+Engineering tracks for `hexuai/hexu-paseo` as one supported backend for [hexu](https://github.com/hexuai/hexu).
 
 Back to [docs/hexu/README.md](README.md).
 
@@ -32,7 +32,7 @@ Back to [docs/hexu/README.md](README.md).
 ### 4. Retire legacy Bun AOT documentation
 
 - [../bun.md](../bun.md), [../bun-dist.md](../bun-dist.md), and [../bun-desktop.md](../bun-desktop.md) document the earlier `0.19.3` Bun AOT experiment and are still referenced by `scripts/build-bun.ts` and `scripts/build-desktop-bun.ts`.
-- Production native hexu daemon builds use Porffor compilation via `hexu-server` / `maci0/hexu`; remove the archived Bun AOT scripts and docs once those build paths are retired.
+- Production native hexu daemon builds use Porffor compilation via `hexu-server` / `hexuai/hexu`; remove the archived Bun AOT scripts and docs once those build paths are retired.
 
 ## Non-goals
 

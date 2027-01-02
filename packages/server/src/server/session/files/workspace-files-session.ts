@@ -31,6 +31,7 @@ import {
   getDownloadableFileInfo,
   getExplorerFileVersion,
   listDirectoryEntries,
+  readExplorerBinaryTransferChunk,
   readExplorerFile,
   renameExplorerEntry,
   streamExplorerFile,
@@ -299,6 +300,7 @@ export class WorkspaceFilesSession {
             mode,
             directory: null,
             file: null,
+            ...(request.binaryTransfer ? { binaryTransfer: null } : {}),
             error: "cwd is required",
             requestId,
           },
@@ -310,6 +312,36 @@ export class WorkspaceFilesSession {
 
     try {
       this.assertOutsideDaemonState(cwd, requestedPath);
+      if (request.binaryTransfer) {
+        if (mode !== "file") throw new Error("Artifact transfer requires file mode");
+        const binaryTransfer = await readExplorerBinaryTransferChunk(
+          { root: cwd, relativePath: requestedPath },
+          request.binaryTransfer,
+          (resolvedPath) => {
+            this.assertOutsideDaemonState(resolvedPath, ".");
+            if (this.host.isFileReadAllowed && !this.host.isFileReadAllowed(resolvedPath)) {
+              throw new Error("Artifact access denied");
+            }
+          },
+        );
+        this.host.emit(
+          {
+            type: "file_explorer_response",
+            payload: {
+              cwd,
+              path: requestedPath,
+              mode,
+              directory: null,
+              file: null,
+              binaryTransfer,
+              error: null,
+              requestId,
+            },
+          },
+          source,
+        );
+        return;
+      }
       if (mode === "list") {
         const directory = await listDirectoryEntries({
           root: cwd,

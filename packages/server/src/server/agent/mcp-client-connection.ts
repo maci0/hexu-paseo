@@ -8,6 +8,7 @@ import { applyLaunchWrap, type LaunchWrap } from "../../utils/launch-wrap.js";
 interface McpClientSdk {
   Client: typeof import("@modelcontextprotocol/sdk/client/index.js").Client;
   SSEClientTransport: typeof import("@modelcontextprotocol/sdk/client/sse.js").SSEClientTransport;
+  SseError: typeof import("@modelcontextprotocol/sdk/client/sse.js").SseError;
   StdioClientTransport: typeof import("@modelcontextprotocol/sdk/client/stdio.js").StdioClientTransport;
   StreamableHTTPClientTransport: typeof import("@modelcontextprotocol/sdk/client/streamableHttp.js").StreamableHTTPClientTransport;
   StreamableHTTPError: typeof import("@modelcontextprotocol/sdk/client/streamableHttp.js").StreamableHTTPError;
@@ -26,6 +27,7 @@ function loadMcpClientSdk(): Promise<McpClientSdk> {
   ]).then(([clientMod, sseMod, stdioMod, httpMod, typesMod]) => ({
     Client: clientMod.Client,
     SSEClientTransport: sseMod.SSEClientTransport,
+    SseError: sseMod.SseError,
     StdioClientTransport: stdioMod.StdioClientTransport,
     StreamableHTTPClientTransport: httpMod.StreamableHTTPClientTransport,
     StreamableHTTPError: httpMod.StreamableHTTPError,
@@ -72,17 +74,43 @@ export async function connectMcpServer(input: ConnectMcpServerInput): Promise<Mc
   return createConnection(input, client, tools, sdk);
 }
 
+export async function inspectMcpServer<T>(
+  input: ConnectMcpServerInput,
+  inspect: (client: Client) => Promise<T>,
+) {
+  const [sdk, { UnauthorizedError }] = await Promise.all([
+    loadMcpClientSdk(),
+    import("@modelcontextprotocol/sdk/client/auth.js"),
+  ]);
+  const client = createClient(input, sdk);
+  try {
+    const details = await withDeadline(
+      (async () => {
+        await client.connect(createTransport(input, sdk, "error"));
+        return inspect(client);
+      })(),
+      SERVER_TIMEOUT_MS,
+      () => new Error("MCP connection timed out"),
+    );
+    return { status: "connected" as const, details };
+  } catch (error) {
+    const unauthorized =
+      error instanceof UnauthorizedError ||
+      ((error instanceof sdk.StreamableHTTPError || error instanceof sdk.SseError) &&
+        error.code === 401);
+    return {
+      status: unauthorized ? ("authorization_required" as const) : ("connection_failed" as const),
+    };
+  } finally {
+    await terminate(client, sdk);
+  }
+}
+
 async function openClient(
   input: ConnectMcpServerInput,
   sdk: McpClientSdk,
 ): Promise<{ client: Client; tools: McpClientTool[] }> {
-  const client = new sdk.Client(
-    { name: input.clientName, version: "1.0.0" },
-    // The SDK's default validator is ajv, which a Porffor binary cannot run.
-    process.versions.v8 === "0.0.0"
-      ? { jsonSchemaValidator: interpretingMcpJsonSchemaValidator }
-      : undefined,
-  );
+  const client = createClient(input, sdk);
   try {
     // The SDK times out only the `initialize` request, not the `initialized` notification after it.
     return await withDeadline(
@@ -99,6 +127,16 @@ async function openClient(
     await client.close().catch(() => undefined);
     throw error;
   }
+}
+
+function createClient(input: ConnectMcpServerInput, sdk: McpClientSdk) {
+  return new sdk.Client(
+    { name: input.clientName, version: "1.0.0" },
+    // The SDK's default validator is ajv, which a Porffor binary cannot run.
+    process.versions.v8 === "0.0.0"
+      ? { jsonSchemaValidator: interpretingMcpJsonSchemaValidator }
+      : undefined,
+  );
 }
 
 function createConnection(
@@ -201,7 +239,11 @@ async function withDeadline<T>(
   }
 }
 
-function createTransport({ config, cwd, env, wrap }: ConnectMcpServerInput, sdk: McpClientSdk) {
+function createTransport(
+  { config, cwd, env, wrap }: ConnectMcpServerInput,
+  sdk: McpClientSdk,
+  redirect?: "error",
+) {
   if (config.type === "stdio") {
     const launch = applyLaunchWrap({ command: config.command, args: config.args ?? [] }, wrap);
     return new sdk.StdioClientTransport({
@@ -214,14 +256,14 @@ function createTransport({ config, cwd, env, wrap }: ConnectMcpServerInput, sdk:
   }
   if (config.type === "http") {
     return new sdk.StreamableHTTPClientTransport(new URL(config.url), {
-      requestInit: { headers: config.headers },
+      requestInit: { headers: config.headers, redirect },
     });
   }
   return new sdk.SSEClientTransport(new URL(config.url), {
-    requestInit: { headers: config.headers },
+    requestInit: { headers: config.headers, redirect },
     eventSourceInit: {
       fetch: (url, init) =>
-        fetch(url, { ...init, headers: { ...init?.headers, ...config.headers } }),
+        fetch(url, { ...init, redirect, headers: { ...init?.headers, ...config.headers } }),
     },
   });
 }

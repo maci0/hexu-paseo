@@ -41,6 +41,13 @@ jobs:
         with:
           node-version: '22'
           cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+      - name: Ensure Ruby for release workflow checks
+        shell: bash
+        run: |
+          if ! command -v ruby >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ruby
+          fi
       - name: Configure persistent local caches (self-hosted sortie)
         if: runner.environment == 'self-hosted'
         shell: bash
@@ -164,6 +171,13 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Ensure origin/main ref for worktree tests
         run: git update-ref refs/remotes/origin/main HEAD
+      - name: Ensure GitHub CLI for server tests
+        shell: bash
+        run: |
+          if ! command -v gh >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gh
+          fi
       - name: Install workspace dependencies
         run: >-
           node scripts/npm-retry.mjs ci --include-workspace-root
@@ -175,6 +189,18 @@ jobs:
         run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code opencode-ai
       - name: Build server and CLI
         run: npm run build:server
+      - name: Check out the dual-role Alias guest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/paseo-alias
+          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          path: .scratch/alias
+          persist-credentials: false
+      - name: Verify Alias settings and watches through the Wasm host
+        working-directory: packages/server
+        run: |
+          HEXU_WASM_ALIAS="$GITHUB_WORKSPACE/.scratch/alias" \
+            ../../node_modules/.bin/vitest run src/server/plugins/wasm-server-examples.e2e.test.ts -t "alias shares"
       - name: Run CLI unit tests
         run: npm run test:unit --workspace=@getpaseo/cli
       - name: Run server unit tests

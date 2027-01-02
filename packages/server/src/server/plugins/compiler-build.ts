@@ -463,12 +463,21 @@ async function resolveEntryPaths(directory: string): Promise<{
   );
 }
 
-export async function compileDirectoryPlugin(
+export async function resolveDirectoryPlugin(
   directory: string,
   version: string,
   builtinId?: string,
 ) {
   const manifest = await readDaemonPluginManifest({ directory, version, builtinId });
-  const bundles = await compilePlugin(await resolveEntryPaths(directory));
+  return { manifest, entries: await resolveEntryPaths(directory) };
+}
+
+export async function compileDirectoryPlugin(
+  directory: string,
+  version: string,
+  builtinId?: string,
+) {
+  const { manifest, entries } = await resolveDirectoryPlugin(directory, version, builtinId);
+  const bundles = await compilePlugin(entries);
   return { ...bundles, manifest };
 }

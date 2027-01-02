@@ -1,6 +1,6 @@
 # hexu-paseo architecture
 
-`hexu-paseo` is the first backend for [hexu](https://github.com/maci0/hexu). It follows upstream [Paseo](https://github.com/getpaseo/paseo) `v0.23.2` on branch `0.23.2-tp` and owns the daemon runtime, protocol schemas, provider adapters, MCP server, terminal workers, and relay client.
+`hexu-paseo` is the first backend for [hexu](https://github.com/hexuai/hexu). It follows upstream [Paseo](https://github.com/getpaseo/paseo) `v0.23.2` on branch `0.23.2-tp` and owns the daemon runtime, protocol schemas, provider adapters, MCP server, terminal workers, and relay client.
 
 Back to [docs/hexu/README.md](README.md).
 
@@ -19,11 +19,11 @@ flowchart LR
     gateway <-->|Private loopback TCP| worker
 ```
 
-The `hexu-server-v1.0.0` release tag versions the gateway bundle independently of the `hexu-paseo-v*` backend releases. See the [server architecture](https://github.com/maci0/hexu-server/blob/main/docs/architecture.md) for gateway transports, process supervision, and the backend interface used to add future backends. See the [platform architecture](https://github.com/maci0/hexu/blob/main/docs/architecture.md) for repository and release ownership.
+The `hexu-server-v1.0.0` release tag versions the gateway bundle independently of the `hexu-paseo-v*` backend releases. See the [server architecture](https://github.com/hexuai/hexu-server/blob/main/docs/architecture.md) for gateway transports, process supervision, and the backend interface used to add future backends. See the [platform architecture](https://github.com/hexuai/hexu/blob/main/docs/architecture.md) for repository and release ownership.
 
 ## Naming and interop boundaries
 
-hexu uses hexu names for hexu-owned executables and paths, while keeping upstream Paseo names strictly at protocol, package, and runtime interop boundaries (per [maci0/hexu-brand](https://github.com/maci0/hexu-brand)):
+hexu uses hexu names for hexu-owned executables and paths, while keeping upstream Paseo names strictly at protocol, package, and runtime interop boundaries (per [hexuai/hexu-brand](https://github.com/hexuai/hexu-brand)):
 
 | Boundary | hexu-owned naming | Preserved Paseo interop |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ Fork additions stay localized to server, protocol, plugin, and skill seams so up
 
 ## Protocol compatibility contract
 
-In Hexu 1.0, `hexu-paseo` continues to own the Paseo service identity, device pairing and admission, and end-to-end encrypted relay transport. The backend handles the wire protocol and application requests. See the [platform roadmap](https://github.com/maci0/hexu/blob/main/docs/roadmap.md) for planned host services and backend evolution in 1.1 and later.
+In Hexu 1.0, `hexu-paseo` continues to own the Paseo service identity, device pairing and admission, and end-to-end encrypted relay transport. The backend handles the wire protocol and application requests. See the [platform roadmap](https://github.com/hexuai/hexu/blob/main/docs/roadmap.md) for planned host services and backend evolution in 1.1 and later.
 
 Every protocol change in [packages/protocol/](../../packages/protocol/) must follow [../protocol-compatibility.md](../protocol-compatibility.md):
 

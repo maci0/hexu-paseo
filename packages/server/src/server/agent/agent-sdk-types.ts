@@ -327,6 +327,8 @@ export interface AgentSlashCommand {
 }
 
 export interface ListImportableSessionsOptions {
+  /** Explicit, unscoped history review. Never used for project suggestions. */
+  review?: boolean;
   /** Aborts provider work when the caller stops waiting for a listing. */
   signal?: AbortSignal;
   providerOptions?: ProviderOptions;
@@ -346,6 +348,12 @@ export interface ListImportableSessionsOptions {
 }
 
 export interface ImportableProviderSession {
+  partial?: string;
+  skipped?: string;
+  model?: string;
+  tiny?: boolean;
+  missingFolder?: boolean;
+  alreadyImported?: boolean;
   providerHandleId: string;
   cwd: string;
   title: string | null;

@@ -5,6 +5,7 @@ import type {
   StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
 
+import { compactToolInputSchema, registerToolSchemaLookup } from "../../mcp/lazy-tools.js";
 import { addModelVisibleStructuredContent } from "./tools/paseo-tool-serialization.js";
 import type { PaseoToolCatalog, PaseoToolResult } from "./tools/types.js";
 
@@ -42,9 +43,12 @@ function createProgressNotifier(context?: McpToolContext): (() => void) | undefi
 export function createPaseoMcpServer(
   catalog: PaseoToolCatalog,
   info: { name: string; version: string },
+  options?: { lazyTools?: boolean },
 ): McpServer {
   // Declaring the capability up front keeps tools/list answering with an empty list.
   const server = new McpServer(info, { capabilities: { tools: {} } });
+
+  const lazyTools = options?.lazyTools && registerToolSchemaLookup(server, catalog);
 
   for (const tool of catalog.tools.values()) {
     server.registerTool(
@@ -56,7 +60,9 @@ export function createPaseoMcpServer(
         // its input schema through the `zod/v4` core entry. Both are the same zod
         // runtime, but the two entry points carry distinct type identities, so a
         // single narrowing cast is required at this boundary.
-        inputSchema: tool.inputSchema as StandardSchemaWithJSON,
+        inputSchema: lazyTools
+          ? compactToolInputSchema(tool)
+          : (tool.inputSchema as StandardSchemaWithJSON),
         ...(tool.alwaysLoad ? { _meta: { "anthropic/alwaysLoad": true } } : {}),
       },
       async (args: unknown, context?: McpToolContext) =>

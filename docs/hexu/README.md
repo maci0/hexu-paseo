@@ -1,6 +1,6 @@
 # hexu-paseo documentation
 
-`hexu-paseo` is the first backend for [hexu](https://github.com/maci0/hexu). Branch `0.23.2-tp` follows upstream [Paseo](https://github.com/getpaseo/paseo) `v0.23.2` and supplies agent orchestration, terminal sessions, voice, plugins, and the client protocol.
+`hexu-paseo` is the first backend for [hexu](https://github.com/hexuai/hexu). Branch `0.23.2-tp` follows upstream [Paseo](https://github.com/getpaseo/paseo) `v0.23.2` and supplies agent orchestration, terminal sessions, voice, plugins, and the client protocol.
 
 In Hexu 1.0, the `hexu-server` gateway runs the bundled `hexu-paseo-daemon` as a sibling process. Non-daemon subcommands use the bundled `hexu-paseo` CLI. The gateway bundle uses its own release tag, `hexu-server-v1.0.0`. See the [backend architecture](architecture.md) for the process and protocol boundaries.
 
@@ -65,4 +65,4 @@ Upstream internal docs in `docs/` remain the single source of truth for shared P
 | Terminals and ops | [terminal](../terminal.md), [development](../development.md), [testing](../testing.md), [coding-standards](../coding-standards.md), [release](../release.md) |
 | Legacy 0.19.3 Bun AOT notes | [bun](../bun.md), [bun-dist](../bun-dist.md), [bun-desktop](../bun-desktop.md) (archived experiment; superseded by Porffor builds via `hexu-server`) |
 
-For hexu naming, logo, and voice standards, see [maci0/hexu-brand](https://github.com/maci0/hexu-brand).
+For hexu naming, logo, and voice standards, see [hexuai/hexu-brand](https://github.com/hexuai/hexu-brand).

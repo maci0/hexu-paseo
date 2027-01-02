@@ -3325,6 +3325,7 @@ export class TurbopaseoServerSession {
         return true;
       }
       case "file_explorer_response": {
+        if (payload.binaryTransfer !== undefined) break;
         w.u8(TP_S2C.FILE_EXPLORER_RESP);
         const isFile = payload.mode === "file";
         let flags = isFile ? 1 : 0;

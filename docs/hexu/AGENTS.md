@@ -1,4 +1,4 @@
-# Hexu backend rules (`maci0/hexu-paseo`)
+# Hexu backend rules (`hexuai/hexu-paseo`)
 
 This repository is the `hexu-paseo` backend fork, synced daily from upstream `getpaseo/paseo`. Keep hexu-owned documentation isolated under `docs/hexu/` so upstream syncs stay conflict-free.
 

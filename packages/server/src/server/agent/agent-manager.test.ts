@@ -21,6 +21,7 @@ import {
   AgentManagerShuttingDownError,
   commandMayHaveChangedExternalState,
   type AgentManagerEvent,
+  type AgentManagerOptions,
   type ManagedAgent,
 } from "./agent-manager.js";
 import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
@@ -20085,7 +20086,10 @@ function launchWrapPluginSessions(wrap: () => TestLaunchWrap | undefined) {
   return { sessions, failedLaunches };
 }
 
-function createLaunchWrapManager(client: LaunchWrapRecordingClient) {
+function createLaunchWrapManager(
+  client: LaunchWrapRecordingClient,
+  workspaceSandbox?: AgentManagerOptions["workspaceSandbox"],
+) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-launch-wrap-"));
   onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -20096,9 +20100,31 @@ function createLaunchWrapManager(client: LaunchWrapRecordingClient) {
     registry: storage,
     logger,
     pluginSessions: sessions,
+    workspaceSandbox,
   });
   return { manager, storage, workdir, failedLaunches, hook };
 }
+
+test("workspace shadows require a wrap-capable provider only in the matching workspace", async () => {
+  const client = new LaunchWrapRecordingClient(false);
+  const { manager, workdir } = createLaunchWrapManager(client, {
+    hasShadows: (id) => id === "wks_private",
+    prepareLaunch: async () => ({ env: {}, backend: "none", wrap: ["/usr/bin/bwrap"] }),
+  });
+  const config = { provider: "codex", cwd: workdir } as const;
+  await expect(
+    manager.createAgent(config, undefined, { workspaceId: "wks_private" }),
+  ).rejects.toMatchObject({ code: "launch_wrap_unsupported" });
+  expect(client.calls.create).toBe(0);
+  const other = await manager.createAgent(config, undefined, { workspaceId: "wks_other" });
+  expect(client.launchContexts[0]?.wrap).toBeUndefined();
+  await manager.closeAgent(other.id);
+
+  client.supportsLaunchWrap = true;
+  const scoped = await manager.createAgent(config, undefined, { workspaceId: "wks_private" });
+  expect(client.launchContexts[1]?.wrap).toEqual(["/usr/bin/bwrap"]);
+  await manager.closeAgent(scoped.id);
+});
 
 test("a wrapped open rejects on every path for a provider that does not apply wraps", async () => {
   const client = new LaunchWrapRecordingClient(false);
