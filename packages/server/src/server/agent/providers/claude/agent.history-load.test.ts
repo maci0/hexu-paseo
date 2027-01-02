@@ -15,7 +15,11 @@ import type { ClaudeRewindSdk } from "./rewind.js";
 import { ClaudeAgentClient } from "./agent.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 import { withClaudeReplayHistory } from "./transcript-history.js";
-import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
+import type {
+  AgentResumeSessionOptions,
+  AgentSession,
+  AgentStreamEvent,
+} from "../../agent-sdk-types.js";
 import type { ClaudeQueryFactory } from "./query.js";
 import { collectSessionTurnEvents } from "../test-utils/session-stream-adapter.js";
 
@@ -35,6 +39,11 @@ interface LogRecord {
   err?: { message?: string };
 }
 
+const todoLists = (events: readonly AgentStreamEvent[]) =>
+  events.flatMap((event) =>
+    event.type === "timeline" && event.item.type === "todo" ? [event.item.items] : [],
+  );
+
 describe("ClaudeAgentSession persisted history load", () => {
   let tempRoot: string;
   let cwd: string;
@@ -44,6 +53,7 @@ describe("ClaudeAgentSession persisted history load", () => {
   async function resume(
     queryFactory?: ClaudeQueryFactory,
     rewindSdk?: ClaudeRewindSdk,
+    options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const client = new ClaudeAgentClient({
       logger: pino({ level: "info" }, { write: (line: string) => records.push(JSON.parse(line)) }),
@@ -56,15 +66,24 @@ describe("ClaudeAgentSession persisted history load", () => {
       resolveVersion: async () => "2.1.220",
       rewindSdk,
     });
-    return client.resumeSession({ provider: "claude", sessionId: SESSION_ID }, { cwd });
+    return client.resumeSession(
+      { provider: "claude", sessionId: SESSION_ID },
+      { cwd },
+      undefined,
+      options,
+    );
   }
 
   function replyFactory(text: string, messageId = "live-reply"): ClaudeQueryFactory {
+    return scriptedQuery([
+      { type: "assistant", uuid: messageId, message: { content: text } },
+      { type: "result", subtype: "success", total_cost_usd: 0 },
+    ]);
+  }
+
+  function scriptedQuery(output: readonly unknown[]): ClaudeQueryFactory {
     return (() => {
-      const messages = [
-        { type: "assistant", uuid: messageId, message: { content: text } },
-        { type: "result", subtype: "success", total_cost_usd: 0 },
-      ];
+      const messages = [...output];
       return {
         async next() {
           const value = messages.shift();
@@ -101,6 +120,68 @@ describe("ClaudeAgentSession persisted history load", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     rmSync(tempRoot, { recursive: true, force: true });
+  });
+
+  describe("when the caller already stores the history", () => {
+    const toolUse = (uuid: string, id: string, name: string, input: unknown) => ({
+      type: "assistant",
+      uuid,
+      message: { content: [{ type: "tool_use", id, name, input }] },
+    });
+    const toolResult = (uuid: string, id: string, content: unknown, toolUseResult?: unknown) => ({
+      type: "user",
+      uuid,
+      message: { content: [{ type: "tool_result", tool_use_id: id, content }] },
+      toolUseResult,
+    });
+    const writeTranscript = () => {
+      const image = Buffer.from("screenshot".repeat(1000)).toString("base64");
+      const source = { type: "base64", media_type: "image/png", data: image };
+      mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+      writeFileSync(
+        transcriptPath(),
+        [
+          { type: "user", uuid: "prompt", message: { content: "Question" } },
+          toolUse("a1", "create", "TaskCreate", { subject: "Ship it" }),
+          toolResult("u1", "create", "ok", { task: { id: "1", subject: "Ship it" } }),
+          toolUse("a2", "shot", "Read", { file_path: "/tmp/shot.png" }),
+          toolResult("u2", "shot", [{ type: "image", source }], { file: { base64: image } }),
+          toolUse("a3", "open", "Bash", { command: "sleep 60" }),
+        ]
+          .map((record) => JSON.stringify(record) + "\n")
+          .join(""),
+      );
+    };
+    const stored = { historyStored: true };
+
+    test("streamHistory still replays everything a full resume does", async () => {
+      writeTranscript();
+      const full = await resume();
+      const deferred = await resume(undefined, undefined, stored);
+      const expected = await Array.fromAsync(full.streamHistory());
+
+      expect(JSON.stringify(expected)).toContain("![Image](");
+      expect(JSON.stringify(expected)).toContain("sleep 60");
+      expect(await Array.fromAsync(deferred.streamHistory())).toEqual(expected);
+      await full.close();
+      await deferred.close();
+    });
+
+    test("a live turn continues the task list from the transcript", async () => {
+      writeTranscript();
+      const messages = [
+        toolUse("a4", "update", "TaskUpdate", { taskId: "1", status: "completed" }),
+        { ...toolResult("u4", "update", "ok"), tool_use_result: { success: true, taskId: "1" } },
+        { type: "result", subtype: "success", total_cost_usd: 0 },
+      ];
+      const session = await resume(scriptedQuery(messages), undefined, stored);
+      const events = await collectSessionTurnEvents(session, "Finish it");
+
+      expect(todoLists(events)).toEqual([
+        [expect.objectContaining({ text: "Ship it", status: "completed" })],
+      ]);
+      await session.close();
+    });
   });
 
   test("drops history nobody replayed after a resume and reads it again on demand", async () => {

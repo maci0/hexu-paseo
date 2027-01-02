@@ -158,6 +158,8 @@ ALTER TABLE timeline_scopes ADD COLUMN active_segment_start_seq INTEGER NOT NULL
 const PROMPT_MESSAGE_ID = "json_extract(row, '$.item.messageId')";
 const RETAINED_PROMPT_ID = `coalesce(json_extract(row, '$.providerMessageId'), ${PROMPT_MESSAGE_ID})`;
 const ACTIVE_PROMPT = "retired_by IS NULL AND item_type = 'user_message'";
+const RUNNING_TOOL_CALL =
+  "retired_by IS NULL AND item_type = 'tool_call' AND json_extract(row, '$.item.status') = 'running'";
 
 /** The timeline store's schema in the daemon database. */
 export const timelineSchema: SchemaModule = {
@@ -205,6 +207,13 @@ export const timelineSchema: SchemaModule = {
     },
     // Earlier masks describe unbounded text, and some a different entity decoding.
     { up: (sql) => sql.exec("DELETE FROM timeline_search_pages") },
+    {
+      up: (sql) =>
+        sql.exec(
+          `CREATE INDEX timeline_rows_running_tool ON timeline_rows
+           (scope_id, seq_start) WHERE ${RUNNING_TOOL_CALL}`,
+        ),
+    },
   ],
 };
 
@@ -267,6 +276,12 @@ export const ROWS_AFTER_UNBOUNDED_SQL =
 export const ROWS_AFTER_SQL =
   `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
   "AND seq_start > ? ORDER BY seq_start ASC LIMIT ?";
+
+// Every turn end runs this. SQLite prefers `timeline_rows_type` when it may choose, which parses the
+// JSON of every tool call in the conversation.
+export const RUNNING_TOOL_CALLS_SQL =
+  "SELECT seq_start, item_type, row FROM timeline_rows INDEXED BY timeline_rows_running_tool " +
+  `WHERE scope_id = ? AND ${RUNNING_TOOL_CALL}`;
 
 const TRUNCATED_TEXT_MARKER_SEQ = Number.MAX_SAFE_INTEGER;
 
@@ -981,17 +996,9 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
       if (!record) return [];
       const records =
         options?.turnId === undefined
-          ? sql.all<RowRecord>(
-              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-                "AND item_type = 'tool_call' AND json_extract(row, '$.item.status') = 'running' " +
-                "ORDER BY seq_start",
-              record.id,
-            )
+          ? sql.all<RowRecord>(RUNNING_TOOL_CALLS_SQL + " ORDER BY seq_start", record.id)
           : sql.all<RowRecord>(
-              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-                "AND turn_id = ? AND item_type = 'tool_call' " +
-                "AND json_extract(row, '$.item.status') = 'running' " +
-                "ORDER BY seq_start",
+              RUNNING_TOOL_CALLS_SQL + " AND turn_id = ? ORDER BY seq_start",
               record.id,
               options.turnId,
             );

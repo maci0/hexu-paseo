@@ -3619,6 +3619,7 @@ export class AgentManager {
     const currentResumeOptions: AgentResumeSessionOptions = {
       purpose,
       ...(authoritativeConfig ? { authoritativeConfig: true } : {}),
+      historyStored: await this.hasStoredHistory(resolvedAgentId),
     };
 
     const launchEnv = record?.launchEnv;
