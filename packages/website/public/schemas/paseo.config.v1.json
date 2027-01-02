@@ -820,11 +820,7 @@
             },
             {
               "type": "string",
-              "enum": [
-                "off",
-                "prompt",
-                "auto"
-              ]
+              "enum": ["off", "prompt", "auto"]
             }
           ]
         },

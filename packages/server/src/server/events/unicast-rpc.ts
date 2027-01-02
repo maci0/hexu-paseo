@@ -230,7 +230,10 @@ export class UnicastRpcRouter {
     };
 
     if (this.closed) {
-      return rejectImmediate("router_closed", `Router closed before dispatching ${target}.${method}`);
+      return rejectImmediate(
+        "router_closed",
+        `Router closed before dispatching ${target}.${method}`,
+      );
     }
 
     // Skip work immediately if already cancelled before dispatch.
@@ -330,10 +333,7 @@ export class UnicastRpcRouter {
         resolve(value);
       };
 
-      const finishErr = (
-        code: Exclude<UnicastRpcTerminalReason, "completed">,
-        message: string,
-      ) => {
+      const finishErr = (code: Exclude<UnicastRpcTerminalReason, "completed">, message: string) => {
         if (settled) return;
         settled = true;
         const effectiveCode: Exclude<UnicastRpcTerminalReason, "completed"> =
@@ -348,7 +348,9 @@ export class UnicastRpcRouter {
             : code;
         const err = new UnicastRpcError(
           effectiveCode,
-          effectiveCode === "outcome_unknown" ? `${message} (outcome unknown after side effect)` : message,
+          effectiveCode === "outcome_unknown"
+            ? `${message} (outcome unknown after side effect)`
+            : message,
           effectiveCode === "outcome_unknown" ? code : undefined,
         );
         controller.abort(err);

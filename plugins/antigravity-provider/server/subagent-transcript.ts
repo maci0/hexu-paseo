@@ -24,7 +24,8 @@ export const SWARM_BOARD_WAKE_RE = /<SYSTEM_MESSAGE>\s*\[board\]\s+the latest me
 export const SWARM_MODEL_SWITCH_RE =
   /<SYSTEM_MESSAGE>\s*(?:You switched|[^\r\n]+?\bswitched you) to the model\b/;
 export const SWARM_WORKER_MARKER_RE = /<swarm_worker\b/i;
-export const SWARM_WORKTREE_PATH_RE = /[\\/]\.gemini[\\/]antigravity-cli[\\/]worktrees[\\/][^\\/]+[\\/]swarm-/i;
+export const SWARM_WORKTREE_PATH_RE =
+  /[\\/]\.gemini[\\/]antigravity-cli[\\/]worktrees[\\/][^\\/]+[\\/]swarm-/i;
 export const SENDER_RE = /\bsender=([^\s\]]+)/;
 const MESSAGE_TIMESTAMP_RE = /\btimestamp=([^\s\]]+)/;
 const SYSTEM_MESSAGE_CONTENT_RE =
@@ -235,8 +236,7 @@ export function resolveAntigravityAppDataDir(launch: ProviderLaunch): string | n
   if (hasRemoteAgentFlag(launch.args)) return null;
   const geminiDirFlag = readFlagValue(launch.args, ["--gemini-dir", "--gemini_dir"])?.trim();
   const appDataDirFlag = readFlagValue(launch.args, ["--app-data-dir", "--app_data_dir"])?.trim();
-  const home =
-    trimmedString(launch.env.HOME) ?? trimmedString(launch.env.USERPROFILE) ?? homedir();
+  const home = trimmedString(launch.env.HOME) ?? trimmedString(launch.env.USERPROFILE) ?? homedir();
 
   if (appDataDirFlag && path.isAbsolute(appDataDirFlag)) {
     return path.resolve(appDataDirFlag);
@@ -626,12 +626,7 @@ export function parseSwarmAdded(content: string): SwarmAddedRecord[] {
       const id = convIds[i]!;
       const name =
         trimmedString(batch.data.names?.[i]) ?? (baseName ? `${baseName}-${i + 1}` : undefined);
-      push(
-        toSwarmAddedRecord(
-          { conversation_id: id, ...(name ? { name } : {}) },
-          defaults,
-        ),
-      );
+      push(toSwarmAddedRecord({ conversation_id: id, ...(name ? { name } : {}) }, defaults));
     }
     return results;
   }
@@ -764,8 +759,8 @@ export function formatSwarmSubtitle(params: {
   const clippedTitle =
     cleanTitle && cleanTitle.length > 48 ? `${cleanTitle.slice(0, 45).trimEnd()}...` : cleanTitle;
   const prefix = clippedTitle ? `Swarm: ${clippedTitle}` : "Swarm";
-  const parts = [prefix, params.state, trimmedString(params.model)].filter(
-    (part): part is string => Boolean(part),
+  const parts = [prefix, params.state, trimmedString(params.model)].filter((part): part is string =>
+    Boolean(part),
   );
   return parts.join(" · ");
 }
@@ -947,7 +942,13 @@ export async function findInternalAntigravitySessionIds(
     const swarmDirs = entries.filter((entry) => entry.isDirectory() && isSafeSessionId(entry.name));
     await Promise.all(
       swarmDirs.map(async (entry) => {
-        const membersPath = path.join(brainDir, entry.name, ".system_generated", "swarm", "members.json");
+        const membersPath = path.join(
+          brainDir,
+          entry.name,
+          ".system_generated",
+          "swarm",
+          "members.json",
+        );
         try {
           const text = await readFile(membersPath, "utf8");
           const snapshot = parseSwarmMembersFileJson(JSON.parse(text));

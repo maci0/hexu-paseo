@@ -35,10 +35,7 @@ export class EventAccessDeniedError extends Error {
   readonly code = "access_denied" as const;
   readonly requiredPermissions: readonly EventCapability[];
 
-  constructor(
-    message: string,
-    requiredPermissions: readonly EventCapability[] = [],
-  ) {
+  constructor(message: string, requiredPermissions: readonly EventCapability[] = []) {
     super(message);
     this.name = "EventAccessDeniedError";
     this.requiredPermissions = requiredPermissions;
@@ -257,7 +254,10 @@ export function canReadEvent(
     context.workspaceScope ?? workspaceScopeFromIds(context.allowedWorkspaceIds);
 
   const isWorkspaceScopedNamespace =
-    namespace === "workspace" || namespace === "board" || namespace === "agent" || namespace === "session";
+    namespace === "workspace" ||
+    namespace === "board" ||
+    namespace === "agent" ||
+    namespace === "session";
 
   if (scope.kind === "none") {
     if (workspaceId !== undefined || isWorkspaceScopedNamespace) {

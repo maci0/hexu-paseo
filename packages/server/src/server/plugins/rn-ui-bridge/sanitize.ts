@@ -207,13 +207,25 @@ function scrubSecretText(text: string, budget: BudgetState): { text: string; red
 function sanitizeStyle(raw: unknown, budget: BudgetState): Record<string, unknown> | undefined {
   if (!isRecord(raw)) return undefined;
   const out: Record<string, unknown> = {};
-  for (const key of ["widthPt", "heightPt", "minHeightPt", "flexGrow", "gapPt", "paddingPt", "cornerRadiusPt", "padding", "gap", "borderRadius"]) {
+  for (const key of [
+    "widthPt",
+    "heightPt",
+    "minHeightPt",
+    "flexGrow",
+    "gapPt",
+    "paddingPt",
+    "cornerRadiusPt",
+    "padding",
+    "gap",
+    "borderRadius",
+  ]) {
     const n = finiteNumber(raw[key]);
     if (n !== undefined && n >= 0 && n <= 4096) out[key] = n;
   }
   if (typeof raw.tone === "string") out.tone = sanitizeTone(raw.tone);
   if (typeof raw.color === "string") out.color = clampString(raw.color, budget, 64);
-  if (typeof raw.backgroundColor === "string") out.backgroundColor = clampString(raw.backgroundColor, budget, 64);
+  if (typeof raw.backgroundColor === "string")
+    out.backgroundColor = clampString(raw.backgroundColor, budget, 64);
   if (typeof raw.hidden === "boolean") out.hidden = raw.hidden;
   return Object.keys(out).length > 0 ? out : undefined;
 }
@@ -298,11 +310,7 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
     return { kind: "unsupported", rawKind: typeof raw };
   }
   const rawKindValue =
-    typeof raw.kind === "string"
-      ? raw.kind
-      : typeof raw.type === "string"
-        ? raw.type
-        : "";
+    typeof raw.kind === "string" ? raw.kind : typeof raw.type === "string" ? raw.type : "";
   if (!rawKindValue) {
     return { kind: "unsupported", rawKind: "unknown" };
   }
@@ -336,7 +344,9 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         ...base,
         ...(title ? { title } : {}),
         ...(subtitle ? { subtitle } : {}),
-        ...(columns !== undefined ? { columns: Math.max(1, Math.min(6, Math.trunc(columns))) } : {}),
+        ...(columns !== undefined
+          ? { columns: Math.max(1, Math.min(6, Math.trunc(columns))) }
+          : {}),
         children: sanitizeChildren(raw.children, depth, budget),
       };
     }
@@ -519,7 +529,11 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
           if (isRecord(item) && (item.kind || item.type)) {
             return sanitizeNode(item, depth + 1, budget);
           }
-          return sanitizeNode({ ...(isRecord(item) ? item : {}), kind: "metric_card" }, depth + 1, budget);
+          return sanitizeNode(
+            { ...(isRecord(item) ? item : {}), kind: "metric_card" },
+            depth + 1,
+            budget,
+          );
         }),
       };
     }
@@ -544,7 +558,12 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
       const rawCols = Array.isArray(raw.columns) ? raw.columns : [];
       const columns = rawCols.slice(0, BRIDGE_LIMITS.maxTableCols).map((col, idx) => {
         if (typeof col === "string") {
-          return { id: `col_${idx}`, label: clampString(col, budget, 128), align: "left", sortable: false };
+          return {
+            id: `col_${idx}`,
+            label: clampString(col, budget, 128),
+            align: "left",
+            sortable: false,
+          };
         }
         if (isRecord(col)) {
           return {
@@ -566,7 +585,9 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
           : isRecord(rawRow) && Array.isArray(rawRow.cells)
             ? rawRow.cells
             : [];
-        const rowId = isRecord(rawRow) ? clampString(rawRow.id ?? `row_${r}`, budget, 128) : `row_${r}`;
+        const rowId = isRecord(rawRow)
+          ? clampString(rawRow.id ?? `row_${r}`, budget, 128)
+          : `row_${r}`;
         const cells: Array<Record<string, unknown>> = [];
         for (let c = 0; c < Math.min(rawCells.length, BRIDGE_LIMITS.maxTableCols); c++) {
           if (++cellCount > BRIDGE_LIMITS.maxTableCells) break;
@@ -634,7 +655,11 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
       };
 
     case "key_value_grid": {
-      const rawEntries = Array.isArray(raw.entries) ? raw.entries : Array.isArray(raw.items) ? raw.items : [];
+      const rawEntries = Array.isArray(raw.entries)
+        ? raw.entries
+        : Array.isArray(raw.items)
+          ? raw.items
+          : [];
       const entries = rawEntries.slice(0, 128).flatMap((entry) => {
         if (!isRecord(entry)) return [];
         return [
@@ -693,8 +718,14 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
       return {
         ...base,
         path: clampString(raw.path ?? "", budget, 512),
-        addedLines: Math.max(0, Math.trunc(finiteNumber(raw.addedLines ?? raw.added_lines, 0) ?? 0)),
-        removedLines: Math.max(0, Math.trunc(finiteNumber(raw.removedLines ?? raw.removed_lines, 0) ?? 0)),
+        addedLines: Math.max(
+          0,
+          Math.trunc(finiteNumber(raw.addedLines ?? raw.added_lines, 0) ?? 0),
+        ),
+        removedLines: Math.max(
+          0,
+          Math.trunc(finiteNumber(raw.removedLines ?? raw.removed_lines, 0) ?? 0),
+        ),
         collapsed: Boolean(raw.collapsed),
         lines,
       };
@@ -702,7 +733,8 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
 
     case "split": {
       const left = raw.left !== undefined ? sanitizeNode(raw.left, depth + 1, budget) : undefined;
-      const right = raw.right !== undefined ? sanitizeNode(raw.right, depth + 1, budget) : undefined;
+      const right =
+        raw.right !== undefined ? sanitizeNode(raw.right, depth + 1, budget) : undefined;
       const children =
         left || right
           ? [left, right].filter((n): n is BridgeUiNode => Boolean(n))
@@ -783,7 +815,10 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         ...(total !== undefined && total >= 0 ? { total } : {}),
         segments,
         workerBars,
-        showLegend: raw.showLegend === undefined && raw.show_legend === undefined ? true : Boolean(raw.showLegend ?? raw.show_legend),
+        showLegend:
+          raw.showLegend === undefined && raw.show_legend === undefined
+            ? true
+            : Boolean(raw.showLegend ?? raw.show_legend),
       };
     }
 
@@ -809,7 +844,11 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         return [
           {
             id: clampString(cell.id ?? `cell_${idx}`, budget, 128),
-            shortLabel: clampString(cell.shortLabel ?? cell.short_label ?? cell.label ?? `#${idx + 1}`, budget, 32),
+            shortLabel: clampString(
+              cell.shortLabel ?? cell.short_label ?? cell.label ?? `#${idx + 1}`,
+              budget,
+              32,
+            ),
             tooltip: clampString(cell.tooltip ?? "", budget, 256),
             state: clampString(cell.state ?? "pending", budget, 32).toLowerCase(),
             tone: sanitizeTone(cell.tone),
@@ -835,7 +874,10 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         if (!isRecord(line)) return [];
         const rawText = clampString(line.text ?? "", budget, 1024);
         const scrubbed = scrubSecretText(rawText, budget);
-        const repeatCount = Math.max(1, Math.trunc(finiteNumber(line.repeatCount ?? line.repeat_count, 1) ?? 1));
+        const repeatCount = Math.max(
+          1,
+          Math.trunc(finiteNumber(line.repeatCount ?? line.repeat_count, 1) ?? 1),
+        );
         return [
           {
             seq: Math.max(0, Math.trunc(finiteNumber(line.seq, idx) ?? idx)),
@@ -855,7 +897,10 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
           0,
           Math.trunc(finiteNumber(raw.droppedPrefixLines ?? raw.dropped_prefix_lines, 0) ?? 0),
         ),
-        followTail: raw.followTail === undefined && raw.follow_tail === undefined ? true : Boolean(raw.followTail ?? raw.follow_tail),
+        followTail:
+          raw.followTail === undefined && raw.follow_tail === undefined
+            ? true
+            : Boolean(raw.followTail ?? raw.follow_tail),
         paused: Boolean(raw.paused),
         filterQuery: clampString(raw.filterQuery ?? raw.filter_query ?? "", budget, 256),
       };
@@ -879,7 +924,11 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
             label: clampString(item.label ?? "", budget, 256),
             detail: optionalString(item.detail, budget, 512),
             checked: Boolean(item.checked),
-            status: clampString(item.status ?? (item.checked ? "done" : "pending"), budget, 32).toLowerCase(),
+            status: clampString(
+              item.status ?? (item.checked ? "done" : "pending"),
+              budget,
+              32,
+            ).toLowerCase(),
             interactive: Boolean(item.interactive),
             actionId: optionalString(item.actionId ?? item.action_id, budget, 128),
           });
@@ -919,7 +968,11 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
             icon: optionalString(action.icon, budget, 64),
             tone: sanitizeTone(action.tone),
             disabled: Boolean(action.disabled),
-            disabledReason: optionalString(action.disabledReason ?? action.disabled_reason, budget, 256),
+            disabledReason: optionalString(
+              action.disabledReason ?? action.disabled_reason,
+              budget,
+              256,
+            ),
             ...(confirm ? { confirm } : {}),
           },
         ];
@@ -957,7 +1010,10 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
           const min = finiteNumber(rawControl.min, 0) ?? 0;
           const max = Math.max(min, finiteNumber(rawControl.max, 1000) ?? 1000);
           const step = Math.max(1, Math.trunc(finiteNumber(rawControl.step, 1) ?? 1));
-          const val = Math.max(min, Math.min(max, Math.trunc(finiteNumber(rawControl.value, min) ?? min)));
+          const val = Math.max(
+            min,
+            Math.min(max, Math.trunc(finiteNumber(rawControl.value, min) ?? min)),
+          );
           control = {
             kind: "number",
             value: val,
@@ -1000,12 +1056,20 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         }
         return [
           {
-            fieldId: clampString(field.fieldId ?? field.field_id ?? field.id ?? `field_${idx}`, budget, 128),
+            fieldId: clampString(
+              field.fieldId ?? field.field_id ?? field.id ?? `field_${idx}`,
+              budget,
+              128,
+            ),
             label: clampString(field.label ?? "", budget, 256),
             description: optionalString(field.description, budget, 512),
             control,
             disabled: Boolean(field.disabled),
-            validationError: optionalString(field.validationError ?? field.validation_error, budget, 256),
+            validationError: optionalString(
+              field.validationError ?? field.validation_error,
+              budget,
+              256,
+            ),
           },
         ];
       });
@@ -1120,8 +1184,14 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
       );
       const maskedPlaceholder = /\d{6,8}/.test(rawPlaceholder) ? "••• •••" : rawPlaceholder;
       if (maskedPlaceholder !== rawPlaceholder) budget.redacted = true;
-      const periodMs = Math.max(1000, Math.trunc(finiteNumber(raw.periodMs ?? raw.period_ms, 30_000) ?? 30_000));
-      const expiresAtMs = Math.max(0, Math.trunc(finiteNumber(raw.expiresAtMs ?? raw.expires_at_ms, 0) ?? 0));
+      const periodMs = Math.max(
+        1000,
+        Math.trunc(finiteNumber(raw.periodMs ?? raw.period_ms, 30_000) ?? 30_000),
+      );
+      const expiresAtMs = Math.max(
+        0,
+        Math.trunc(finiteNumber(raw.expiresAtMs ?? raw.expires_at_ms, 0) ?? 0),
+      );
       const digits = Math.max(6, Math.min(8, Math.trunc(finiteNumber(raw.digits, 6) ?? 6)));
       return {
         ...base,
@@ -1193,15 +1263,22 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
           },
         ];
       });
-      const xAxis = isRecord(raw.xAxis ?? raw.x_axis) ? (raw.xAxis ?? raw.x_axis) as Record<string, unknown> : undefined;
-      const yAxis = isRecord(raw.yAxis ?? raw.y_axis) ? (raw.yAxis ?? raw.y_axis) as Record<string, unknown> : undefined;
+      const xAxis = isRecord(raw.xAxis ?? raw.x_axis)
+        ? ((raw.xAxis ?? raw.x_axis) as Record<string, unknown>)
+        : undefined;
+      const yAxis = isRecord(raw.yAxis ?? raw.y_axis)
+        ? ((raw.yAxis ?? raw.y_axis) as Record<string, unknown>)
+        : undefined;
       return {
         ...base,
         title: optionalString(raw.title, budget, 256),
         subtitle: optionalString(raw.subtitle, budget, 256),
         xLabel: xAxis ? optionalString(xAxis.label, budget, 128) : undefined,
         yLabel: yAxis ? optionalString(yAxis.label, budget, 128) : undefined,
-        showLegend: raw.showLegend === undefined && raw.show_legend === undefined ? true : Boolean(raw.showLegend ?? raw.show_legend),
+        showLegend:
+          raw.showLegend === undefined && raw.show_legend === undefined
+            ? true
+            : Boolean(raw.showLegend ?? raw.show_legend),
         series,
       };
     }
@@ -1251,7 +1328,9 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         ...base,
         title: optionalString(raw.title, budget, 256),
         samples,
-        ...(binCount !== undefined ? { binCount: Math.max(1, Math.min(32, Math.trunc(binCount))) } : {}),
+        ...(binCount !== undefined
+          ? { binCount: Math.max(1, Math.min(32, Math.trunc(binCount))) }
+          : {}),
         quantileMarkers,
       };
     }
@@ -1269,7 +1348,10 @@ export function sanitizeNode(raw: unknown, depth: number, budget: BudgetState): 
         : [];
       const rawValues = Array.isArray(raw.values) ? raw.values : [];
       const values = rawValues
-        .slice(0, Math.min(1024, Math.max(1, rowLabels.length * colLabels.length || rawValues.length)))
+        .slice(
+          0,
+          Math.min(1024, Math.max(1, rowLabels.length * colLabels.length || rawValues.length)),
+        )
         .map((v) => (v === null || v === undefined ? null : (finiteNumber(v) ?? null)));
       return {
         ...base,
@@ -1343,7 +1425,9 @@ export function sanitizeBridgePayload(
       schema: UI_ELEMENTS_SCHEMA_V1,
       revision,
       gen: revision,
-      ...(streamCursor !== undefined ? { streamCursor: Math.max(0, Math.trunc(streamCursor)) } : {}),
+      ...(streamCursor !== undefined
+        ? { streamCursor: Math.max(0, Math.trunc(streamCursor)) }
+        : {}),
       screen: { id, title, tree },
       screens: [{ id, title }],
       effects,
@@ -1372,9 +1456,8 @@ export function sanitizeBridgePayload(
       throw new Error("UI bridge payload contained no valid screens");
     }
     const selected =
-      (requestedScreenId
-        ? parsedScreens.find((s) => s.id === requestedScreenId)
-        : undefined) ?? parsedScreens[0]!;
+      (requestedScreenId ? parsedScreens.find((s) => s.id === requestedScreenId) : undefined) ??
+      parsedScreens[0]!;
     const gen = Math.max(0, Math.trunc(finiteNumber(raw.gen ?? raw.revision, 1) ?? 1));
     const effects = [...extraEffects, ...sanitizeEffects(raw.effects, budget)];
     return {
@@ -1389,7 +1472,10 @@ export function sanitizeBridgePayload(
   }
 
   // Case 3: Direct screen or node object ({ tree } or { kind/type })
-  if (isRecord(raw) && (raw.tree !== undefined || raw.kind !== undefined || raw.type !== undefined)) {
+  if (
+    isRecord(raw) &&
+    (raw.tree !== undefined || raw.kind !== undefined || raw.type !== undefined)
+  ) {
     const id = clampString(raw.id ?? requestedScreenId ?? fallbackScreenId, budget, 128);
     const title = clampString(raw.title ?? fallbackTitle, budget, 256);
     const tree = sanitizeNode(raw.tree ?? raw, 0, budget);

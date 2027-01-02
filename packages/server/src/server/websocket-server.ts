@@ -6574,7 +6574,10 @@ export class VoiceAssistantWebSocketServer {
     if (connection.lifecycle === "ephemeral-plugin") {
       return connection.pluginScope === "service" ? "plugin_service" : "plugin_caller";
     }
-    if (connection.hubExecutionAgents || (ws && this.socketIdentities.get(ws)?.transport === "hub")) {
+    if (
+      connection.hubExecutionAgents ||
+      (ws && this.socketIdentities.get(ws)?.transport === "hub")
+    ) {
       return "hub";
     }
     if (connection.viaSessionId !== null) {

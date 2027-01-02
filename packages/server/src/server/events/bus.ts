@@ -63,10 +63,7 @@ export const MAX_EVENT_CAUSAL_DEPTH = 4;
 export class EventCursorError extends Error {
   readonly code: "epoch_mismatch" | "invalid_ack" | "resync_required";
 
-  constructor(
-    code: "epoch_mismatch" | "invalid_ack" | "resync_required",
-    message: string,
-  ) {
+  constructor(code: "epoch_mismatch" | "invalid_ack" | "resync_required", message: string) {
     super(message);
     this.name = "EventCursorError";
     this.code = code;
@@ -247,9 +244,7 @@ interface InternalSubscription {
 }
 
 function sourceLabel(source: EventSource): string {
-  return source.kind === "plugin" && source.pluginId
-    ? `plugin:${source.pluginId}`
-    : source.kind;
+  return source.kind === "plugin" && source.pluginId ? `plugin:${source.pluginId}` : source.kind;
 }
 
 /**
@@ -267,7 +262,9 @@ export function computeEventFilterFingerprint(input: {
   readonly workspaceId?: string;
   readonly agentId?: string;
 }): string {
-  const normalizedPatterns = [...new Set(input.patterns.map((pattern) => pattern.normalized))].sort();
+  const normalizedPatterns = [
+    ...new Set(input.patterns.map((pattern) => pattern.normalized)),
+  ].sort();
   const scope: WorkspaceEventScope =
     input.workspaceScope && "kind" in input.workspaceScope
       ? input.workspaceScope
@@ -361,7 +358,10 @@ export class DaemonEventBus {
     // Power-of-2 ring buffer enables bitwise `& ringMask` wrap-around with zero modulo or O(N) shifts.
     this.capacity = nextPowerOfTwo(requested, EVENT_BUS_MAX_CAPACITY);
     this.ringMask = this.capacity - 1;
-    this.maxSubscriptions = Math.max(1, Math.floor(options?.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS));
+    this.maxSubscriptions = Math.max(
+      1,
+      Math.floor(options?.maxSubscriptions ?? DEFAULT_MAX_SUBSCRIPTIONS),
+    );
     this.maxSubscriptionsPerPrincipal = Math.max(
       1,
       Math.floor(options?.maxSubscriptionsPerPrincipal ?? DEFAULT_MAX_SUBSCRIPTIONS_PER_PRINCIPAL),
@@ -374,7 +374,10 @@ export class DaemonEventBus {
       1024,
       Math.floor(options?.maxQueuedBytesTotal ?? DEFAULT_MAX_QUEUED_BYTES_TOTAL),
     );
-    this.maxCausalDepth = Math.max(1, Math.floor(options?.maxCausalDepth ?? MAX_EVENT_CAUSAL_DEPTH));
+    this.maxCausalDepth = Math.max(
+      1,
+      Math.floor(options?.maxCausalDepth ?? MAX_EVENT_CAUSAL_DEPTH),
+    );
     this.ring = new Array<RingRecord | undefined>(this.capacity);
 
     for (const topic of CANONICAL_EVENT_TOPICS) {
@@ -517,8 +520,7 @@ export class DaemonEventBus {
 
     // Phase 1: enqueue `frame` into every matching subscriber's bounded FIFO mailbox BEFORE
     // invoking any callback. Reuse `scratchMatched` at depth 0 for zero per-publish Set allocation.
-    const matched =
-      this.matchDepth === 0 ? this.scratchMatched : new Set<InternalSubscription>();
+    const matched = this.matchDepth === 0 ? this.scratchMatched : new Set<InternalSubscription>();
     matched.clear();
     this.matchDepth++;
     try {

@@ -21,7 +21,8 @@ const MAX_DETAIL_KEYS = 16;
 const MAX_DETAIL_VALUE_LEN = 256;
 const MAX_CAUSE_DEPTH = 3;
 
-const REDACTED_KEY_PATTERN = /(?:password|secret|token|authorization|cookie|apikey|api_key|privatekey|private_key)/i;
+const REDACTED_KEY_PATTERN =
+  /(?:password|secret|token|authorization|cookie|apikey|api_key|privatekey|private_key)/i;
 const HANDLED_KEYS = new Set([
   "name",
   "message",

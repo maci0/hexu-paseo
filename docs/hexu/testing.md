@@ -18,12 +18,12 @@ The runner builds the Node daemon from the current checkout and builds the stock
 
 ## Environment variables
 
-| Environment variable | Purpose |
-| --- | --- |
-| `UPSTREAM_PASEO_REF` | Upstream tag, branch, or full commit SHA to test against. The default tag resolves to `1fa35614e14b05f0b959873708618f52c7325dbe`. |
-| `UPSTREAM_PASEO_CACHE` | Override the external cache of upstream source and builds. Defaults to `${XDG_CACHE_HOME:-$HOME/.cache}/hexu-paseo/interop`. |
-| `PLAYWRIGHT_CHROMIUM_EXECUTABLE` | Path to an existing Chromium executable (skips Playwright browser download). |
-| `HEXU_SERVER_BINARY` | Path to a locally built `hexu-server` executable to run both protocol and browser layers through the gateway as well. |
+| Environment variable             | Purpose                                                                                                                           |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `UPSTREAM_PASEO_REF`             | Upstream tag, branch, or full commit SHA to test against. The default tag resolves to `1fa35614e14b05f0b959873708618f52c7325dbe`. |
+| `UPSTREAM_PASEO_CACHE`           | Override the external cache of upstream source and builds. Defaults to `${XDG_CACHE_HOME:-$HOME/.cache}/hexu-paseo/interop`.      |
+| `PLAYWRIGHT_CHROMIUM_EXECUTABLE` | Path to an existing Chromium executable (skips Playwright browser download).                                                      |
+| `HEXU_SERVER_BINARY`             | Path to a locally built `hexu-server` executable to run both protocol and browser layers through the gateway as well.             |
 
 ## What the suite verifies
 

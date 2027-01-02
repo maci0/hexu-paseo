@@ -12988,9 +12988,7 @@ function daemonConfigResumeModeForClient(
     const rawConfig = message.payload
       .config as import("@getpaseo/protocol/messages").MutableDaemonConfig;
     const config = downgrade(rawConfig);
-    return config === rawConfig
-      ? message
-      : { ...message, payload: { ...message.payload, config } };
+    return config === rawConfig ? message : { ...message, payload: { ...message.payload, config } };
   }
   return message;
 }

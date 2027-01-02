@@ -269,7 +269,9 @@ export class AntigravitySwarmBridge {
     return null;
   }
 
-  async readForWorkspace(agents: readonly WorkspaceAgentSummary[]): Promise<SwarmBoardSnapshot | null> {
+  async readForWorkspace(
+    agents: readonly WorkspaceAgentSummary[],
+  ): Promise<SwarmBoardSnapshot | null> {
     const agyAgents = agents.filter(
       (agent) =>
         (!agent.provider || agent.provider === "antigravity") &&
@@ -324,7 +326,10 @@ export class AntigravitySwarmBridge {
     let swarmId = coordinator.nativeSessionId!;
     let fallbackIso = new Date().toISOString();
     try {
-      const swarmJson = JSON.parse(await readFile(swarmJsonPath, "utf8")) as Record<string, unknown>;
+      const swarmJson = JSON.parse(await readFile(swarmJsonPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
       swarmId = trimmedString(swarmJson.swarm_id) ?? swarmId;
       fallbackIso = normalizeSwarmTimestamp(swarmJson.created_at, fallbackIso);
     } catch {

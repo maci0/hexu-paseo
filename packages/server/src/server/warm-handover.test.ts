@@ -4,11 +4,7 @@ import path from "node:path";
 import pino from "pino";
 import { createTempDir } from "../test-utils/temp-dir.js";
 import { openDaemonDatabase } from "./database/internal/daemon-database.js";
-import {
-  AgentStorage,
-  agentStorageSchema,
-  parseStoredAgentRecord,
-} from "./agent/agent-storage.js";
+import { AgentStorage, agentStorageSchema, parseStoredAgentRecord } from "./agent/agent-storage.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
 import { SqliteWorkspaceRegistry, workspaceRegistrySchema } from "./sqlite-workspace-registry.js";
 import { acquirePidLock, getPidLockInfo, releasePidLock, takeoverPidLock } from "./pid-lock.js";

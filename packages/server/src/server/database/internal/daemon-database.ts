@@ -497,11 +497,8 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
       ),
     );
     const autoVacuum = Number(
-      (
-        this.connection.prepare("PRAGMA auto_vacuum").get() as
-          | { auto_vacuum?: number }
-          | undefined
-      )?.auto_vacuum ?? 0,
+      (this.connection.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum?: number } | undefined)
+        ?.auto_vacuum ?? 0,
     );
     const freeBytes = freelistCount * pageSize;
     if (!this.filePath) {

@@ -181,7 +181,8 @@ function sanitizeValue(
   if (kind === "boolean") return value;
   if (kind === "number") {
     if (!Number.isFinite(value)) {
-      if (strict) throw new InvalidEventPayloadError("Event payload cannot contain non-finite numbers");
+      if (strict)
+        throw new InvalidEventPayloadError("Event payload cannot contain non-finite numbers");
       return null;
     }
     return value;

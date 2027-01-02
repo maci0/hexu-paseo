@@ -1,8 +1,4 @@
-import {
-  UI_BRIDGE_ACTION_METHOD,
-  UI_BRIDGE_RENDER_METHOD,
-  type BridgeMetadata,
-} from "./types.js";
+import { UI_BRIDGE_ACTION_METHOD, UI_BRIDGE_RENDER_METHOD, type BridgeMetadata } from "./types.js";
 
 const BRIDGE_RENDERER_BODY = String.raw`
 "use strict";

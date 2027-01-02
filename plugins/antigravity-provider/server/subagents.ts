@@ -635,7 +635,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private findSwarmWorkersByName(owner: TranscriptOwnerState, name: string): ChildState[] {
     const scope =
       owner.id === this.rootOwner.id
-        ? [...this.children.values()].filter((child) => child.swarmName !== undefined && isOpenChild(child))
+        ? [...this.children.values()].filter(
+            (child) => child.swarmName !== undefined && isOpenChild(child),
+          )
         : (this.childrenByParent.get(owner.id) ?? []).filter(
             (child) => child.swarmName !== undefined && isOpenChild(child),
           );
@@ -1271,11 +1273,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const switched = parseSwarmSwitched(rawContent);
       const model = switched?.model ?? parsed.model;
       const names =
-        switched && switched.names.length > 0
-          ? switched.names
-          : parsed.name
-            ? [parsed.name]
-            : [];
+        switched && switched.names.length > 0 ? switched.names : parsed.name ? [parsed.name] : [];
       if (model && names.length > 0) {
         for (const name of names) {
           for (const target of this.findSwarmWorkersByName(owner, name)) {
@@ -1485,9 +1483,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     for (let i = 0; i < addedList.length; i += 1) {
       const added = addedList[i]!;
       const fallbackName =
-        addedList.length > 1 && swarmInput?.name
-          ? `${swarmInput.name}-${i + 1}`
-          : swarmInput?.name;
+        addedList.length > 1 && swarmInput?.name ? `${swarmInput.name}-${i + 1}` : swarmInput?.name;
       const swarmName = added.name ?? fallbackName;
       const sliceTask = swarmInput?.tasks?.[i];
       const prompt =
@@ -1639,7 +1635,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       if (member.model && existing.model !== member.model) {
         // Keep a richer display name if we already have one and disk only carries the raw slug.
         const looksLikeDisplayName =
-          existing.model !== undefined && existing.model.includes(" ") && !member.model.includes(" ");
+          existing.model !== undefined &&
+          existing.model.includes(" ") &&
+          !member.model.includes(" ");
         if (!looksLikeDisplayName) {
           existing.model = member.model;
         }

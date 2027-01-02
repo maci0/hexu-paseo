@@ -16,7 +16,8 @@ import {
 import { sanitizeBridgePayload, sanitizeEffects } from "./sanitize.js";
 import type { WasmUiReply, WasmUiRequest } from "./wasm-ui-process.js";
 
-const UI_RUNTIME_UNAVAILABLE = "UI WASM requires WebAssembly, which is unavailable in this server runtime";
+const UI_RUNTIME_UNAVAILABLE =
+  "UI WASM requires WebAssembly, which is unavailable in this server runtime";
 
 const MAX_MODULE_BYTES = 512 * 1024;
 const MAX_SESSIONS = 16;
@@ -186,7 +187,8 @@ function extractRpcEffects(reply: unknown): RawRpcEffect[] {
     if (!method || method.startsWith("hexu.")) {
       throw new Error(`UI WASM attempted forbidden RPC effect: ${method}`);
     }
-    const call = typeof item.call === "number" && Number.isInteger(item.call) ? item.call : undefined;
+    const call =
+      typeof item.call === "number" && Number.isInteger(item.call) ? item.call : undefined;
     out.push({ call, method, input: item.input ?? {} });
     if (out.length >= MAX_RPC_EFFECTS_PER_ROUND) break;
   }
@@ -205,7 +207,8 @@ function extractMetadata(
   if (isRecord(probeReply) && Array.isArray(probeReply.screens)) {
     for (const rawScreen of probeReply.screens.slice(0, 16)) {
       if (!isRecord(rawScreen)) continue;
-      const rawId = typeof rawScreen.id === "string" && rawScreen.id.trim() ? rawScreen.id.trim() : pluginId;
+      const rawId =
+        typeof rawScreen.id === "string" && rawScreen.id.trim() ? rawScreen.id.trim() : pluginId;
       let id = normalizeContributionId(rawId, "screen");
       if (seenScreenIds.has(id)) {
         let suffix = 2;
@@ -219,7 +222,9 @@ function extractMetadata(
           ? rawScreen.title.trim()
           : pluginName;
       const icon =
-        typeof rawScreen.icon === "string" && rawScreen.icon.trim() ? rawScreen.icon.trim() : undefined;
+        typeof rawScreen.icon === "string" && rawScreen.icon.trim()
+          ? rawScreen.icon.trim()
+          : undefined;
       screens.push({
         id,
         rawId,
@@ -299,7 +304,10 @@ export class WasmUiHost {
     // The native server's Wasmi helper supports server guests only.
     // Provide a fallback screen without starting a JS worker.
     if (typeof WebAssembly === "undefined") {
-      return new WasmUiHost(undefined, extractMetadata(input.pluginId, input.pluginName, undefined));
+      return new WasmUiHost(
+        undefined,
+        extractMetadata(input.pluginId, input.pluginName, undefined),
+      );
     }
     const encoded = bytes.toString("base64");
 
@@ -466,14 +474,21 @@ export class WasmUiHost {
 
     const eventPayload: Record<string, unknown> = {
       kind: input.event.kind,
-      id: input.event.id ?? input.event.actionId ?? input.event.fieldId ?? input.event.elementId ?? "",
+      id:
+        input.event.id ??
+        input.event.actionId ??
+        input.event.fieldId ??
+        input.event.elementId ??
+        "",
       gen: input.event.gen ?? worker.lastGen,
     };
     if (input.event.value !== undefined) eventPayload.value = input.event.value;
     if (input.event.stage !== undefined) eventPayload.stage = input.event.stage;
-    if (input.event.confirmToken !== undefined) eventPayload.confirmToken = input.event.confirmToken;
+    if (input.event.confirmToken !== undefined)
+      eventPayload.confirmToken = input.event.confirmToken;
     if (input.baseRevision !== undefined) eventPayload.baseRevision = input.baseRevision;
-    if (input.clientMutationId !== undefined) eventPayload.clientMutationId = input.clientMutationId;
+    if (input.clientMutationId !== undefined)
+      eventPayload.clientMutationId = input.clientMutationId;
 
     const { reply, clientEffects } = await this.evaluateWithEffects(
       worker,

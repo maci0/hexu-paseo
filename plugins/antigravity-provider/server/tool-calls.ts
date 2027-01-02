@@ -258,10 +258,7 @@ function optionalString(record: Record<string, JsonValue>, key: string): string 
   return typeof value === "string" ? nonEmpty(value) : undefined;
 }
 
-function optionalStringArray(
-  record: Record<string, JsonValue>,
-  key: string,
-): string[] | undefined {
+function optionalStringArray(record: Record<string, JsonValue>, key: string): string[] | undefined {
   const value = record[key];
   if (!Array.isArray(value)) return undefined;
   const items: string[] = [];

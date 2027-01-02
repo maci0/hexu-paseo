@@ -120,16 +120,18 @@ test("clipboard.sync.publish broadcasts only to opted-in peers and excludes the 
       sentAtMs: 1_700_000_000_123,
     });
 
-    await expect.poll(() => receiver.clipboardUpdates()).toMatchObject([
-      {
-        originId: "host-a",
-        originLabel: "Laptop",
-        contentHash: "sha256-deadbeef",
-        text: "synced snippet",
-        byteLength: 14,
-        sentAtMs: 1_700_000_000_123,
-      },
-    ]);
+    await expect
+      .poll(() => receiver.clipboardUpdates())
+      .toMatchObject([
+        {
+          originId: "host-a",
+          originLabel: "Laptop",
+          contentHash: "sha256-deadbeef",
+          text: "synced snippet",
+          byteLength: 14,
+          sentAtMs: 1_700_000_000_123,
+        },
+      ]);
 
     // Flush the sender and opted-out sockets with a ping so any erroneous echo would arrive.
     sender.sendSession({ type: "ping", requestId: "p-sender", clientSentAt: 1 });
@@ -137,14 +139,20 @@ test("clipboard.sync.publish broadcasts only to opted-in peers and excludes the 
     await expect
       .poll(() =>
         sender.frames.some(
-          (f) => f.type === "session" && f.message.type === "pong" && f.message.payload.requestId === "p-sender",
+          (f) =>
+            f.type === "session" &&
+            f.message.type === "pong" &&
+            f.message.payload.requestId === "p-sender",
         ),
       )
       .toBe(true);
     await expect
       .poll(() =>
         optedOut.frames.some(
-          (f) => f.type === "session" && f.message.type === "pong" && f.message.payload.requestId === "p-out",
+          (f) =>
+            f.type === "session" &&
+            f.message.type === "pong" &&
+            f.message.payload.requestId === "p-out",
         ),
       )
       .toBe(true);

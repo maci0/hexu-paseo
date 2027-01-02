@@ -34,8 +34,7 @@ function workspace(
 async function observeWorkspaces(
   registry?: WorkspaceUpdatesServiceDeps["workspaceRegistry"],
   forgetWorkspace: (id: string) => void = () => {},
-  listEmptyProjects: WorkspaceUpdatesServiceDeps["workspaceDirectory"]["listEmptyProjects"] = async () =>
-    [],
+  listEmptyProjects: WorkspaceUpdatesServiceDeps["workspaceDirectory"]["listEmptyProjects"] = async () => [],
 ) {
   const sent: SessionOutboundMessage[] = [];
   const delivery = new SessionDelivery((_source, message) => {

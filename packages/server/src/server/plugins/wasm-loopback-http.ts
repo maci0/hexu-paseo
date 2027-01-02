@@ -59,11 +59,7 @@ const methodNameSchema = z
   .regex(/^[a-z][a-zA-Z0-9_.-]*$/)
   .refine((name) => !name.startsWith("hexu."));
 
-const envKeySchema = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(ENV_KEY_PATTERN);
+const envKeySchema = z.string().min(1).max(64).regex(ENV_KEY_PATTERN);
 
 export const loopbackHttpCapabilitySchema = z.strictObject({
   configMethod: methodNameSchema,
@@ -233,12 +229,7 @@ export function resolveLoopbackHttpGrant(
     ...(raw.allowedModels ? { allowedModels: Object.freeze([...raw.allowedModels]) } : {}),
     allowTools: raw.allowTools === true,
     ...(raw.allowedPorts ? { allowedPorts: Object.freeze([...raw.allowedPorts]) } : {}),
-    maxConcurrency: clampInt(
-      raw.maxConcurrency,
-      DEFAULT_MAX_CONCURRENCY,
-      1,
-      HARD_MAX_CONCURRENCY,
-    ),
+    maxConcurrency: clampInt(raw.maxConcurrency, DEFAULT_MAX_CONCURRENCY, 1, HARD_MAX_CONCURRENCY),
     maxRequestsPerMinute: clampInt(
       raw.maxRequestsPerMinute,
       DEFAULT_MAX_REQUESTS_PER_MINUTE,
@@ -313,7 +304,10 @@ function verifyBearerHeader(authHeader: string | undefined, expectedToken: strin
   return timingSafeEqual(sha256(provided), sha256(expectedToken));
 }
 
-function isAllowedLoopbackHostHeader(hostHeader: string | undefined, expectedPort: number): boolean {
+function isAllowedLoopbackHostHeader(
+  hostHeader: string | undefined,
+  expectedPort: number,
+): boolean {
   if (!hostHeader) return true;
   const trimmed = hostHeader.trim().toLowerCase();
   const validWithPort = new Set([
@@ -366,7 +360,12 @@ function estimateTokens(text: string): number {
 function extractErrorStatus(error: unknown): number | undefined {
   if (!error || typeof error !== "object") return undefined;
   const candidate = Reflect.get(error, "status") ?? Reflect.get(error, "statusCode");
-  if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 0 && candidate <= 599) {
+  if (
+    typeof candidate === "number" &&
+    Number.isInteger(candidate) &&
+    candidate >= 0 &&
+    candidate <= 599
+  ) {
     return candidate;
   }
   return undefined;

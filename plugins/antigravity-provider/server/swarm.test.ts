@@ -167,9 +167,10 @@ describe("antigravity swarm transcript parsers and tool details", () => {
         '{"status":"switched","name":"parser","model":"model-b","model_display_name":"Model B (Low)"}',
       ),
     ).toEqual({ names: ["parser"], model: "Model B (Low)" });
-    expect(
-      parseSwarmKilled('{"status":"killed","names":["worker-1","worker-2"]}'),
-    ).toEqual(["worker-1", "worker-2"]);
+    expect(parseSwarmKilled('{"status":"killed","names":["worker-1","worker-2"]}')).toEqual([
+      "worker-1",
+      "worker-2",
+    ]);
     expect(
       parseSwarmStatusSnapshot(
         JSON.stringify({
@@ -419,7 +420,9 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         (e): e is Extract<AcpSessionObserverEvent, { type: "session.opened" }> =>
           e.type === "session.opened",
       );
-      expect(opened.map((e) => ({ id: e.sessionId, title: e.title, toolCallId: e.toolCallId }))).toEqual([
+      expect(
+        opened.map((e) => ({ id: e.sessionId, title: e.title, toolCallId: e.toolCallId })),
+      ).toEqual([
         { id: "conv-w1", title: "worker-1", toolCallId: "call-add-batch" },
         { id: "conv-w2", title: "worker-2", toolCallId: "call-add-batch" },
       ]);
@@ -467,7 +470,8 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         title: "Swarm",
         status: "completed",
         input: { action: "model", name: "worker-1", model: "Model Beta (Medium)" },
-        output: '{"status":"switched","name":"worker-1","model_display_name":"Model Beta (Medium)"}',
+        output:
+          '{"status":"switched","name":"worker-1","model_display_name":"Model Beta (Medium)"}',
         locations: [],
       });
 
@@ -582,7 +586,12 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Helper running checks" },
     ]);
     await writeTranscript(appDataDir, "conv-retired", [
-      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Final report before kill" },
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Final report before kill",
+      },
     ]);
 
     // 1. Replay recovers all members (including killed) with parent nesting and transcripts.
@@ -630,7 +639,9 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
           subtitle: "Swarm: Refactor pipeline · killed · model-alpha",
         },
       ]);
-      expect(replay.events.some((e) => e.type === "session.closed" && e.sessionId === "conv-retired")).toBe(true);
+      expect(
+        replay.events.some((e) => e.type === "session.closed" && e.sessionId === "conv-retired"),
+      ).toBe(true);
       expect(
         replay.events.some(
           (e) =>
@@ -680,14 +691,20 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       },
     });
     await writeTranscript(appDataDir, "coord-1", [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>Run swarm</USER_REQUEST>" },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "<USER_REQUEST>Run swarm</USER_REQUEST>",
+      },
     ]);
     await writeTranscript(appDataDir, "worker-transcript-id", [
       {
         step_index: 0,
         type: "SYSTEM_MESSAGE",
         status: "DONE",
-        content: "<SYSTEM_MESSAGE>\n[Message] sender=coord-1 content=<swarm_worker>Do task</swarm_worker>\n</SYSTEM_MESSAGE>",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] sender=coord-1 content=<swarm_worker>Do task</swarm_worker>\n</SYSTEM_MESSAGE>",
       },
     ]);
     await writeTranscript(appDataDir, "subagent-transcript-id", [
@@ -695,11 +712,17 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         step_index: 0,
         type: "SYSTEM_MESSAGE",
         status: "DONE",
-        content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:00Z sender=coord-1 content=Investigate\n</SYSTEM_MESSAGE>",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:00Z sender=coord-1 content=Investigate\n</SYSTEM_MESSAGE>",
       },
     ]);
     await writeTranscript(appDataDir, "regular-user-session", [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>Hello</USER_REQUEST>" },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "<USER_REQUEST>Hello</USER_REQUEST>",
+      },
     ]);
 
     const internal = await findInternalAntigravitySessionIds(appDataDir, [

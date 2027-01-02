@@ -30,32 +30,32 @@ See [development.md](development.md) for dev daemon startup, lint/format checks,
 
 ## Hexu backend docs
 
-| Document | Scope |
-| --- | --- |
+| Document                           | Scope                                                                                                                       |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | [architecture.md](architecture.md) | Gateway connection, bundled helpers, WASM server host, TurboPaseo TP3, context stats, warm handover, and interop boundaries |
-| [development.md](development.md) | Local build, test, lint, upstream sync discipline, and standalone CI/release pipelines |
-| [testing.md](testing.md) | Stock Paseo client and Playwright browser compatibility suite (`./scripts/hexu/interop/run.sh`) |
-| [roadmap.md](roadmap.md) | Current `0.23.3-hexu` baseline, active backend tracks, and non-goals |
-| [AGENTS.md](AGENTS.md) | Repository rules, documentation standards, and release notes and changelog standards |
+| [development.md](development.md)   | Local build, test, lint, upstream sync discipline, and standalone CI/release pipelines                                      |
+| [testing.md](testing.md)           | Stock Paseo client and Playwright browser compatibility suite (`./scripts/hexu/interop/run.sh`)                             |
+| [roadmap.md](roadmap.md)           | Current `0.23.3-hexu` baseline, active backend tracks, and non-goals                                                        |
+| [AGENTS.md](AGENTS.md)             | Repository rules, documentation standards, and release notes and changelog standards                                        |
 
 ## Directory ownership
 
-| Path | Ownership | Notes |
-| --- | --- | --- |
-| [docs/hexu/](README.md) | Hexu-owned | Hexu backend docs kept isolated for conflict-free upstream syncs |
-| [docs/README.md](../README.md) | Hexu-owned | Top-level docs index separating Hexu docs from upstream Paseo docs |
-| [.github/workflows/hexu-paseo-ci.yml](../../.github/workflows/hexu-paseo-ci.yml) | Hexu-owned | Standalone CI for the server/CLI stack and `WasmServerHost` |
-| [.github/workflows/stock-interop.yml](../../.github/workflows/stock-interop.yml) | Hexu-owned | Stock Paseo client and browser compatibility workflow |
-| [.github/workflows/hexu-paseo-release.yml](../../.github/workflows/hexu-paseo-release.yml) | Hexu-owned | Standalone backend releases tagged `hexu-paseo-v*` |
-| [packages/server/](../../packages/server/) | Upstream + fork delta | Daemon, WebSocket API, MCP server, providers, WASM plugin host, terminals, voice |
-| [packages/protocol/](../../packages/protocol/) | Upstream + fork delta | Wire schemas, TurboPaseo TP3 codec, and feature flags |
-| [packages/client/](../../packages/client/) | Upstream + fork delta | TypeScript daemon client SDK (`@getpaseo/client`) |
-| [packages/cli/](../../packages/cli/) | Upstream + fork delta | `paseo` CLI compatibility layer |
-| [packages/relay/](../../packages/relay/) | Upstream + fork delta | End-to-end encrypted relay transport |
-| [packages/plugin/](../../packages/plugin/) | Upstream + fork delta | Plugin SDK and runtime contracts |
-| [packages/highlight/](../../packages/highlight/) | Upstream | Syntax highlighting package |
-| [plugins/](../../plugins/) | Upstream + fork delta | Built-in providers, usage sources, and workspace plugins |
-| [skills/](../../skills/) | Upstream + fork delta | Bundled `paseo` and `paseo-board` agent skills |
+| Path                                                                                       | Ownership             | Notes                                                                            |
+| ------------------------------------------------------------------------------------------ | --------------------- | -------------------------------------------------------------------------------- |
+| [docs/hexu/](README.md)                                                                    | Hexu-owned            | Hexu backend docs kept isolated for conflict-free upstream syncs                 |
+| [docs/README.md](../README.md)                                                             | Hexu-owned            | Top-level docs index separating Hexu docs from upstream Paseo docs               |
+| [.github/workflows/hexu-paseo-ci.yml](../../.github/workflows/hexu-paseo-ci.yml)           | Hexu-owned            | Standalone CI for the server/CLI stack and `WasmServerHost`                      |
+| [.github/workflows/stock-interop.yml](../../.github/workflows/stock-interop.yml)           | Hexu-owned            | Stock Paseo client and browser compatibility workflow                            |
+| [.github/workflows/hexu-paseo-release.yml](../../.github/workflows/hexu-paseo-release.yml) | Hexu-owned            | Standalone backend releases tagged `hexu-paseo-v*`                               |
+| [packages/server/](../../packages/server/)                                                 | Upstream + fork delta | Daemon, WebSocket API, MCP server, providers, WASM plugin host, terminals, voice |
+| [packages/protocol/](../../packages/protocol/)                                             | Upstream + fork delta | Wire schemas, TurboPaseo TP3 codec, and feature flags                            |
+| [packages/client/](../../packages/client/)                                                 | Upstream + fork delta | TypeScript daemon client SDK (`@getpaseo/client`)                                |
+| [packages/cli/](../../packages/cli/)                                                       | Upstream + fork delta | `paseo` CLI compatibility layer                                                  |
+| [packages/relay/](../../packages/relay/)                                                   | Upstream + fork delta | End-to-end encrypted relay transport                                             |
+| [packages/plugin/](../../packages/plugin/)                                                 | Upstream + fork delta | Plugin SDK and runtime contracts                                                 |
+| [packages/highlight/](../../packages/highlight/)                                           | Upstream              | Syntax highlighting package                                                      |
+| [plugins/](../../plugins/)                                                                 | Upstream + fork delta | Built-in providers, usage sources, and workspace plugins                         |
+| [skills/](../../skills/)                                                                   | Upstream + fork delta | Bundled `paseo` and `paseo-board` agent skills                                   |
 
 ## Upstream Paseo references
 

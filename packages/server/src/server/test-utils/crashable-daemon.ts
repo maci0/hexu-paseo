@@ -24,10 +24,7 @@ if (crashTitle !== undefined) {
   const run = StatementSync.prototype.run;
   StatementSync.prototype.run = function (this: StatementSync, ...params) {
     const result = Reflect.apply(run, this, params) as ReturnType<StatementSync["run"]>;
-    if (
-      this.sourceSQL.startsWith("INSERT INTO agents ") &&
-      params.includes(crashTitle)
-    ) {
+    if (this.sourceSQL.startsWith("INSERT INTO agents ") && params.includes(crashTitle)) {
       process.kill(process.pid, "SIGKILL");
     }
     return result;

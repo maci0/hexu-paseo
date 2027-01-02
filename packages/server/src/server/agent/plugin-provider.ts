@@ -532,9 +532,7 @@ class ProviderRuntime {
       if (session.hasPendingOpen()) {
         session.cancelOpen(error instanceof Error ? error : new Error(String(error)));
         if (connection.capabilities.includes("request.cancel")) {
-          void connection
-            .send({ type: "request.cancel", requestId })
-            .catch(() => undefined);
+          void connection.send({ type: "request.cancel", requestId }).catch(() => undefined);
         }
         await session.process?.close().catch(() => undefined);
       }

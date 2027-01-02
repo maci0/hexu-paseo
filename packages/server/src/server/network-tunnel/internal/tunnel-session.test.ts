@@ -1,5 +1,11 @@
 import { EventEmitter } from "node:events";
-import { createConnection, createServer, type AddressInfo, type Server, type Socket } from "node:net";
+import {
+  createConnection,
+  createServer,
+  type AddressInfo,
+  type Server,
+  type Socket,
+} from "node:net";
 import pino from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 import {

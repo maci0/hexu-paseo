@@ -268,7 +268,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     let seenGuestInput: Record<string, unknown> | undefined;
 
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({ authSecretRef: "env:HEXU_TEST_LOOPBACK_TOKEN" }),
       async (method, input) => {
         if (method === "http.config") {
@@ -356,7 +360,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     let guestCalls = 0;
 
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({ authSecretRef: undefined }),
       async (method) => {
         if (method === "http.config") return { enabled: true, port, envKeys: [] };
@@ -422,7 +430,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
 
     let emittedHead = false;
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       grant,
       async (method, input) => {
         const obj = input as Record<string, unknown>;
@@ -446,7 +458,13 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
           emittedHead = false;
           return {
             chunks: [],
-            action: { kind: "provider_turn", provider: "alpha", model: "m1", prompt: "hello", stream: true },
+            action: {
+              kind: "provider_turn",
+              provider: "alpha",
+              model: "m1",
+              prompt: "hello",
+              stream: true,
+            },
           } satisfies LoopbackHttpStep;
         }
         if (method === "http.continue") {
@@ -460,7 +478,13 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
           if (obj.event === "error") {
             return {
               chunks: [],
-              action: { kind: "provider_turn", provider: "beta", model: "m2", prompt: "hello", stream: true },
+              action: {
+                kind: "provider_turn",
+                provider: "beta",
+                model: "m2",
+                prompt: "hello",
+                stream: true,
+              },
             } satisfies LoopbackHttpStep;
           }
           if (obj.event === "delta") {
@@ -545,7 +569,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     let callCount = 0;
     let turnCount = 0;
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({
         maxConcurrency: 1,
         maxRequestsPerMinute: 2,
@@ -648,7 +676,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
   test("rejects oversized request bodies with 413", async () => {
     const port = await pickFreePort();
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({ requireAuth: false }),
       async (method) => {
         if (method === "http.config") return { enabled: true, port, envKeys: [] };

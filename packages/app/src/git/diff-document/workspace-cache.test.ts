@@ -138,7 +138,9 @@ describe("diff document workspace cache", () => {
     const { measureText } = countingMeasurer();
     const cache = createDiffDocumentWorkspaceCache();
     const paths = new CollapsePaths(["src/a.ts", "src/b.ts"]);
-    const input = createTestDiffModelInput([createTestDiffFile()], measureText, { collapsedFilePaths: paths });
+    const input = createTestDiffModelInput([createTestDiffFile()], measureText, {
+      collapsedFilePaths: paths,
+    });
     const first = cache.buildModel(input);
     expect(cache.buildModel(input)).toBe(first);
     expect(cache.buildModel({ ...input, materializationWindow: { top: 100, height: 100 } })).toBe(
@@ -288,20 +290,28 @@ describe("diff document workspace cache", () => {
       syntax: { comment: "gray", keyword: "purple", string: "green" },
     };
 
-    const first = cache.buildModel(createTestDiffModelInput(files, measureText, { palette: paletteA }));
+    const first = cache.buildModel(
+      createTestDiffModelInput(files, measureText, { palette: paletteA }),
+    );
     stats.calls = 0;
 
     // Same palette reference hits cache.
-    expect(cache.buildModel(createTestDiffModelInput(files, measureText, { palette: paletteA }))).toBe(first);
+    expect(
+      cache.buildModel(createTestDiffModelInput(files, measureText, { palette: paletteA })),
+    ).toBe(first);
     expect(stats.calls).toBe(0);
 
     // Distinct palette object with reordered identical syntax keys hits cache.
-    expect(cache.buildModel(createTestDiffModelInput(files, measureText, { palette: paletteB }))).toBe(first);
+    expect(
+      cache.buildModel(createTestDiffModelInput(files, measureText, { palette: paletteB })),
+    ).toBe(first);
     expect(stats.calls).toBe(0);
 
     // Replacing syntax object on the same palette reference invalidates cache.
     paletteA.syntax = { keyword: "cyan", string: "green", comment: "gray" };
-    const afterSyntaxSwap = cache.buildModel(createTestDiffModelInput(files, measureText, { palette: paletteA }));
+    const afterSyntaxSwap = cache.buildModel(
+      createTestDiffModelInput(files, measureText, { palette: paletteA }),
+    );
     expect(afterSyntaxSwap).not.toBe(first);
     expect(stats.calls).toBeGreaterThan(0);
 
@@ -322,7 +332,9 @@ describe("diff document workspace cache", () => {
 
     const first = cache.buildModel(createTestDiffModelInput(files, measureText, { typography }));
     stats.calls = 0;
-    expect(cache.buildModel(createTestDiffModelInput(files, measureText, { typography }))).toBe(first);
+    expect(cache.buildModel(createTestDiffModelInput(files, measureText, { typography }))).toBe(
+      first,
+    );
     expect(stats.calls).toBe(0);
 
     const resourceA = cache.typography({
@@ -404,7 +416,9 @@ describe("diff document workspace cache", () => {
     stats.calls = 0;
 
     // Identical reviewActions hits cache without rebuilding.
-    expect(cache.buildModel(createTestDiffModelInput(files, measureText, { reviewActions }))).toBe(first);
+    expect(cache.buildModel(createTestDiffModelInput(files, measureText, { reviewActions }))).toBe(
+      first,
+    );
     expect(stats.calls).toBe(0);
 
     // Opening the editor on the same commentsByTarget invalidates the model.
@@ -413,7 +427,9 @@ describe("diff document workspace cache", () => {
       commentId: null,
       body: "draft",
     });
-    const second = cache.buildModel(createTestDiffModelInput(files, measureText, { reviewActions: withEditor }));
+    const second = cache.buildModel(
+      createTestDiffModelInput(files, measureText, { reviewActions: withEditor }),
+    );
     expect(second).not.toBe(first);
     expect(second.height).toBeGreaterThan(first.height);
 
@@ -424,7 +440,9 @@ describe("diff document workspace cache", () => {
       body: "draft updated text",
     });
     expect(
-      cache.buildModel(createTestDiffModelInput(files, measureText, { reviewActions: withEditedBody })),
+      cache.buildModel(
+        createTestDiffModelInput(files, measureText, { reviewActions: withEditedBody }),
+      ),
     ).toBe(second);
 
     // Adding a new comment in a new Map invalidates the model.

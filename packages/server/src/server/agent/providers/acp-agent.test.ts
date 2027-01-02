@@ -7975,7 +7975,9 @@ describe("ACPAgentSession RPC timeouts and settled tool calls", () => {
             event.item.type === "tool_call" &&
             event.item.callId === "dangling-tool",
         )
-        .map((event) => (event.type === "timeline" && event.item.type === "tool_call" ? event.item.status : null));
+        .map((event) =>
+          event.type === "timeline" && event.item.type === "tool_call" ? event.item.status : null,
+        );
       expect(danglingStatuses).toEqual(["running", "canceled"]);
     } finally {
       await session.close();

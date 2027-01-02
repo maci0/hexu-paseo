@@ -1,24 +1,26 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
-import {
-  readDaemonInstance,
-  stopDaemonInstance,
-} from "../daemon-instance.js";
+import { readDaemonInstance, stopDaemonInstance } from "../daemon-instance.js";
 import { terminateAgentProcesses } from "../agent/agent-process/leftover-processes.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { resolveNativeWorkerBinary } from "../../../scripts/native-worker-resolution.js";
 
 const SERVER_ROOT = fileURLToPath(new URL("../../..", import.meta.url));
-const SUPERVISOR_SCRIPT = fileURLToPath(
-  new URL("../../../scripts/supervisor.ts", import.meta.url),
-);
+const SUPERVISOR_SCRIPT = fileURLToPath(new URL("../../../scripts/supervisor.ts", import.meta.url));
 const WORKER_ENTRY = fileURLToPath(new URL("../daemon-worker.ts", import.meta.url));
 const SCRIPTED_CLI_DIR = fileURLToPath(new URL("../test-utils/scripted-cli", import.meta.url));
 
@@ -67,10 +69,7 @@ describe.runIf(process.platform !== "win32")("zero-interruption daemon upgrade h
     await client?.close().catch(() => undefined);
     if (supervisor && supervisor.exitCode === null && supervisor.signalCode === null) {
       supervisor.kill("SIGTERM");
-      await Promise.race([
-        once(supervisor, "exit"),
-        new Promise((r) => setTimeout(r, 5_000)),
-      ]);
+      await Promise.race([once(supervisor, "exit"), new Promise((r) => setTimeout(r, 5_000))]);
       if (supervisor.exitCode === null && supervisor.signalCode === null) {
         supervisor.kill("SIGKILL");
       }
@@ -361,12 +360,7 @@ runSupervisor({
       expect(isPidAlive(acpPidBefore!)).toBe(true);
       expect(isPidAlive(pluginPidBefore!)).toBe(true);
 
-      const expectedMid = [
-        "prompt",
-        "before handover",
-        "tool completed",
-        "during handover",
-      ];
+      const expectedMid = ["prompt", "before handover", "tool completed", "during handover"];
       await eventually(async () => {
         expect(await timelineOf(client!, acpAgent.id)).toEqual(expectedMid);
         expect(await timelineOf(client!, pluginAgent.id)).toEqual(expectedMid);

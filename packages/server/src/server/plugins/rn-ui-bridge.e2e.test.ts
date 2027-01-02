@@ -58,9 +58,9 @@ function evaluateClientBundleContributions(bundle: string) {
     commandCenterItems: [] as Array<{ id: string; title: string }>,
     slashCommands: [] as Array<{ name: string; description: string; context: string }>,
   };
-  const factory = new Function(`return ${bundle}`)() as (
-    req: (name: string) => unknown,
-  ) => { default: (plugin: unknown) => () => void };
+  const factory = new Function(`return ${bundle}`)() as (req: (name: string) => unknown) => {
+    default: (plugin: unknown) => () => void;
+  };
   const mod = factory((name) => {
     if (name === "react") {
       return {
@@ -580,9 +580,7 @@ export default function contribute() {
 
       // Evaluate synthesized bundle against stock Paseo client contract.
       const contributions = evaluateClientBundleContributions(catalogEntry!.clientBundle);
-      expect(contributions.screens).toEqual([
-        { id: "loopback-llm", title: "Loopback LLM Proxy" },
-      ]);
+      expect(contributions.screens).toEqual([{ id: "loopback-llm", title: "Loopback LLM Proxy" }]);
       expect(contributions.settingsScreens).toEqual([
         expect.objectContaining({ id: "loopback-llm", title: "Loopback LLM Proxy" }),
       ]);

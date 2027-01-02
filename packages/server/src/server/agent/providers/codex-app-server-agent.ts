@@ -2207,7 +2207,9 @@ function readCollabReceiverThreadIds(record: Record<string, unknown>): string[] 
   return ids;
 }
 
-function normalizeCollabControlTool(tool: unknown): "spawnAgent" | "sendInput" | "wait" | "closeAgent" | "resumeAgent" | undefined {
+function normalizeCollabControlTool(
+  tool: unknown,
+): "spawnAgent" | "sendInput" | "wait" | "closeAgent" | "resumeAgent" | undefined {
   switch (typeof tool === "string" ? tool.trim() : "") {
     case "spawnAgent":
     case "spawn_agent":

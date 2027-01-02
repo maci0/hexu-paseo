@@ -67,9 +67,7 @@ export function createNodeTpDeflateCodec(): TpDeflateCodec {
       ? {
           zstdCompress(input: Uint8Array, level = 3): Uint8Array {
             const opts =
-              typeof zstdLevelKey === "number"
-                ? { params: { [zstdLevelKey]: level } }
-                : undefined;
+              typeof zstdLevelKey === "number" ? { params: { [zstdLevelKey]: level } } : undefined;
             return asUint8Array(zstdCompressFn(input, opts));
           },
           zstdDecompress(input: Uint8Array, maxOutputBytes: number): Uint8Array {
@@ -125,7 +123,12 @@ export interface Tp3NativeAddon {
     srcLen: number,
     dst: Uint8Array,
   ): number;
-  streamRecordUncompressed(handle: unknown, src: Uint8Array, srcStart?: number, srcLen?: number): void;
+  streamRecordUncompressed(
+    handle: unknown,
+    src: Uint8Array,
+    srcStart?: number,
+    srcLen?: number,
+  ): void;
   createLz4StreamDecoder(dict: Uint8Array): unknown;
   streamDecompress(handle: unknown, src: Uint8Array, expectedLen: number): Buffer;
   streamAppendHistory(handle: unknown, src: Uint8Array): void;
@@ -730,7 +733,11 @@ export class Tp3WebTransportAdapter extends EventEmitter implements Tp3UnixSocke
         const { done, value } = await this.reader.read();
         if (done) break;
         if (!value || value.byteLength === 0) continue;
-        this.ingest(Buffer.isBuffer(value) ? value : Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        this.ingest(
+          Buffer.isBuffer(value)
+            ? value
+            : Buffer.from(value.buffer, value.byteOffset, value.byteLength),
+        );
       }
     } catch (err) {
       if (this.state === 1) {
@@ -881,7 +888,10 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
   }) {
     super();
     const addon = loadNativeTp3Addon(options.nativeAddonPath);
-    if (!addon || (typeof addon.mmapShared !== "function" && typeof addon.createMemfdShm !== "function")) {
+    if (
+      !addon ||
+      (typeof addon.mmapShared !== "function" && typeof addon.createMemfdShm !== "function")
+    ) {
       throw new Error("Tp3ShmRing requires native tp3_native.node addon");
     }
     this.addon = addon;
@@ -932,7 +942,11 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
       const magic = Atomics.load(this.hdr, SHM_IDX_MAGIC) >>> 0;
       const version = Atomics.load(this.hdr, SHM_IDX_VERSION) >>> 0;
       const ringSize = Atomics.load(this.hdr, SHM_IDX_RING_SIZE) >>> 0;
-      if (magic !== TP3_SHM_MAGIC || version !== TP3_SHM_VERSION || ringSize !== TP3_SHM_RING_BYTES) {
+      if (
+        magic !== TP3_SHM_MAGIC ||
+        version !== TP3_SHM_VERSION ||
+        ringSize !== TP3_SHM_RING_BYTES
+      ) {
         throw new Error(
           `Invalid TP3 SHM header (magic=0x${magic.toString(16)}, version=${version}, ringSize=${ringSize})`,
         );
@@ -1199,7 +1213,11 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
       const tail = Atomics.load(this.hdr, this.txTailIdx) >>> 0;
       const used = (head - tail) >>> 0;
       const start = head & this.ringMask;
-      if (total <= this.ringSize - 1 && this.ringSize - used > total && start + total <= this.ringSize) {
+      if (
+        total <= this.ringSize - 1 &&
+        this.ringSize - used > total &&
+        start + total <= this.ringSize
+      ) {
         const base = this.txOffset + start;
         this.bytes[base] = TP3_UNIX_FRAME_TEXT;
         this.bytes.writeUInt32LE(byteLen >>> 0, base + 1);
@@ -1307,10 +1325,11 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
  * Batched SQLite WAL journal sink for `TurbopaseoResumeJournal.setWalSink(...)`.
  * Commits an entire coalesced window in one `BEGIN IMMEDIATE ... COMMIT` transaction.
  */
-export function createSqliteJournalWalSink(
-  dbPath: string,
-): {
-  sink: (epoch: string, batch: readonly { seq: number; kind: "msg" | "bin"; msg?: unknown; bin?: Uint8Array }[]) => void;
+export function createSqliteJournalWalSink(dbPath: string): {
+  sink: (
+    epoch: string,
+    batch: readonly { seq: number; kind: "msg" | "bin"; msg?: unknown; bin?: Uint8Array }[],
+  ) => void;
   close: () => void;
 } | null {
   try {
@@ -1333,9 +1352,7 @@ export function createSqliteJournalWalSink(
     const insertStmt = db.prepare(
       "INSERT OR REPLACE INTO tp3_journal (epoch, seq, kind, payload) VALUES (?, ?, ?, ?)",
     );
-    const pruneStmt = db.prepare(
-      "DELETE FROM tp3_journal WHERE epoch = ? AND seq < ?",
-    );
+    const pruneStmt = db.prepare("DELETE FROM tp3_journal WHERE epoch = ? AND seq < ?");
     return {
       sink(epoch, batch) {
         if (batch.length === 0) return;
@@ -1430,7 +1447,12 @@ export function hydrateResumeJournalFromSqlite(dbPath: string): {
         if (seq > maxSeq) maxSeq = seq;
         if (kind === "bin") {
           const bin = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-          entries.push({ seq, kind: "bin", bin: Uint8Array.from(bin), approxBytes: bin.byteLength });
+          entries.push({
+            seq,
+            kind: "bin",
+            bin: Uint8Array.from(bin),
+            approxBytes: bin.byteLength,
+          });
         } else {
           const text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString("utf8");
           entries.push({ seq, kind: "msg", msg: JSON.parse(text), approxBytes: raw.byteLength });

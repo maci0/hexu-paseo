@@ -1450,7 +1450,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </ToolCallExpansionContext.Provider>
               </MessageOuterSpacingProvider>
               {outlineInset > 0 &&
-              (chatOutline.prompts.length >= 2 || chatOutline.loadNewer || chatOutline.loadOlder) ? (
+              (chatOutline.prompts.length >= 2 ||
+                chatOutline.loadNewer ||
+                chatOutline.loadOlder) ? (
                 <ChatOutlineRail
                   prompts={chatOutline.prompts}
                   activePrompt={chatOutline.activePrompt}

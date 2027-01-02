@@ -2984,9 +2984,7 @@ export const AgentsResolveInterruptedFailureSchema = z.object({
   agentId: z.string(),
   error: z.string(),
 });
-export type AgentsResolveInterruptedFailure = z.infer<
-  typeof AgentsResolveInterruptedFailureSchema
->;
+export type AgentsResolveInterruptedFailure = z.infer<typeof AgentsResolveInterruptedFailureSchema>;
 
 export const AgentsResolveInterruptedResponseSchema = z.object({
   type: z.literal("agents.resolveInterrupted.response"),

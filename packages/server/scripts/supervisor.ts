@@ -344,8 +344,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       exitOptions.keepTerminals === true
         ? Promise.resolve()
         : runTerminalCleanup("supervisor_exit");
-    const agentCleanup =
-      exitOptions.keepAgents === true ? Promise.resolve() : runAgentCleanup();
+    const agentCleanup = exitOptions.keepAgents === true ? Promise.resolve() : runAgentCleanup();
     Promise.all([terminalCleanup, agentCleanup])
       .then(() => options.onSupervisorExit?.())
       .catch((error) => {

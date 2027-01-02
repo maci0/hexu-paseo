@@ -381,7 +381,11 @@ function encodeReverseListenErrorFrame(
   frame: Extract<NetworkTunnelFrame, { type: "reverse_listen_error" }>,
   flags: number,
 ): Uint8Array {
-  if (!Number.isInteger(frame.requestedPort) || frame.requestedPort < 0 || frame.requestedPort > MAX_UINT16) {
+  if (
+    !Number.isInteger(frame.requestedPort) ||
+    frame.requestedPort < 0 ||
+    frame.requestedPort > MAX_UINT16
+  ) {
     throw new NetworkTunnelCodecError(
       "invalid_payload",
       `Invalid requestedPort: ${frame.requestedPort}`,
@@ -474,8 +478,15 @@ export function encodeNetworkTunnelFrame(frame: NetworkTunnelFrame): Uint8Array 
       return encodePingPongFrame(frame, flags);
 
     case "reverse_listen": {
-      if (!Number.isInteger(frame.remotePort) || frame.remotePort < 0 || frame.remotePort > MAX_UINT16) {
-        throw new NetworkTunnelCodecError("invalid_payload", `Invalid remotePort: ${frame.remotePort}`);
+      if (
+        !Number.isInteger(frame.remotePort) ||
+        frame.remotePort < 0 ||
+        frame.remotePort > MAX_UINT16
+      ) {
+        throw new NetworkTunnelCodecError(
+          "invalid_payload",
+          `Invalid remotePort: ${frame.remotePort}`,
+        );
       }
       const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + 2);
       writeHeader(out, NetworkTunnelFrameType.ReverseListen, flags, 0, 2);
@@ -494,8 +505,15 @@ export function encodeNetworkTunnelFrame(frame: NetworkTunnelFrame): Uint8Array 
           `Invalid requestedPort: ${frame.requestedPort}`,
         );
       }
-      if (!Number.isInteger(frame.boundPort) || frame.boundPort < 1 || frame.boundPort > MAX_UINT16) {
-        throw new NetworkTunnelCodecError("invalid_payload", `Invalid boundPort: ${frame.boundPort}`);
+      if (
+        !Number.isInteger(frame.boundPort) ||
+        frame.boundPort < 1 ||
+        frame.boundPort > MAX_UINT16
+      ) {
+        throw new NetworkTunnelCodecError(
+          "invalid_payload",
+          `Invalid boundPort: ${frame.boundPort}`,
+        );
       }
       const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + 4);
       writeHeader(out, NetworkTunnelFrameType.ReverseListening, flags, 0, 4);
@@ -505,8 +523,15 @@ export function encodeNetworkTunnelFrame(frame: NetworkTunnelFrame): Uint8Array 
     }
 
     case "reverse_unlisten": {
-      if (!Number.isInteger(frame.boundPort) || frame.boundPort < 1 || frame.boundPort > MAX_UINT16) {
-        throw new NetworkTunnelCodecError("invalid_payload", `Invalid boundPort: ${frame.boundPort}`);
+      if (
+        !Number.isInteger(frame.boundPort) ||
+        frame.boundPort < 1 ||
+        frame.boundPort > MAX_UINT16
+      ) {
+        throw new NetworkTunnelCodecError(
+          "invalid_payload",
+          `Invalid boundPort: ${frame.boundPort}`,
+        );
       }
       const out = new Uint8Array(NETWORK_TUNNEL_HEADER_BYTES + 2);
       writeHeader(out, NetworkTunnelFrameType.ReverseUnlisten, flags, 0, 2);

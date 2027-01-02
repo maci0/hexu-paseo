@@ -181,11 +181,7 @@ export class EventsSession {
 
   private handleSubscribe(msg: EventsSubscribeRequest, source?: object): void {
     const patterns =
-      msg.patterns && msg.patterns.length > 0
-        ? msg.patterns
-        : msg.pattern
-          ? [msg.pattern]
-          : [">"];
+      msg.patterns && msg.patterns.length > 0 ? msg.patterns : msg.pattern ? [msg.pattern] : [">"];
 
     const bufferedBeforeResponse: SessionOutboundMessage[] = [];
     let responseSent = false;
