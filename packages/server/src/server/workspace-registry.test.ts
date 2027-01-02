@@ -41,10 +41,7 @@ import {
   openTestWorkspaceDatabase,
 } from "./test-utils/workspace-registry.js";
 import { findCheckoutWorkspace } from "./session/workspace-checkout/index.js";
-import {
-  loadWorkspaceRecords,
-  workspaceRegistryFiles,
-} from "./workspace-registry-storage.js";
+import { loadWorkspaceRecords, workspaceRegistryFiles } from "./workspace-registry-storage.js";
 import {
   compareWorkspaceAge,
   createPersistedProjectRecord,
@@ -2328,7 +2325,7 @@ describe("workspace and project record structural validator parity", () => {
     });
     expect("unknownProjectField" in project).toBe(false);
 
-    const workspace = parsePersistedWorkspaceRecord({
+    const parsedWorkspace = parsePersistedWorkspaceRecord({
       ...minimalWorkspace,
       unknownWorkspaceField: "strip-me",
       untrustedSource: {
@@ -2339,7 +2336,7 @@ describe("workspace and project record structural validator parity", () => {
         extraSourceField: "strip-me",
       },
     });
-    expect(workspace).toEqual({
+    expect(parsedWorkspace).toEqual({
       ...minimalWorkspace,
       title: null,
       branch: null,
@@ -2359,10 +2356,10 @@ describe("workspace and project record structural validator parity", () => {
         headRepository: "fork/repo",
       },
     });
-    expect("unknownWorkspaceField" in workspace).toBe(false);
-    expect("extraSourceField" in (workspace.untrustedSource ?? {})).toBe(false);
-    expect("parentWorkspaceId" in workspace).toBe(false);
-    expect("labels" in workspace).toBe(false);
+    expect("unknownWorkspaceField" in parsedWorkspace).toBe(false);
+    expect("extraSourceField" in (parsedWorkspace.untrustedSource ?? {})).toBe(false);
+    expect("parentWorkspaceId" in parsedWorkspace).toBe(false);
+    expect("labels" in parsedWorkspace).toBe(false);
   });
 
   test("falls back to ZodError on malformed project and workspace records", () => {
