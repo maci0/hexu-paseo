@@ -25,7 +25,8 @@ const RECORD_EXIT = '"$@"; code=$?; echo "$code" > "$0"; exit "$code"';
 
 const CommandRecordSchema = z.object({
   pid: z.number().int().positive(),
-  birth: z.string().min(1),
+  /** Null when the command had ended before its birth could be read. */
+  birth: z.string().min(1).nullable(),
   outputByteLimit: z.number().int().nonnegative().nullable(),
 });
 type CommandRecord = z.infer<typeof CommandRecordSchema>;
@@ -84,7 +85,7 @@ export async function runSurvivingCommand(
     ended.catch(() => undefined);
     const { pid } = child;
     const birth = pid === undefined ? null : await readProcessBirth(pid);
-    if (pid !== undefined && birth) {
+    if (pid !== undefined) {
       await files.save({ pid, birth, outputByteLimit: input.outputByteLimit });
     }
     const { outputByteLimit } = input;
@@ -105,7 +106,7 @@ export async function resumeSurvivingCommands(directory: string): Promise<Surviv
         id,
         files,
         process: createPidTarget(record.pid),
-        ended: waitForProcessEnd(record).then(() => files.readExit()),
+        ended: waitForCommandEnd(record).then(() => files.readExit()),
         outputByteLimit,
         start: outputByteLimit === null ? 0 : Math.max(0, size - outputByteLimit),
       });
@@ -116,8 +117,15 @@ export async function resumeSurvivingCommands(directory: string): Promise<Surviv
 /** The commands below `directory` that still run. */
 export async function runningCommands(directory: string): Promise<ProcessIdentity[]> {
   const commands = await readCommands(directory);
-  const births = await Promise.all(commands.map(({ record }) => readProcessBirth(record.pid)));
-  return commands.flatMap(({ record }, index) => (births[index] === record.birth ? [record] : []));
+  const identities = commands.flatMap(({ record: { pid, birth } }) =>
+    birth ? [{ pid, birth }] : [],
+  );
+  const births = await Promise.all(identities.map(({ pid }) => readProcessBirth(pid)));
+  return identities.filter(({ birth }, index) => births[index] === birth);
+}
+
+async function waitForCommandEnd({ pid, birth }: CommandRecord): Promise<void> {
+  if (birth) await waitForProcessEnd({ pid, birth });
 }
 
 async function follow(input: {
