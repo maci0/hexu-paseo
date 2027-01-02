@@ -44,7 +44,6 @@ import { findCheckoutWorkspace } from "./session/workspace-checkout/index.js";
 import {
   loadWorkspaceRecords,
   workspaceRegistryFiles,
-  WorkspaceRegistryStorageError,
 } from "./workspace-registry-storage.js";
 import {
   compareWorkspaceAge,

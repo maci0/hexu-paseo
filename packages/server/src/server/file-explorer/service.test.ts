@@ -6,7 +6,6 @@ import {
   mkdtemp,
   readdir,
   readFile,
-  readdir,
   realpath,
   rm,
   stat,
