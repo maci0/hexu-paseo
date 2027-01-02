@@ -7,6 +7,7 @@ import {
   type WorkspaceSandboxMode,
   type WorkspaceSandboxPersistedConfig,
 } from "./config.js";
+import { shadowWrap, workspaceShadows } from "./directory-shadows.js";
 import { WorkspaceSandboxLedger } from "./ledger.js";
 import {
   discoverLinuxCgroupWorkspaceRoot,
@@ -120,6 +121,7 @@ export class WorkspaceSandboxManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly logger: LoggerLike | undefined;
   private readonly platform: NodeJS.Platform;
+  private readonly shadows: ReturnType<typeof workspaceShadows>;
   private readonly ledger: WorkspaceSandboxLedger;
   private config: ResolvedWorkspaceSandboxConfig;
   private backend: SandboxBackend | null = null;
@@ -138,13 +140,18 @@ export class WorkspaceSandboxManager {
     this.env = options.env ?? process.env;
     this.logger = options.logger;
     this.platform = options.platform ?? process.platform;
+    this.shadows = workspaceShadows(this.env, this.platform);
     this.config = options.config;
     this.ledger = new WorkspaceSandboxLedger(options.paseoHome);
     this.posixCleaner = new PosixProcessGroupBackend(options.paseoHome);
   }
 
   get enabled(): boolean {
-    return this.backend !== null;
+    return this.backend !== null || this.shadows.size > 0;
+  }
+
+  hasShadows(workspaceId: string): boolean {
+    return this.shadows.has(workspaceId);
   }
 
   get activeBackend(): ActiveWorkspaceSandboxBackend | "none" {
@@ -200,7 +207,7 @@ export class WorkspaceSandboxManager {
     input: PrepareWorkspaceLaunchInput = {},
   ): Promise<PreparedWorkspaceLaunch> {
     const baseEnv = input.env ? { ...input.env } : {};
-    if (!workspaceId || !this.backend) {
+    if (!workspaceId || (!this.backend && !this.hasShadows(workspaceId))) {
       return { wrap: input.wrap, env: baseEnv, backend: "none" };
     }
 
@@ -208,16 +215,20 @@ export class WorkspaceSandboxManager {
       if (this.archivingWorkspaces.has(workspaceId) && !input.allowWhileArchiving) {
         throw new Error(`Workspace ${workspaceId} is being archived`);
       }
+      const rules = this.shadows.get(workspaceId);
+      const wrap = rules
+        ? composeLaunchWraps(await shadowWrap(rules, this.env), input.wrap)
+        : input.wrap;
       const backend = this.backend;
       if (!backend) {
-        return { wrap: input.wrap, env: baseEnv, backend: "none" };
+        return { wrap, env: baseEnv, backend: "none" };
       }
 
       if (backend instanceof LinuxCgroupBackend) {
         const prepared = await backend.ensureWorkspace(workspaceId, this.config.limits);
         await this.ledger.record(workspaceId, "cgroupPaths", prepared.path);
         return {
-          wrap: composeLaunchWraps(prepared.wrap, input.wrap),
+          wrap: composeLaunchWraps(prepared.wrap, wrap),
           env: baseEnv,
           backend: backend.kind,
         };
@@ -227,7 +238,7 @@ export class WorkspaceSandboxManager {
         const prepared = await backend.ensureWorkspace(workspaceId, this.config.limits);
         await this.ledger.record(workspaceId, "systemdSlices", prepared.slice);
         return {
-          wrap: composeLaunchWraps(prepared.wrap, input.wrap),
+          wrap: composeLaunchWraps(prepared.wrap, wrap),
           env: baseEnv,
           backend: backend.kind,
         };
@@ -241,7 +252,7 @@ export class WorkspaceSandboxManager {
         );
         await this.ledger.record(workspaceId, "windowsJobNames", prepared.jobName);
         return {
-          wrap: composeLaunchWraps(prepared.wrap, input.wrap),
+          wrap: composeLaunchWraps(prepared.wrap, wrap),
           env: { ...baseEnv, ...prepared.env },
           backend: backend.kind,
         };
@@ -250,7 +261,7 @@ export class WorkspaceSandboxManager {
       const prepared = await backend.ensureWorkspace(workspaceId);
       await this.ledger.record(workspaceId, "pidFiles", prepared.pidFile);
       return {
-        wrap: composeLaunchWraps(prepared.wrap, input.wrap),
+        wrap: composeLaunchWraps(prepared.wrap, wrap),
         env: { ...baseEnv, ...prepared.env },
         backend: backend.kind,
       };

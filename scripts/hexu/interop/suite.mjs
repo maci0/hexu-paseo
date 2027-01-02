@@ -89,6 +89,23 @@ async function protocol(t, daemon) {
   const workspaceId = await workspace(client, cwd, "Protocol interop");
   const session = await agent(client, cwd, workspaceId, "Interop session");
 
+  async function reconnect() {
+    const previous = sockets.at(-1);
+    const statuses = [];
+    const off = client.subscribeConnectionStatus(({ status }) => statuses.push(status));
+    try {
+      previous.terminate();
+      await waitFor(
+        "automatic reconnect",
+        () => sockets.at(-1) !== previous && statuses.at(-1) === "connected",
+      );
+      assert.ok(statuses.some((status) => status !== "connected"));
+      assert.equal(client.getLastServerInfoMessage().serverId, daemon.serverId);
+    } finally {
+      off();
+    }
+  }
+
   await t.test("workspace and agent listing, rename and status", async () => {
     const { entries } = await client.fetchWorkspaces();
     assert.equal(entries.find(({ id }) => id === workspaceId)?.title, "Protocol interop");
@@ -111,6 +128,14 @@ async function protocol(t, daemon) {
     );
     const file = await client.readFile(cwd, "README.md");
     assert.equal(Buffer.from(file.bytes).toString("utf8"), content);
+
+    const committed = await client.checkoutCommit(cwd, {
+      message: "Commit through the stock client",
+      addAll: true,
+    });
+    assert.equal(committed.error, null);
+    assert.equal((await client.getCheckoutStatus(cwd)).isDirty, false);
+    assert.equal(Buffer.from((await client.readFile(cwd, "README.md")).bytes).toString(), content);
   });
 
   await t.test("agent prompts, streamed chunks, cancel and permission approval", async () => {
@@ -155,6 +180,22 @@ async function protocol(t, daemon) {
         stream.slice(approvalIndex).some(({ type }) => type === "turn_completed"),
       );
       assert.deepEqual((await client.fetchAgent(session.id)).agent.pendingPermissions, []);
+
+      await client.sendAgentMessage(session.id, "Emit a synthetic permission with long options.");
+      const denied = await waitFor("second permission request", () =>
+        requests.find(({ id }) => id !== request.id),
+      );
+      await reconnect();
+      const pending = (await client.fetchAgent(session.id)).agent.pendingPermissions;
+      assert.ok(pending.some(({ id }) => id === denied.id));
+      const deniedResult = await client.respondToPermissionAndWait(session.id, denied.id, {
+        behavior: "deny",
+      });
+      assert.equal(deniedResult.resolution.behavior, "deny");
+      await waitFor("denied turn completes without a pending permission", async () => {
+        const { agent } = await client.fetchAgent(session.id);
+        return agent.status === "idle" && agent.pendingPermissions.length === 0;
+      });
     } finally {
       off();
       await timeline.release();
@@ -162,7 +203,7 @@ async function protocol(t, daemon) {
     }
   });
 
-  await t.test("terminal binary stream, resize, shell input and close", async () => {
+  await t.test("terminal binary stream, resize, reconnection and close", async () => {
     const result = await client.createTerminal(cwd, "Interop PTY", undefined, {
       command: "/bin/sh",
       workspaceId,
@@ -186,7 +227,23 @@ async function protocol(t, daemon) {
         output.includes("interop-terminal:31 93"),
       );
       assert.ok(frames.some(Buffer.isBuffer), "Expected the stock terminal binary channel");
+      await reconnect();
       assert.ok((await client.listTerminals(cwd)).terminals.some((terminal) => terminal.id === id));
+      const reattached = client.observeTerminal(id, (event) => {
+        if (event.type === "output") output += Buffer.from(event.data).toString("utf8");
+      });
+      try {
+        assert.equal((await reattached.ready).error, null);
+        client.sendTerminalInput(id, {
+          type: "input",
+          data: "printf 'interop-reconnected:%s\\n' \"$(stty size)\"\r",
+        });
+        await waitFor("terminal output after reattachment", () =>
+          output.includes("interop-reconnected:31 93"),
+        );
+      } finally {
+        await reattached.release();
+      }
     } finally {
       await observation.release();
       assert.equal((await client.killTerminal(id)).success, true);
@@ -337,20 +394,13 @@ async function protocol(t, daemon) {
   );
 
   await t.test("forced socket loss, automatic reconnect and persisted transcript", async () => {
-    const statuses = [];
     const updates = [];
     const timelineSync = client.subscribeAgentTimeline(session.id, (message) =>
       updates.push(message),
     );
     await timelineSync.ready;
-    const off = client.subscribeConnectionStatus(({ status }) => statuses.push(status));
     try {
-      sockets.at(-1).terminate();
-      await waitFor(
-        "automatic reconnect",
-        () => sockets.length > 1 && statuses.at(-1) === "connected",
-      );
-      assert.ok(statuses.some((status) => status !== "connected"));
+      await reconnect();
       await waitFor("timeline subscription restoration", () =>
         updates.some(({ type }) => type === "agent.timeline.subscription_restored"),
       );
@@ -362,7 +412,6 @@ async function protocol(t, daemon) {
       );
       assert.equal((await client.fetchAgent(session.id)).agent.status, "idle");
     } finally {
-      off();
       await timelineSync.release();
     }
   });
@@ -403,7 +452,7 @@ for (const binary of [undefined, process.env.HEXU_SERVER_BINARY].filter(
     async (t) => {
       const daemon = await startDaemon(t, webDist, { binary });
       await t.test("upstream client", { timeout: 130_000 }, (node) => protocol(node, daemon));
-      await t.test("upstream Playwright web journey", { timeout: 90_000 }, async (web) => {
+      await t.test("upstream browser journey", { timeout: 90_000 }, async (web) => {
         const { client } = connect(web, daemon);
         await client.connect();
         const cwd = await createRepo(daemon, "browser");

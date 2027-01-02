@@ -1,4 +1,5 @@
 import { stripAgentIdentityEnv } from "../../paseo-env.js";
+import { withHistory } from "../session-review.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
 import { readFileStamp } from "../../../utils/file-stamp.js";
@@ -1497,6 +1498,12 @@ export class ACPAgentClient implements AgentClient {
   async listImportableSessions(
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
+    if (options?.review && (this.provider === "grok" || this.provider === "grok-build")) {
+      const env = createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings });
+      return withHistory("grok", env, options.signal, () =>
+        this.listImportableSessions({ ...options, review: false }),
+      );
+    }
     const history = new ACPImportHistoryCollector();
     const signal = options?.signal ?? new AbortController().signal;
     signal.throwIfAborted();

@@ -68,6 +68,24 @@ describe("turbopaseo TP1 protocol", () => {
     expect(page[2]).toBe(TP_S2C.GENERIC_SESSION);
   });
 
+  it("preserves artifact chunks and errors through generic session frames", () => {
+    const session = new TurbopaseoServerSession(deflate, 1);
+    const frame = (transfer?: Record<string, unknown> | null) =>
+      session.encodeOutbound({
+        type: "session",
+        message: {
+          type: "file_explorer_response",
+          payload: {
+            mode: "file",
+            ...(transfer !== undefined ? { binaryTransfer: transfer } : {}),
+          },
+        },
+      });
+    expect(frame()[2]).toBe(TP_S2C.FILE_EXPLORER_RESP);
+    expect(frame({ offset: 0, size: 3, data: "AID/" })[2]).toBe(TP_S2C.GENERIC_SESSION);
+    expect(frame(null)[2]).toBe(TP_S2C.GENERIC_SESSION);
+  });
+
   it("encodes and decodes binary relay control frames", () => {
     const cases = [
       { type: "sync" as const, connectionIds: ["conn-1", "conn-2", "conn-3"] },

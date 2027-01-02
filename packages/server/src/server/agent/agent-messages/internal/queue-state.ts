@@ -1,5 +1,7 @@
 import {
   MAX_AGENT_QUEUE_DEPTH,
+  type EditStoreResult,
+  type QueueEdit,
   type EnqueueStoreInput,
   type EnqueueStoreResult,
   type PersistedQueuedMessage,
@@ -368,6 +370,69 @@ export function promoteInQueue(
       promoted,
       items: nextItems.map(cloneQueuedMessage),
     },
+  };
+}
+
+export function isEditableQueueItem(
+  item: PersistedQueuedMessage,
+  actor?: QueueEdit["actor"],
+): boolean {
+  return (
+    item.state === "queued" &&
+    !item.source &&
+    !item.author?.service &&
+    (!item.author || item.author.accountId === actor?.accountId) &&
+    !item.author?.permissionCeiling?.some((permission) => !actor?.permissions.includes(permission))
+  );
+}
+
+export function editQueue(
+  current: RecipientQueueState,
+  id: string,
+  changes: QueueEdit,
+): TransitionOutcome<EditStoreResult> {
+  const miss = (status: Exclude<EditStoreResult["status"], "edited">) => ({
+    nextState: current,
+    changed: false,
+    result: { status },
+  });
+  const target = current.items.find((item) => item.id === id);
+  if (!target) return miss("not_found");
+  if (target.state === "dispatching") return miss("already_dispatching");
+  if (changes.text !== undefined && !isEditableQueueItem(target, changes.actor)) {
+    return miss("not_editable");
+  }
+  if (
+    (changes.text === undefined && changes.beforeId === undefined) ||
+    (changes.text !== undefined && !changes.text.trim() && target.attachments.length === 0)
+  )
+    return miss("invalid_edit");
+
+  const items = current.items.map(cloneQueuedMessage);
+  const from = items.findIndex((item) => item.id === id);
+  const item = items[from]!;
+  if (changes.text !== undefined) item.text = changes.text;
+  let nextSeq = current.nextSeq;
+  if (changes.beforeId !== undefined && changes.beforeId !== id) {
+    items.splice(from, 1);
+    const to =
+      changes.beforeId === null
+        ? items.length
+        : items.findIndex((entry) => entry.id === changes.beforeId);
+    if (to < 0) return miss("not_found");
+    items.splice(to, 0, item);
+    if (from !== to) {
+      const suffix = items.slice(Math.min(from, to));
+      if (suffix.some((entry) => entry.state === "dispatching")) {
+        return miss("already_dispatching");
+      }
+      for (const entry of suffix) entry.seq = nextSeq++;
+    }
+  }
+  return {
+    nextState: { nextSeq, items },
+    changed: item.text !== target.text || nextSeq !== current.nextSeq,
+    result: { status: "edited", items: items.map(cloneQueuedMessage) },
   };
 }
 

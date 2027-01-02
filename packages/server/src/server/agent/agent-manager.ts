@@ -665,7 +665,13 @@ export type ImportablePersistedAgentQueryOptions = Omit<ListImportableSessionsOp
   providerFilter?: Set<string>;
 };
 
+export type BeforeImportPublish = (
+  agent: ManagedAgent,
+  history: readonly TimelineEntry[],
+) => Promise<void>;
+
 interface ImportAgentSessionInput {
+  beforePublish?: BeforeImportPublish;
   provider: AgentProvider;
   providerHandleId: string;
   cwd: string;
@@ -675,6 +681,7 @@ interface ImportAgentSessionInput {
 }
 
 interface ProviderImportRegistration {
+  beforePublish?: BeforeImportPublish;
   history: readonly TimelineEntry[];
   assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
 }
@@ -835,7 +842,7 @@ export interface AgentManagerOptions {
   agentProcesses?: AgentProcessStore;
   pluginSessions?: PluginSessionsRuntime;
   /** Per-workspace process containment. */
-  workspaceSandbox?: Pick<WorkspaceSandboxManager, "prepareLaunch">;
+  workspaceSandbox?: Pick<WorkspaceSandboxManager, "prepareLaunch" | "hasShadows">;
   paseoToolsEnabled?: boolean;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
@@ -1886,7 +1893,7 @@ export class AgentManager {
   private readonly unsavedPositions = new Map<string, () => void>();
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
-  private readonly workspaceSandbox: Pick<WorkspaceSandboxManager, "prepareLaunch"> | undefined;
+  private readonly workspaceSandbox: AgentManagerOptions["workspaceSandbox"];
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
@@ -2647,6 +2654,7 @@ export class AgentManager {
           const sessions = await withTimeout(
             client.listImportableSessions!({
               signal: cancellation.signal,
+              ...(options?.review ? { review: true } : {}),
               limit: options?.limit,
               query: options?.query,
               scanLimit: options?.scanLimit,
@@ -2657,7 +2665,13 @@ export class AgentManager {
           );
           return {
             sessions: sessions
-              .filter((session) => matchesImportableSessionQuery(session, options?.query))
+              .filter((session) =>
+                session && typeof session.cwd === "string" &&
+                typeof session.providerHandleId === "string" &&
+                session.lastActivityAt instanceof Date &&
+                Number.isFinite(session.lastActivityAt.getTime()) &&
+                matchesImportableSessionQuery(session, options?.query),
+              )
               .map((session) => Object.assign(session, { provider })),
             error: null,
           };
@@ -3753,6 +3767,7 @@ export class AgentManager {
         workspaceId: input.workspaceId,
         providerImport: {
           history: importedEntries,
+          beforePublish: input.beforePublish,
           assertWorkspaceActive: input.assertWorkspaceActive,
         },
         sessionMetrics: imported.sessionMetrics,
@@ -8554,6 +8569,11 @@ export class AgentManager {
       // Check after history replay, immediately before the agent becomes visible.
       if (options.providerImport) {
         await options.providerImport.assertWorkspaceActive();
+        if (options.providerImport.beforePublish) {
+          // The runtime and imported timeline exist, but no client can send a turn yet.
+          await options.providerImport.beforePublish(managed, options.providerImport.history);
+          await options.providerImport.assertWorkspaceActive();
+        }
       }
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
@@ -11121,7 +11141,9 @@ export class AgentManager {
     workspaceId: string | null | undefined,
     launch: { wrap?: AgentLaunchContext["wrap"]; env: Record<string, string> | undefined },
   ): Promise<typeof launch> {
-    if (!this.workspaceSandbox || !workspaceId || client.supportsLaunchWrap !== true) return launch;
+    if (!this.workspaceSandbox || !workspaceId) return launch;
+    if (this.workspaceSandbox.hasShadows(workspaceId) && !launch.wrap) await requireLaunchWrap(client);
+    if (client.supportsLaunchWrap !== true) return launch;
     return this.workspaceSandbox.prepareLaunch(workspaceId, launch);
   }
 

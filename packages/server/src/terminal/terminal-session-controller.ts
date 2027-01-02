@@ -14,6 +14,7 @@ import type {
   SubscribeTerminalRequest,
   SubscribeTerminalsRequest,
   TerminalInput,
+  TerminalHandoffRequest,
   UnsubscribeTerminalRequest,
   UnsubscribeTerminalsRequest,
 } from "../server/messages.js";
@@ -48,6 +49,13 @@ import {
 } from "./terminal-palette-ownership.js";
 import { TerminalWorkerIncompatibleError } from "./terminal-worker-pool.js";
 import { terminalSubscriptionKey } from "@getpaseo/protocol/terminal-subscription-key";
+
+import {
+  allowsTerminalUserInput,
+  applyTerminalHandoff,
+  subscribeTerminalHandoff,
+  terminalHandoffInfo,
+} from "./handoff.js";
 
 const MAX_TERMINAL_STREAM_SLOTS = 256;
 
@@ -135,7 +143,8 @@ type TerminalDispatchableMessage =
   | TerminalInput
   | KillTerminalRequest
   | CaptureTerminalRequest
-  | RenameTerminalRequest;
+  | RenameTerminalRequest
+  | TerminalHandoffRequest;
 
 const TERMINAL_MESSAGE_TYPES: ReadonlySet<TerminalDispatchableMessage["type"]> = new Set([
   "subscribe_terminals_request",
@@ -148,6 +157,7 @@ const TERMINAL_MESSAGE_TYPES: ReadonlySet<TerminalDispatchableMessage["type"]> =
   "kill_terminal_request",
   "capture_terminal_request",
   "terminal.rename.request",
+  "terminal.handoff.apply.request",
 ]);
 
 export class TerminalSessionController {
@@ -191,7 +201,12 @@ export class TerminalSessionController {
       for (const subscription of this.subscribedDirectories.values())
         void this.emitTerminalsSnapshotForSubscription(subscription);
     });
+    const releaseHandoff = subscribeTerminalHandoff((terminal) => {
+      if (this.terminalManager?.getTerminal(terminal.id) !== terminal) return;
+      void this.handleTerminalsChanged(terminal);
+    });
     this.unsubscribeTerminalsChanged = () => {
+      releaseHandoff();
       releaseManager();
       releaseMetadata?.();
     };
@@ -254,6 +269,8 @@ export class TerminalSessionController {
         return this.handleKillTerminalRequest(msg);
       case "capture_terminal_request":
         return this.handleCaptureTerminalRequest(msg);
+      case "terminal.handoff.apply.request":
+        return this.handleTerminalHandoff(msg);
       case "terminal.rename.request":
         return this.handleRenameTerminalRequest(msg);
       default:
@@ -281,7 +298,7 @@ export class TerminalSessionController {
         if (!text) {
           return;
         }
-        terminal.send({ type: "input", data: text });
+        if (allowsTerminalUserInput(terminal)) terminal.send({ type: "input", data: text });
         return;
       }
 
@@ -346,10 +363,13 @@ export class TerminalSessionController {
       activity,
       createdAt: terminal.createdAt ?? null,
       isScript: this.options.isScriptTerminal?.(terminal) ?? false,
+      handoff: terminalHandoffInfo(terminal),
     };
   }
 
-  private async handleTerminalsChanged(event: TerminalsChangedEvent): Promise<void> {
+  private async handleTerminalsChanged(
+    event: Pick<TerminalsChangedEvent, "cwd" | "workspaceId">,
+  ): Promise<void> {
     // A terminal can live in a subdirectory of a subscribed workspace root (an
     // agent can open one there). Deliver the change to every subscribed root at
     // or above the terminal's cwd, keyed by that root, carrying the full
@@ -877,7 +897,24 @@ export class TerminalSessionController {
       return;
     }
 
-    session.send(msg.message);
+    if (allowsTerminalUserInput(session)) session.send(msg.message);
+  }
+
+  private async handleTerminalHandoff(msg: TerminalHandoffRequest): Promise<void> {
+    let error: string | null = null;
+    try {
+      const terminal = this.terminalManager?.getTerminal(msg.terminalId);
+      if (!terminal || this.options.isTerminalAllowed?.(terminal) === false) {
+        throw new Error("Terminal not found");
+      }
+      applyTerminalHandoff(terminal, msg.action);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : "Terminal handoff failed";
+    }
+    this.emit({
+      type: "terminal.handoff.apply.response",
+      payload: { requestId: msg.requestId, error },
+    });
   }
 
   private killTracked(terminalId: string, options?: { emitExit: boolean }): void {
