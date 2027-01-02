@@ -715,10 +715,7 @@ export class WasmLoopbackHttpController {
               (completionTokens === undefined
                 ? undefined
                 : (promptTokens ?? estimatedInputTokens) + completionTokens);
-            outputBytes = Math.max(
-              outputBytes,
-              Buffer.byteLength(turnEvent.text ?? "", "utf8"),
-            );
+            outputBytes = Math.max(outputBytes, Buffer.byteLength(turnEvent.text ?? "", "utf8"));
           }
           if (
             Math.ceil(outputBytes / 4) > maxOutputTokens ||

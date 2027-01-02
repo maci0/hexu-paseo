@@ -1583,13 +1583,7 @@ export class PluginRuntime {
       ) {
         throw new PluginAccessDeniedError(pluginId, rpcMethod, requiredPermissions);
       }
-      const reply = await this.invokeReadyPlugin(
-        pluginId,
-        rpcMethod,
-        rpcInput,
-        caller,
-        rpcSignal,
-      );
+      const reply = await this.invokeReadyPlugin(pluginId, rpcMethod, rpcInput, caller, rpcSignal);
       return reply.output;
     };
     const isAccessDenied = (error: unknown): boolean => error instanceof PluginAccessDeniedError;
