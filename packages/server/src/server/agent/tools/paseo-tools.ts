@@ -1,3 +1,4 @@
+import { allowsTerminalToolAccess, trackAgentTerminal } from "../../../terminal/handoff.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
@@ -14,12 +15,18 @@ import {
   TOP_LEVEL_QUEUED_PROMPT_GUIDANCE,
 } from "../agent-messages/guidance.js";
 import {
+  ALREADY_DETACHED_AGENT_GUIDANCE,
   createHostResolver,
+  DETACHED_AGENT_GUIDANCE,
   isRemoteSnapshotActive,
   type HostOperation,
   type HostOperations,
   type ToolHosts,
 } from "../host-operations/index.js";
+import {
+  getParentAgentIdFromLabels,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import { AgentDirectory } from "../directory.js";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
@@ -128,6 +135,7 @@ import {
   archiveAgentCommand,
   cancelAgentRunCommand,
   closeAgentCommand,
+  detachAgentCommand,
   updateAgentCommand,
 } from "../lifecycle-command.js";
 import type { ForgeService } from "../../../services/forge-service.js";
@@ -899,6 +907,27 @@ function createToolCatalog(
       guidance: createAgentGuidance(shouldSubscribe),
     };
   }
+  async function cleanupRemoteDetachSubscriptions(
+    name: string,
+    destination: string | undefined,
+    response: PaseoToolResult,
+  ): Promise<void> {
+    if (
+      name !== "detach_agent" ||
+      !destination ||
+      destination === options.serverId ||
+      response.isError
+    ) {
+      return;
+    }
+    const detachedPayload = response.structuredContent as {
+      agentId?: string;
+      alreadyDetached?: boolean;
+    };
+    if (detachedPayload.agentId && detachedPayload.alreadyDetached === false) {
+      await options.agentSubscriptions?.().onAgentDetached?.(detachedPayload.agentId, destination);
+    }
+  }
   const localHostOperations = new Map<string, HostOperation>();
   const tools = new Map<string, PaseoToolDefinition>();
   const builtinNames = new Set<string>();
@@ -912,6 +941,7 @@ function createToolCatalog(
     ["get_agent_status", "getStatus"],
     ["get_agent_activity", "getActivity"],
     ["list_agents", "listAgents"],
+    ["detach_agent", "detachAgent"],
   ] as const satisfies ReadonlyArray<readonly [string, keyof HostOperations]>);
   const hostResolver = createHostResolver({
     serverId: options.serverId ?? "self",
@@ -936,6 +966,7 @@ function createToolCatalog(
       getStatus: (args, context) => localHostOperations.get("get_agent_status")!(args, context),
       getActivity: (args, context) => localHostOperations.get("get_agent_activity")!(args, context),
       listAgents: (args, context) => localHostOperations.get("list_agents")!(args, context),
+      detachAgent: (args, context) => localHostOperations.get("detach_agent")!(args, context),
     },
   });
   const toolsConfig: ResolvedDaemonToolsConfig = options.toolsConfig ?? {
@@ -1009,6 +1040,7 @@ function createToolCatalog(
             host[operation](input, operationContext),
           );
           const remoteCreateMeta = await registerRemoteCreation(name, destination, input, response);
+          await cleanupRemoteDetachSubscriptions(name, destination, response);
           return {
             ...response,
             structuredContent: {
@@ -3019,6 +3051,33 @@ function createToolCatalog(
     },
   );
 
+  async function resolveDelegationRootWorkspaceId(agentId: string): Promise<string | null> {
+    const seen = new Set<string>();
+    let currentAgentId = agentId;
+
+    while (true) {
+      if (seen.has(currentAgentId)) {
+        return null;
+      }
+      seen.add(currentAgentId);
+
+      const live = agentManager.getAgent(currentAgentId);
+      const source = live ?? (await agentStorage.get(currentAgentId));
+      if (!source) {
+        return null;
+      }
+      if ("archivedAt" in source && source.archivedAt) {
+        return null;
+      }
+
+      const parentAgentId = getParentAgentIdFromLabels(source.labels);
+      if (!parentAgentId) {
+        return source.workspaceId ?? null;
+      }
+      currentAgentId = parentAgentId;
+    }
+  }
+
   registerTool(
     "archive_agent",
     {
@@ -3049,6 +3108,131 @@ function createToolCatalog(
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
+      };
+    },
+  );
+
+  async function emitDetachWorkspaceUpdates(
+    workspaceId: string | undefined,
+    previousParentAgentId: string | null,
+  ): Promise<void> {
+    if (!options.emitWorkspaceUpdatesForWorkspaceIds) {
+      return;
+    }
+    const affectedWorkspaceIds = new Set<string>();
+    if (workspaceId) {
+      affectedWorkspaceIds.add(workspaceId);
+    }
+    if (previousParentAgentId) {
+      const rootWorkspaceId = await resolveDelegationRootWorkspaceId(previousParentAgentId);
+      if (rootWorkspaceId) {
+        affectedWorkspaceIds.add(rootWorkspaceId);
+      }
+    }
+    if (affectedWorkspaceIds.size > 0) {
+      await options.emitWorkspaceUpdatesForWorkspaceIds(affectedWorkspaceIds);
+    }
+  }
+
+  function assertTargetWithinLockedCwd(agentId: string, targetCwd: string | undefined): void {
+    const lockedCwd = callerContext?.lockedCwd?.trim();
+    if (!lockedCwd) {
+      return;
+    }
+    if (!targetCwd || !isSameOrDescendantPath(expandUserPath(lockedCwd), targetCwd)) {
+      throw new PaseoToolInputError(
+        `Agent ${agentId} is outside the allowed working directory scope`,
+      );
+    }
+  }
+
+  async function resolveLocalDetachTarget(requestedAgentId: string): Promise<{
+    agentId: string;
+    labels: Record<string, string>;
+    workspaceId: string | null;
+    wasAttached: boolean;
+  }> {
+    const agentId = await resolveToolAgentId(requestedAgentId);
+    const live = agentManager.getAgent(agentId);
+    const stored = await agentStorage.get(agentId);
+    const source = live ?? stored;
+    if (!source || source.internal || stored?.internal) {
+      throw new PaseoToolInputError(`Agent ${requestedAgentId} not found`);
+    }
+    if (stored?.archivedAt) {
+      throw new PaseoToolInputError(`Agent ${agentId} is archived`);
+    }
+    assertTargetWithinLockedCwd(agentId, source.cwd);
+    if (callerAgentId && agentId === callerAgentId) {
+      throw new PaseoToolInputError(`Agent ${callerAgentId} cannot detach itself`);
+    }
+    const labels = source.labels ?? {};
+    const wasAttached = Boolean(
+      getParentAgentIdFromLabels(labels) || labels[PARENT_SERVER_ID_LABEL],
+    );
+    return {
+      agentId,
+      labels,
+      workspaceId: source.workspaceId ?? null,
+      wasAttached,
+    };
+  }
+
+  registerTool(
+    "detach_agent",
+    {
+      title: "Detach agent",
+      description:
+        "Detach a subagent into its own top-level workspace tab without stopping it. Removes parent link, archive cascade, and parent-bound subscriptions; keeps explicit subscriptions. Idempotent.",
+      inputSchema: {
+        agentId: AGENT_ID_INPUT_SCHEMA,
+      },
+      outputSchema: {
+        success: z.boolean(),
+        agentId: z.string(),
+        detached: z.boolean(),
+        alreadyDetached: z.boolean(),
+        previousParentAgentId: z.string().nullable(),
+        workspaceId: z.string().nullable(),
+        guidance: z.string(),
+      },
+    },
+    async ({ agentId: requestedAgentId }) => {
+      const target = await resolveLocalDetachTarget(requestedAgentId);
+      if (!target.wasAttached) {
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            success: true,
+            agentId: target.agentId,
+            detached: true,
+            alreadyDetached: true,
+            previousParentAgentId: null,
+            workspaceId: target.workspaceId,
+            guidance: ALREADY_DETACHED_AGENT_GUIDANCE,
+          }),
+        };
+      }
+
+      await callerPolicy.assertDescendant(
+        { agentId: target.agentId, labels: target.labels },
+        "detach",
+      );
+
+      const result = await detachAgentCommand({ agentManager }, target.agentId);
+      await emitDetachWorkspaceUpdates(result.record.workspaceId, result.previousParentAgentId);
+
+      return {
+        content: [],
+        structuredContent: ensureValidJson({
+          success: true,
+          agentId: target.agentId,
+          detached: true,
+          alreadyDetached: false,
+          previousParentAgentId: result.previousParentAgentId,
+          workspaceId: result.record.workspaceId ?? null,
+          guidance: DETACHED_AGENT_GUIDANCE,
+        }),
       };
     },
   );
@@ -3384,17 +3568,23 @@ function createToolCatalog(
     "create_terminal",
     {
       title: "Create terminal",
-      description: "Create a terminal session for a working directory.",
+      description: "Create a terminal. Enable handoff to share control with the user.",
       inputSchema: {
         cwd: z
           .string()
           .optional()
           .describe("Optional working directory. Defaults to your current working directory."),
         name: z.string().optional().describe("Optional terminal name."),
+        handoff: z.boolean().optional(),
+        command: z
+          .array(z.string())
+          .min(1)
+          .optional()
+          .describe("Executable and arguments for a promotable command."),
       },
       outputSchema: TerminalSummarySchema.shape,
     },
-    async ({ cwd, name }) => {
+    async ({ cwd, name, handoff, command }) => {
       if (!terminalManager) {
         throw new Error("Terminal manager is not configured");
       }
@@ -3402,12 +3592,58 @@ function createToolCatalog(
       const resolvedCwd = resolveScopedCwd(cwd, { required: true });
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
+      if ((handoff || command) && !callerAgentId) {
+        throw new PaseoToolInputError("Handoff requires an agent session");
+      }
+      if (command && !command[0]?.trim()) {
+        throw new PaseoToolInputError("Command requires an executable");
+      }
+      const delivery = command ? agentMessages() : undefined;
+      const caller = resolveToolCaller();
       const terminal = await terminalManager.createTerminal({
-        origin: { source: "agent", caller: resolveToolCaller() },
+        origin: { source: "agent", caller },
+        ...(command ? { command: command[0], args: command.slice(1) } : {}),
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),
       });
+
+      if (callerAgentId && (handoff || command)) {
+        const key = { agentId: callerAgentId, namespace: "terminal" as const, id: terminal.id };
+        trackAgentTerminal(
+          terminal,
+          callerAgentId,
+          delivery && {
+            start: () =>
+              agentManager.setDaemonBackgroundWork({
+                ...key,
+                kind: "terminal",
+                description: terminal.name,
+                startedAt: new Date().toISOString(),
+                stop: () => terminalManager.killTerminalAndWait(terminal.id),
+              }),
+            finish: ({ exitCode, signal }) => {
+              agentManager.removeDaemonBackgroundWork(key);
+              const status =
+                signal !== null ? `signal ${signal}` : `exit code ${exitCode ?? "unknown"}`;
+              void delivery
+                .enqueue({
+                  recipientId: key.agentId,
+                  messageId: randomUUID(),
+                  author: toQueuedToolSender(caller),
+                  text: `Background terminal ${terminal.id} finished (${status}).`,
+                  activeTurnBehavior: "queue",
+                })
+                .catch((err) =>
+                  childLogger.warn(
+                    { err, terminalId: terminal.id },
+                    "Terminal completion delivery failed",
+                  ),
+                );
+            },
+          },
+        );
+      }
 
       return {
         content: [],
@@ -3442,6 +3678,10 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Terminal ${terminalId} not found`);
       }
 
+      if (!allowsTerminalToolAccess(terminal, callerAgentId)) {
+        throw new PaseoToolInputError("Terminal is controlled by another owner");
+      }
+
       terminal.kill();
 
       return {
@@ -3474,8 +3714,13 @@ function createToolCatalog(
         throw new Error("Terminal manager is not configured");
       }
 
-      if (!terminalManager.getTerminal(terminalId)) {
+      const terminal = terminalManager.getTerminal(terminalId);
+      if (!terminal) {
         throw new PaseoToolInputError(`Terminal ${terminalId} not found`);
+      }
+
+      if (!allowsTerminalToolAccess(terminal, callerAgentId)) {
+        throw new PaseoToolInputError("Terminal is controlled by another owner");
       }
 
       const capture = await terminalManager.captureTerminal(terminalId, {
@@ -3518,6 +3763,10 @@ function createToolCatalog(
       const terminal = terminalManager.getTerminal(terminalId);
       if (!terminal) {
         throw new PaseoToolInputError(`Terminal ${terminalId} not found`);
+      }
+
+      if (!allowsTerminalToolAccess(terminal, callerAgentId)) {
+        throw new PaseoToolInputError("Terminal is controlled by another owner");
       }
 
       terminal.send({
@@ -4240,7 +4489,7 @@ function createToolCatalog(
     ...(scope === "agent"
       ? {
           agentId: AGENT_ID_INPUT_SCHEMA.optional().describe(
-            "Target agent UUID or unique ID prefix. Omit to update your own progress.",
+            "Agent UUID or unique ID prefix. Omit for yourself.",
           ),
         }
       : { agentId: AGENT_ID_INPUT_SCHEMA }),
@@ -4249,17 +4498,13 @@ function createToolCatalog(
       .min(0)
       .max(100)
       .nullable()
-      .describe(
-        "Completion percentage from 0 to 100 for the current work, or null to clear the progress indicator.",
-      ),
+      .describe("Completion of the current work; null clears the progress indicator."),
     status: z
       .string()
       .max(MAX_AGENT_PROGRESS_STATUS_LENGTH)
       .nullable()
       .optional()
-      .describe(
-        "Short label describing what you are currently working on. Omit to keep the current label; pass null to clear it.",
-      ),
+      .describe("Short label for the current work. Omit to keep the last label; null clears it."),
   };
 
   registerTool(
@@ -4268,8 +4513,8 @@ function createToolCatalog(
       title: "Set agent progress",
       description:
         scope === "agent"
-          ? "Update your current work progress percentage (0-100) and optional short status label shown in Paseo's Overview card and sidebar. Omit agentId to update your own progress. Call this as you make progress through multi-step work; pass percent: null to clear it."
-          : "Update an agent's current work progress percentage (0-100) and optional short status label shown in Paseo's Overview card and sidebar. Pass percent: null to clear it.",
+          ? "Report your progress percentage (0-100) and optional status label, shown in Paseo's Overview card and sidebar. Call this as multi-step work advances."
+          : "Set an agent's progress percentage (0-100) and optional status label, shown in Paseo's Overview card and sidebar.",
       inputSchema: setAgentProgressInputSchema,
       outputSchema: {
         success: z.boolean(),
@@ -4285,9 +4530,7 @@ function createToolCatalog(
     },
     async ({ agentId: requestedAgentId, percent, status }) => {
       const targetId =
-        requestedAgentId !== undefined
-          ? await resolveToolAgentId(requestedAgentId)
-          : callerAgentId;
+        requestedAgentId !== undefined ? await resolveToolAgentId(requestedAgentId) : callerAgentId;
       if (!targetId) {
         throw new PaseoToolInputError("agentId is required");
       }

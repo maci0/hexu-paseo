@@ -2,7 +2,11 @@ import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
-import { compileNativePlugin } from "./compiler-native.js";
+import {
+  compileNativePlugin,
+  NATIVE_PLUGIN_PREBUILT_DIR,
+  nativePluginExecutableName,
+} from "./compiler-native.js";
 
 describe.skipIf(process.platform === "win32")("compileNativePlugin", () => {
   let root: string;
@@ -84,5 +88,38 @@ describe.skipIf(process.platform === "win32")("compileNativePlugin", () => {
     const executable = await compileNativePlugin("bundle recovered", runtime, cache);
     expect(await readFile(executable, "utf8")).toBe("bundle recovered");
     expect(await runs()).toBe(1);
+  });
+
+  test("returns prebuilt executables from plugin-runtime/prebuilt without compiling", async () => {
+    await setPorffor("echo 'should never invoke porf' >&2; exit 1");
+    const prebuiltDir = path.join(runtime, NATIVE_PLUGIN_PREBUILT_DIR);
+    await mkdir(prebuiltDir, { recursive: true });
+    const name = nativePluginExecutableName("one", "bundle prebuilt");
+    const prebuilt = path.join(prebuiltDir, name);
+    await writeFile(prebuilt, "prebuilt binary");
+    await chmod(prebuilt, 0o755);
+
+    const resolved = await compileNativePlugin("bundle prebuilt", runtime, cache);
+    expect(resolved).toBe(prebuilt);
+    expect(await runs()).toBe(0);
+
+    // Works even when no cache directory is provided.
+    expect(await compileNativePlugin("bundle prebuilt", runtime, undefined)).toBe(prebuilt);
+    expect(await runs()).toBe(0);
+
+    // A revision mismatch misses prebuilt and falls back to the compiler.
+    await writeFile(path.join(runtime, "revision"), "two");
+    await expect(compileNativePlugin("bundle prebuilt", runtime, cache)).rejects.toThrow(
+      /should never invoke porf/,
+    );
+  });
+
+  test("formats deterministic executable names for Unix and Windows", () => {
+    const unixName = nativePluginExecutableName("rev-1", "export default {}", "linux");
+    const macName = nativePluginExecutableName("rev-1", "export default {}", "darwin");
+    const winName = nativePluginExecutableName("rev-1", "export default {}", "win32");
+    expect(unixName).toBe(macName);
+    expect(unixName).toMatch(/^[0-9a-f]{32}\.plugin$/);
+    expect(winName).toBe(`${unixName}.exe`);
   });
 });

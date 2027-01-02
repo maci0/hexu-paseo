@@ -186,6 +186,23 @@ export class Boards {
     });
   }
 
+  // Keep the ID for replies and the next append, even when deleting the newest post.
+  remove(workspaceId: string, postId: number): Promise<void> {
+    return this.ordered(workspaceId, async () => {
+      const { posts, pinnedIds } = await this.readState(workspaceId);
+      const post = posts.find((item) => item.id === postId);
+      if (!post) throw new Error("Board post unavailable.");
+      Object.assign(post, { text: "[deleted]", recipients: [], author: "", agentId: null });
+      const next = pinnedIds.filter((id) => id !== postId);
+      await this.writeSnapshot(workspaceId, { posts, pinnedIds: next });
+      for (const push of this.listeners.get(workspaceId) ?? []) {
+        void push({ posts: [post], pinnedIds: next }).catch((error) =>
+          console.error("Board update failed", error),
+        );
+      }
+    });
+  }
+
   setPinned(
     workspaceId: string,
     postId: number,

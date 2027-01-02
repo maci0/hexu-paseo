@@ -296,6 +296,18 @@ Soft-deletes an agent, interrupting an active run if needed, and removes it from
 
 :::
 
+:::entry[`detach_agent` - Detach a subagent into a top-level tab {#detach_agent}]
+**Scope**: `both` · **Group**: `orchestration` · **Permission**: `workspace.write`
+
+Detaches a subagent into its own top-level workspace tab without stopping it. Removes parent link, archive cascade, and parent-bound subscriptions; keeps explicit subscriptions. Idempotent.
+
+| Parameter  | Type     | Required | Description                                                |
+| ---------- | -------- | -------- | ---------------------------------------------------------- |
+| `agentId`  | `string` | Yes      | Full agent UUID or unique ID prefix.                       |
+| `serverId` | `string` | No       | Destination host ID from `list_hosts`. Omit for this host. |
+
+:::
+
 :::entry[`kill_agent` — Permanently terminate an agent {#kill_agent}]
 **Scope**: `both` · **Group**: `orchestration` · **Permission**: `workspace.write`
 

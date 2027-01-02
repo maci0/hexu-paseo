@@ -3,7 +3,7 @@ const DEFAULT_PROMPT_BASE =
 const DEFAULT_PROMPT_ORCHESTRATION =
   "Paseo orchestration tools are enabled for managing agents, workspaces, worktrees, and terminals. For details on using them, read the `paseo` skill.";
 const DEFAULT_PROMPT_PROGRESS =
-  "Use `set_agent_progress` to report your completion percentage (0-100) and a short status label for the task you are currently working on; Paseo displays it in the Overview card.";
+  "Report current-task progress with `set_agent_progress` (percentage 0-100, short status label); Paseo shows it in the Overview card.";
 const DEFAULT_PROMPT_BROWSER =
   "Paseo browser tools are enabled. You can open a browser tab that the user can view and share with you.";
 
@@ -36,7 +36,10 @@ export function buildDefaultPaseoSystemPrompt(tools: {
   browser: boolean;
   progress?: boolean;
 }): string {
-  const parts = [DEFAULT_PROMPT_BASE];
+  const parts = [
+    DEFAULT_PROMPT_BASE,
+    'To deliver a workspace file, use a standalone fenced block tagged hexu-artifact with {"path":"relative/file"}.',
+  ];
   if (tools.orchestration) parts.push(DEFAULT_PROMPT_ORCHESTRATION);
   if (tools.progress) parts.push(DEFAULT_PROMPT_PROGRESS);
   if (tools.browser) parts.push(DEFAULT_PROMPT_BROWSER);

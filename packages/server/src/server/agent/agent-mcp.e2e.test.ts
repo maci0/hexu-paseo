@@ -1343,6 +1343,73 @@ describe("agent MCP end-to-end (offline)", () => {
 });
 
 describe("agent MCP protocol negotiation", () => {
+  test.each(["auto", "legacy"] as const)(
+    "opt-in clients hydrate and call a compact tool over %s MCP",
+    async (mode) => {
+      const daemon = await startOfflineDaemon();
+      const fullClient = new StandardMcpClient(
+        { name: "full-tools", version: "1.0.0" },
+        { versionNegotiation: { mode } },
+      );
+      const lazyClient = new StandardMcpClient(
+        { name: "lazy-tools", version: "1.0.0" },
+        { versionNegotiation: { mode } },
+      );
+      try {
+        await fullClient.connect(
+          new StandardMcpHttpTransport(new URL(daemon.mcpUrl), {
+            requestInit: daemon.localRequest,
+          }),
+        );
+        await lazyClient.connect(
+          new StandardMcpHttpTransport(new URL(daemon.mcpUrl), {
+            requestInit: { ...daemon.localRequest, headers: { "x-hexu-lazy-tools": "1" } },
+          }),
+        );
+        const full = (await fullClient.listTools()).tools;
+        const lazy = (await lazyClient.listTools()).tools;
+        expect(lazy.map(({ name }) => name).sort()).toEqual(
+          [...full.map(({ name }) => name), "get_tool_schema"].sort(),
+        );
+        expect(JSON.stringify(lazy).length).toBeLessThan(JSON.stringify(full).length / 2);
+
+        const name = "list_workspaces";
+        const fullTool = full.find((tool) => tool.name === name)!;
+        expect(lazy.find((tool) => tool.name === name)).toEqual({
+          ...fullTool,
+          inputSchema: { type: "object" },
+        });
+        const input = { name, arguments: { limit: 1 } };
+        const direct = await lazyClient.callTool(input);
+        expect(direct).toEqual(await fullClient.callTool(input));
+        expect(direct.structuredContent).toMatchObject({ workspaces: [] });
+
+        const hydrated = await lazyClient.callTool({
+          name: "get_tool_schema",
+          arguments: { name },
+        });
+        const schema = { name, inputSchema: fullTool.inputSchema };
+        expect(hydrated.structuredContent).toEqual(schema);
+        expect(hydrated.content).toEqual([{ type: "text", text: JSON.stringify(schema) }]);
+        expect(await lazyClient.callTool(input)).toEqual(direct);
+
+        const invalid = { name, arguments: { limit: "invalid" } };
+        const invalidResponse = await lazyClient.callTool(invalid);
+        expect(invalidResponse.isError).toBe(true);
+        expect(invalidResponse).toEqual(await fullClient.callTool(invalid));
+        expect(
+          await lazyClient.callTool({
+            name: "get_tool_schema",
+            arguments: { name: "not_in_catalog" },
+          }),
+        ).toMatchObject({ isError: true, content: [{ type: "text", text: "Unknown tool." }] });
+      } finally {
+        await Promise.allSettled([fullClient.close(), lazyClient.close()]);
+        await daemon.stop();
+      }
+    },
+  );
+
   test("a client pinned to 2026-07-28 lists and calls tools", async () => {
     const daemon = await startOfflineDaemon();
     try {
@@ -1815,6 +1882,72 @@ describe("queued send_agent_prompt closure notifications", () => {
       },
     };
   }
+
+  test("hands back a live terminal and wakes its agent after a promoted command", async () => {
+    const env = await openQueuedDaemon({});
+    try {
+      const cwd = env.workDir;
+      const { workspace } = await env.wsClient.createWorkspace({
+        source: { kind: "directory", path: cwd },
+      });
+      const agent = await env.daemon.agentManager.createAgent(
+        { provider: Object.keys(createTestAgentClients())[0]!, cwd },
+        undefined,
+        { workspaceId: workspace!.id },
+      );
+      const mcp = await env.connectAgentMcp(agent.id);
+      const created = await mcp.callTool({
+        name: "create_terminal",
+        args: {
+          command: [
+            process.execPath,
+            "-e",
+            `
+              process.stdin.setRawMode(true);
+              process.stdin.on("data", (data) => {
+                for (const key of data.toString()) {
+                  if (key === "x") console.log("user-input");
+                  else process.exit(key === "q" ? 7 : 9);
+                }
+              });
+              console.log("ready");
+            `,
+          ],
+        },
+      });
+      expect(created.isError).not.toBe(true);
+      const terminalId = String(getStructuredContent(created)?.id);
+      const capture = async () => mcp.callTool({ name: "capture_terminal", args: { terminalId } });
+
+      await expect
+        .poll(async () => getStructuredContent(await capture())?.lines)
+        .toContain("ready");
+      env.wsClient.sendTerminalInput(terminalId, { type: "input", data: "!" });
+      await env.wsClient.applyTerminalHandoff(terminalId, "user");
+      expect((await capture()).isError).toBe(true);
+      env.wsClient.sendTerminalInput(terminalId, { type: "input", data: "x" });
+      await env.wsClient.applyTerminalHandoff(terminalId, "agent");
+      await expect
+        .poll(async () => getStructuredContent(await capture())?.lines)
+        .toContain("user-input");
+
+      await env.wsClient.applyTerminalHandoff(terminalId, "promote");
+      await env.wsClient.applyTerminalHandoff(terminalId, "promote");
+      expect(env.daemon.agentManager.listAgentBackgroundWork(agent.id)).toHaveLength(1);
+      const send = await mcp.callTool({
+        name: "send_terminal_keys",
+        args: { terminalId, keys: "q", literal: true },
+      });
+      expect(send.isError).not.toBe(true);
+      const wake = `Background terminal ${terminalId} finished (exit code 7).`;
+      await expect
+        .poll(() => env.prompts.filter((prompt) => prompt.includes(wake)))
+        .toHaveLength(1);
+      expect(env.daemon.agentManager.listAgentBackgroundWork(agent.id)).toHaveLength(0);
+    } finally {
+      await env.stop();
+    }
+  }, 30000);
 
   test("queued messages identify the renamed sender", async () => {
     const env = await openQueuedDaemon({});

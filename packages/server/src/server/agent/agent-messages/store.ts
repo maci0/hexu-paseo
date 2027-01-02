@@ -134,6 +134,17 @@ export type PromoteStoreResult =
   | { status: "not_found" }
   | { status: "already_dispatching" };
 
+export interface QueueEdit {
+  text?: string;
+  /** Move before this message, or to the end when null. */
+  beforeId?: string | null;
+  actor?: { accountId?: string; permissions: readonly DaemonPermission[] };
+}
+
+export type EditStoreResult =
+  | { status: "edited"; items: PersistedQueuedMessage[] }
+  | { status: "not_found" | "already_dispatching" | "not_editable" | "invalid_edit" };
+
 export type WithdrawStoreResult =
   | { status: "withdrawn"; item: PersistedQueuedMessage }
   | { status: "not_found" }
@@ -162,6 +173,7 @@ export interface AgentMessageQueueStore {
     targetId: string,
     urgency: QueuedMessageUrgency,
   ): Promise<PromoteStoreResult>;
+  edit(recipientId: string, id: string, changes: QueueEdit): Promise<EditStoreResult>;
   withdraw(recipientId: string, id: string): Promise<WithdrawStoreResult>;
   remove(recipientId: string, ids: readonly string[]): Promise<void>;
   clearRecipient(recipientId: string): Promise<PersistedQueuedMessage[]>;

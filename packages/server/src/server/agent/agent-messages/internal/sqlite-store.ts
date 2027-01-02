@@ -4,6 +4,8 @@ import type { AgentPromptSource } from "../envelope.js";
 import {
   MAX_AGENT_QUEUE_DEPTH,
   type AgentMessageQueueStore,
+  type EditStoreResult,
+  type QueueEdit,
   type EnqueueStoreInput,
   type EnqueueStoreResult,
   type PersistedQueuedMessage,
@@ -13,7 +15,12 @@ import {
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
 } from "../store.js";
-import { assertValidRecipientId, cloneQueuedMessage, sortQueuedMessages } from "./queue-state.js";
+import {
+  assertValidRecipientId,
+  cloneQueuedMessage,
+  editQueue,
+  sortQueuedMessages,
+} from "./queue-state.js";
 
 /**
  * Tables of the agent message queue store.
@@ -415,6 +422,43 @@ export function createSqliteAgentMessageQueueStore(
           .filter((item) => item.seq <= target.seq && item.state === "queued")
           .map(cloneQueuedMessage);
         return { status: "promoted", promoted, items };
+      });
+    },
+
+    async edit(recipientId: string, id: string, changes: QueueEdit): Promise<EditStoreResult> {
+      assertValidRecipientId(recipientId);
+      return database.write((sql) => {
+        const recipient = sql.get<{ next_seq: number }>(
+          "SELECT next_seq FROM agent_message_queue_recipients WHERE recipient_id = ?",
+          recipientId,
+        );
+        if (!recipient) return { status: "not_found" };
+        const items = sql
+          .all<QueueItemRow>(
+            `SELECT ${ITEM_COLUMNS} FROM agent_message_queue_items WHERE recipient_id = ? ORDER BY seq ASC`,
+            recipientId,
+          )
+          .map(deserializeRow);
+        const outcome = editQueue({ nextSeq: recipient.next_seq, items }, id, changes);
+        if (!outcome.changed) return outcome.result;
+        const previous = new Map(items.map((item) => [item.id, item]));
+        for (const item of outcome.nextState.items) {
+          const old = previous.get(item.id)!;
+          if (old.seq === item.seq && old.text === item.text) continue;
+          sql.run(
+            "UPDATE agent_message_queue_items SET seq = ?, text_json = ? WHERE recipient_id = ? AND id_json = ?",
+            item.seq,
+            encodeText(item.text),
+            recipientId,
+            encodeText(item.id),
+          );
+        }
+        sql.run(
+          "UPDATE agent_message_queue_recipients SET next_seq = ? WHERE recipient_id = ?",
+          outcome.nextState.nextSeq,
+          recipientId,
+        );
+        return outcome.result;
       });
     },
 

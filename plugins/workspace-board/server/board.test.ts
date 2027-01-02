@@ -127,3 +127,27 @@ test("thread replies validate parent existence and flatten nested replies onto t
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("deletion clears the pinned content on disk and in watchers without reusing IDs", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "board-"));
+  const boards = new Boards(dir);
+  const input = { author: "User", text: "private", agentId: null, recipients: [] };
+  try {
+    await boards.append("ws", input);
+    await boards.setPinned("ws", 1, true);
+    const seen: string[] = [];
+    await boards.watch("ws", async ({ posts }) => {
+      seen.push(...posts.map((post) => post.text));
+    });
+    await boards.remove("ws", 1);
+    expect(seen).toEqual(["private", "[deleted]"]);
+    expect(await new Boards(dir).readState("ws")).toMatchObject({
+      posts: [{ id: 1, text: "[deleted]" }],
+      pinnedIds: [],
+    });
+    await expect(boards.remove("ws", 999)).rejects.toThrow();
+    expect((await boards.append("ws", input)).id).toBe(2);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

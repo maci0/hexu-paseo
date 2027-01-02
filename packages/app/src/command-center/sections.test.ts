@@ -10,6 +10,7 @@ import type {
 } from "./results";
 import { getCommandCenterListMetrics } from "./list-metrics";
 import { projectCommandCenterRows } from "./results";
+import { buildAgentSearchEntries } from "./group-workspace-agents";
 import { buildCommandCenterSections } from "./sections";
 import type { CommandCenterTab } from "./tabs";
 import { createWorkspaceRanker } from "./workspace-search";
@@ -134,6 +135,7 @@ function listed(
     showBackground?: boolean;
     sublist?: CommandCenterSublist | null;
     extraContributions?: readonly CommandCenterContribution[];
+    directory?: ReturnType<typeof buildAgentSearchEntries>;
     extraWorkspaces?: readonly CommandCenterWorkspaceResult[];
     /** What the archive search placed. By default, Billing cleanup once something is typed. */
     archived?: readonly CommandCenterResult[];
@@ -151,6 +153,7 @@ function listed(
     rankWorkspaces: createWorkspaceRanker(),
     visitOrder: (options.visitedIds ?? []).map((id) => ({ serverId: "server", workspaceId: id })),
     workspaces: options.extraWorkspaces ? [...workspaces, ...options.extraWorkspaces] : workspaces,
+    managers: options.directory?.managers ?? [],
     archived: (options.archived ?? (query ? archived : [])).map(placed),
     archivedPreview: options.archivedPreview ?? [],
     archivedAgentsExpanded: options.archivedAgentsExpanded ?? false,
@@ -445,6 +448,7 @@ describe("command center archived previews", () => {
         rankWorkspaces: createWorkspaceRanker(),
         visitOrder: [],
         workspaces,
+        managers: [],
         archived: [],
         archivedPreview: archivedHead(9),
         archivedAgentsExpanded: false,
@@ -608,6 +612,7 @@ describe("command center archived tab", () => {
         rankWorkspaces: createWorkspaceRanker(),
         visitOrder: [],
         workspaces: [],
+        managers: [],
         archived: [archivedAgent("a1", "Audit invoices"), ...archivedWorkspaces].map(placed),
         archivedPreview: [],
         archivedAgentsExpanded: false,
@@ -624,5 +629,51 @@ describe("command center archived tab", () => {
     const workspaceRow = projected.rows.find((row) => row.key === "workspace:server:export");
     expect(agentRow?.height).toBe(metrics.twoLineRow);
     expect(workspaceRow?.height).toBe(metrics.twoLineRow);
+  });
+});
+
+describe("Manager chat search", () => {
+  const workspaceId = "legacy-main";
+  const managerLabels = { role: "paseo-manager" };
+  const shared = { serverId: "server", provider: "codex", lastActivityAt: new Date(0) };
+
+  it("opens the original legacy Manager and keeps similarly named project chats grouped", () => {
+    const opened: [string, string][] = [];
+    const directory = buildAgentSearchEntries(
+      [
+        { ...shared, id: "legacy-manager", workspaceId, title: "Tally", labels: managerLabels },
+        { ...shared, id: "ordinary", workspaceId, title: "Tally project chat" },
+        { ...shared, id: "same-name", workspaceId, title: "Tally", labels: { role: "reviewer" } },
+      ],
+      (serverId, agentId) => opened.push([serverId, agentId]),
+      false,
+    );
+    const workspaceAgents = directory.agentsByWorkspace.get(`server:${workspaceId}`)!;
+    const extraWorkspaces = [{ ...workspace(workspaceId), agents: workspaceAgents }];
+    const options = { directory, extraWorkspaces };
+
+    expect(workspaceAgents.map(({ id }) => id)).toEqual(["ordinary", "same-name"]);
+    expect(listed("all", "tally", options)).toContain("manager:server:legacy-manager");
+    expect(listed("all", "tally project chat", options)).toContain("workspace:server:legacy-main");
+    expect(listed("all", "hexu manager", options)).not.toContain(
+      "workspace:server:legacy-main",
+    );
+    expect(directory.managers[0].presentation).toMatchObject({
+      title: "Tally",
+      subtitle: "hexu Manager",
+    });
+    directory.managers[0].run?.();
+    expect(opened).toEqual([["server", "legacy-manager"]]);
+  });
+
+  it.each(["manager-workspace", null])("finds a fresh Manager with workspace %s", (id) => {
+    const directory = buildAgentSearchEntries(
+      [{ ...shared, id: "fresh", workspaceId: id, title: "New agent", labels: managerLabels }],
+      () => undefined,
+      false,
+    );
+    expect(directory.agentsByWorkspace.size).toBe(0);
+    expect(listed("workspaces", "manager", { directory })).toContain("manager:server:fresh");
+    expect(listed("all", "", { directory })).not.toContain("manager:server:fresh");
   });
 });

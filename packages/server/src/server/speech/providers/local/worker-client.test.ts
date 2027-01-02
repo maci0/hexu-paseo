@@ -1,13 +1,17 @@
 import { EventEmitter } from "node:events";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { fork, type ChildProcess, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createTempDirSync, removeTempDirSync } from "../../../../test-utils/temp-dir.js";
 import {
   forkLocalSpeechWorker,
   LocalSpeechWorkerClient,
+  resolveNativeSpeechWorkerBinary,
   WorkerBackedSpeechToTextProvider,
   WorkerBackedTextToSpeechProvider,
   WorkerBackedTurnDetectionProvider,
@@ -185,6 +189,25 @@ describe("LocalSpeechWorkerClient", () => {
     });
     await pending;
     client.shutdown();
+  });
+
+  it("resolves hexu-paseo-speech-worker with fallback to legacy paseo-speech-worker", () => {
+    const dir = createTempDirSync("paseo-speech-worker-bin-");
+    try {
+      expect(resolveNativeSpeechWorkerBinary(dir, "linux")).toBe(
+        path.join(dir, "hexu-paseo-speech-worker"),
+      );
+      writeFileSync(path.join(dir, "paseo-speech-worker.exe"), "legacy");
+      expect(resolveNativeSpeechWorkerBinary(dir, "win32")).toBe(
+        path.join(dir, "paseo-speech-worker.exe"),
+      );
+      writeFileSync(path.join(dir, "hexu-paseo-speech-worker.exe"), "hexu");
+      expect(resolveNativeSpeechWorkerBinary(dir, "win32")).toBe(
+        path.join(dir, "hexu-paseo-speech-worker.exe"),
+      );
+    } finally {
+      removeTempDirSync(dir);
+    }
   });
 
   it("sends TTS requests through the worker and returns the audio stream", async () => {

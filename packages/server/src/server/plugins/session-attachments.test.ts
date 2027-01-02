@@ -423,6 +423,39 @@ function mulberry32(seed: number): () => number {
 }
 
 describe("SessionAttachments", () => {
+  test("Manager tool forwarding is limited to its live session and enabled tools", async () => {
+    const plugins = [
+      createPlugin({
+        id: "paseo-manager",
+        instanceId: "m",
+        tools: () => [makeTool("manager_plugin_actions")],
+      }),
+      createPlugin({
+        id: "example",
+        instanceId: "x",
+        tools: () => [makeTool("active"), makeTool("disabled")],
+      }),
+    ];
+    const attachments = new SessionAttachments(
+      { sessionOpenPlugins: () => plugins, detachEverywhere() {} },
+      pino({ level: "silent" }),
+    );
+    const request = makeRequest();
+    await attachments.open({
+      ...request,
+      capabilities: { ...request.capabilities, disabledTools: ["disabled"] },
+    });
+    expect(attachments.managerTools(request.agentId, "example")).toBeUndefined();
+    attachments.launched(request.agentId);
+    expect(
+      attachments.managerTools(request.agentId, "example")?.tools.map((tool) => tool.name),
+    ).toEqual(["active"]);
+    expect(attachments.managerTools(request.agentId, "paseo-manager")).toBeUndefined();
+    expect(attachments.managerTools("other", "example")).toBeUndefined();
+    plugins.pop();
+    expect(attachments.managerTools(request.agentId, "example")?.tools).toEqual([]);
+  });
+
   test("collision-free open attaches stamped tools from all plugins", async () => {
     const detached: string[] = [];
     const pluginList: SessionOpenPlugin[] = [

@@ -296,6 +296,18 @@ Paseo 全部 71 个内置工具的完整参考，分为两个作用域：
 
 :::
 
+:::entry[`detach_agent` - 将子 Agent 解除父级关系并提升为顶层标签页 {#detach_agent}]
+**作用域**：`both` · **分组**：`orchestration` · **权限**：`workspace.write`
+
+在不停止子 Agent 的前提下将其解除父级关系，使其成为工作区中的独立顶层标签页。会移除父子关联、归档级联以及父级绑定订阅，同时保留显式创建的订阅。若目标已解除关系则为幂等操作。
+
+| 参数       | 类型     | 必填 | 说明                                            |
+| ---------- | -------- | ---- | ----------------------------------------------- |
+| `agentId`  | `string` | 是   | 完整 Agent UUID 或唯一 ID 前缀。                |
+| `serverId` | `string` | 否   | 来自 `list_hosts` 的目标主机 ID；省略表示本机。 |
+
+:::
+
 :::entry[`kill_agent` — 永久终止 Agent {#kill_agent}]
 **作用域**：`both` · **分组**：`orchestration` · **权限**：`workspace.write`
 

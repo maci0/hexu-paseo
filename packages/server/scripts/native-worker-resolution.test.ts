@@ -18,10 +18,10 @@ afterEach(() => {
 
 describe("resolveNativeWorkerBinary", () => {
   test.skipIf(process.platform === "win32")(
-    "follows opt/turbopaseo/current symlink when a new release is activated",
+    "follows opt/hexu/current symlink when a new release is activated",
     () => {
       const root = makeTempRoot();
-      const opt = path.join(root, "opt", "turbopaseo");
+      const opt = path.join(root, "opt", "hexu");
       const rel1 = path.join(opt, "paseo-0.23.0-porffor-linux-x64");
       const rel2 = path.join(opt, "paseo-0.23.0-porffor-linux-x64-2");
       mkdirSync(rel1, { recursive: true });
@@ -57,9 +57,9 @@ describe("resolveNativeWorkerBinary", () => {
     },
   );
 
-  test("follows Windows opt/turbopaseo/current pointer file", () => {
+  test("follows Windows opt/hexu/current pointer file", () => {
     const root = makeTempRoot();
-    const opt = path.join(root, "opt", "turbopaseo");
+    const opt = path.join(root, "opt", "hexu");
     const rel1 = path.join(opt, "paseo-0.23.0-porffor-windows-x64");
     const rel2 = path.join(opt, "paseo-0.23.0-porffor-windows-x64-2");
     mkdirSync(rel1, { recursive: true });
@@ -88,7 +88,44 @@ describe("resolveNativeWorkerBinary", () => {
     ).toBe(realpathSync(override));
   });
 
-  test("falls back to sibling paseo-worker outside opt/turbopaseo", () => {
+  test.each(["linux", "darwin", "win32"] as const)(
+    "prefers hexu-paseo-worker over paseo-worker on %s",
+    (platform) => {
+      const root = makeTempRoot();
+      const ext = platform === "win32" ? ".exe" : "";
+      const execPath = path.join(root, `hexu-paseo-daemon${ext}`);
+      const preferred = path.join(root, `hexu-paseo-worker${ext}`);
+      const resolve = () => resolveNativeWorkerBinary({ execPath, env: {}, platform });
+
+      expect(resolve()).toBe(preferred);
+      writeFileSync(path.join(root, `paseo-worker${ext}`), "");
+      expect(resolve()).toBe(path.join(root, `paseo-worker${ext}`));
+      writeFileSync(preferred, "");
+      expect(resolve()).toBe(preferred);
+    },
+  );
+
+  test("finds hexu-paseo-worker in the active release when the running release has the old name", () => {
+    const root = makeTempRoot();
+    const opt = path.join(root, "opt", "hexu");
+    const oldRelease = path.join(opt, "old");
+    const newRelease = path.join(opt, "new");
+    mkdirSync(oldRelease, { recursive: true });
+    mkdirSync(newRelease);
+    writeFileSync(path.join(oldRelease, "paseo-worker"), "");
+    writeFileSync(path.join(newRelease, "hexu-paseo-worker"), "");
+    writeFileSync(path.join(opt, "current"), "new\n");
+
+    expect(
+      resolveNativeWorkerBinary({
+        execPath: path.join(oldRelease, "paseo-daemon"),
+        env: {},
+        platform: "linux",
+      }),
+    ).toBe(realpathSync(path.join(newRelease, "hexu-paseo-worker")));
+  });
+
+  test("falls back to sibling paseo-worker outside opt/hexu", () => {
     const root = makeTempRoot();
     const daemon = path.join(root, "paseo-daemon");
     const worker = path.join(root, "paseo-worker");

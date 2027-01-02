@@ -42,7 +42,7 @@ import {
   type PluginSubscriptionHandler,
 } from "./subscription-handlers.js";
 import { fileURLToPath } from "node:url";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import {
@@ -1291,6 +1291,19 @@ export function createPluginWorker(options: {
   }
 
   function invoke(message: Extract<PluginProcessRequest, { type: "invoke" }>): void {
+    if (message.method === "hexu.actions.describe") {
+      const contract = handlers.get(String(message.input))?.contract;
+      let output: unknown = {};
+      if (contract) {
+        try {
+          output = z.toJSONSchema(contract.input, { io: "input", unrepresentable: "any" });
+        } catch {
+          // Custom validators may not have a JSON Schema representation.
+        }
+      }
+      send({ type: "result", requestId: message.requestId, output });
+      return;
+    }
     const registered = handlers.get(message.method);
     if (!registered) {
       send({

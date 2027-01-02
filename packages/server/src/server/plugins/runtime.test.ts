@@ -2196,6 +2196,66 @@ export default function contribute(server: any) {
     await runtime.stopAll();
   });
 
+  it("discovers registered server-only contracts without executing them or borrowing another session", async () => {
+    const directory = await createPlugin(
+      "server-only",
+      `
+      import { z } from "zod";
+      import { defineRpc, defineSettings } from "@getpaseo/plugin";
+      export default function(server) {
+        server.handle(defineRpc({ name:"increment", input:z.object({ n:z.number() }), output:z.number() }), () => { throw new Error("unexpected execution") });
+        server.registerSettings(defineSettings({id:"prefs",scope:"host",version:1,schema:z.object({on:z.boolean().default(false)})}));
+        return () => undefined;
+      }
+    `,
+    );
+    const runtime = createTestRuntime({
+      settingsDirectory: createTempDirSync("manager-settings-"),
+    });
+    const caller: import("./runtime.js").PluginRpcCaller = {
+      account: {
+        id: "owner",
+        service: false,
+        label: "Owner",
+        permissions: ["daemon.manage"],
+        metadata: {},
+      },
+      origin: { transport: "local_ipc" },
+      scopedSession: {
+        principalId: "owner",
+        accountId: "owner",
+        authMethod: "local_credential",
+        transport: "local_ipc",
+      },
+    };
+    try {
+      await runtime.startPlugin("server-only", directory);
+      const method = "hexu.actions.describe";
+      await expect(runtime.invoke("server-only", method, {})).rejects.toThrow();
+      await expect(runtime.invoke("server-only", method, {}, caller)).resolves.toMatchObject({
+        actions: expect.arrayContaining([
+          expect.objectContaining({ id: "rpc:increment", effect: "change" }),
+          expect.objectContaining({ id: "rpc:settings.prefs.read" }),
+        ]),
+      });
+      await expect(
+        runtime.invoke("server-only", method, { actionId: "rpc:increment" }, caller),
+      ).resolves.toMatchObject({
+        actions: [{ input: { properties: { n: { type: "number" } } } }],
+      });
+      await expect(
+        runtime.invoke(
+          "server-only",
+          "hexu.actions.tool",
+          { agentId: "other", actionId: "tool:run", input: {}, confirm: true },
+          caller,
+        ),
+      ).rejects.toThrow(/not attached/);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
   it("keeps client and server modules in their target runtime", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);

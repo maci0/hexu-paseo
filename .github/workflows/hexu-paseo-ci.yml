@@ -1,0 +1,207 @@
+name: hexu-paseo CI
+
+on:
+  push:
+    branches:
+      - '0.23.2-tp'
+      - main
+  pull_request:
+    branches:
+      - '0.23.2-tp'
+      - main
+  workflow_dispatch:
+    inputs:
+      run_cli_smoke:
+        description: Run the Node CLI smoke check after building
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hexu-paseo-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  ONNXRUNTIME_NODE_INSTALL: skip
+  NPM_CONFIG_AUDIT: 'false'
+  NPM_CONFIG_FUND: 'false'
+
+jobs:
+  build-and-typecheck:
+    name: Build, typecheck, and CLI smoke
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+      - name: Ensure Ruby for release workflow checks
+        shell: bash
+        run: |
+          if ! command -v ruby >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ruby
+          fi
+      - name: Configure persistent local caches (self-hosted sortie)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          cache_root="$HOME/.cache/hexu-paseo"
+          mkdir -p "$cache_root/npm" "$HOME/.cache/gust"
+          {
+            printf 'XDG_CACHE_HOME=%s\n' "$HOME/.cache"
+            printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
+            printf 'NPM_CONFIG_CACHE=%s\n' "$cache_root/npm"
+            printf 'NPM_CONFIG_PREFER_OFFLINE=true\n'
+          } >> "$GITHUB_ENV"
+      - name: Install workspace dependencies
+        run: >-
+          node scripts/npm-retry.mjs ci --include-workspace-root
+          --workspace=@getpaseo/protocol --workspace=@getpaseo/relay
+          --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin
+          --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins
+          --workspace=@getpaseo/server --workspace=@getpaseo/cli
+      - name: Build server, client, protocol, and CLI
+        run: npm run build:server
+      - name: Typecheck, contracts, and CLI smoke check
+        shell: bash
+        env:
+          RUN_CLI_SMOKE: ${{ github.event_name != 'workflow_dispatch' || inputs.run_cli_smoke }}
+        run: |
+          set -euo pipefail
+          npm run typecheck:server & p_tc=$!
+          node --test scripts/trace-daemon.test.mjs \
+            scripts/builtin-plugins-dist.test.mjs scripts/release-triggers.test.mjs & p_contracts=$!
+          if [ "$RUN_CLI_SMOKE" = true ]; then
+            (
+              node packages/cli/bin/paseo --help | grep -q '^Usage: paseo '
+              expected=$(node -p 'require("./packages/cli/package.json").version')
+              actual=$(node packages/cli/bin/paseo --version)
+              test "$actual" = "$expected"
+            ) & p_smoke=$!
+          fi
+          status=0
+          wait "$p_tc" || status=1
+          wait "$p_contracts" || status=1
+          if [ "${p_smoke:-}" != "" ]; then
+            wait "$p_smoke" || status=1
+          fi
+          exit "$status"
+
+  unit-tests-core:
+    name: Core package unit tests
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+      - name: Configure persistent local caches (self-hosted sortie)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          cache_root="$HOME/.cache/hexu-paseo"
+          mkdir -p "$cache_root/npm" "$HOME/.cache/gust"
+          {
+            printf 'XDG_CACHE_HOME=%s\n' "$HOME/.cache"
+            printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
+            printf 'NPM_CONFIG_CACHE=%s\n' "$cache_root/npm"
+            printf 'NPM_CONFIG_PREFER_OFFLINE=true\n'
+          } >> "$GITHUB_ENV"
+      - name: Ensure /usr/bin/node for stripped-PATH provider tests
+        shell: bash
+        run: |
+          if [ ! -e /usr/bin/node ]; then
+            sudo ln -sf "$(command -v node)" /usr/bin/node
+          fi
+      - name: Install workspace dependencies
+        run: >-
+          node scripts/npm-retry.mjs ci --include-workspace-root
+          --workspace=@getpaseo/protocol --workspace=@getpaseo/relay
+          --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin
+          --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins
+      - name: Build core workspace dependencies
+        run: npm run build:server-deps
+      - name: Run protocol tests
+        run: npm run test --workspace=@getpaseo/protocol
+      - name: Run relay tests
+        run: npm run test --workspace=@getpaseo/relay
+      - name: Run highlight tests
+        run: npm run test --workspace=@getpaseo/highlight
+      - name: Run client tests
+        run: npm run test --workspace=@getpaseo/client
+      - name: Run plugin SDK tests
+        run: npm run test --workspace=@getpaseo/plugin
+      - name: Run built-in plugin tests
+        run: npm run test --workspace=@getpaseo/builtin-plugins
+
+  unit-tests-server-cli:
+    name: Server and CLI unit tests
+    runs-on: ${{ vars.HEXU_SORTIE_RUNNER == '1' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","Linux","X64","sortie"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
+      - name: Configure persistent local caches (self-hosted sortie)
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          cache_root="$HOME/.cache/hexu-paseo"
+          mkdir -p "$cache_root/npm" "$HOME/.cache/gust"
+          {
+            printf 'XDG_CACHE_HOME=%s\n' "$HOME/.cache"
+            printf 'GUST_CACHE_DIR=%s\n' "$HOME/.cache/gust"
+            printf 'NPM_CONFIG_CACHE=%s\n' "$cache_root/npm"
+            printf 'NPM_CONFIG_PREFER_OFFLINE=true\n'
+          } >> "$GITHUB_ENV"
+      - name: Ensure origin/main ref for worktree tests
+        run: git update-ref refs/remotes/origin/main HEAD
+      - name: Ensure GitHub CLI for server tests
+        shell: bash
+        run: |
+          if ! command -v gh >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends gh
+          fi
+      - name: Install workspace dependencies
+        run: >-
+          node scripts/npm-retry.mjs ci --include-workspace-root
+          --workspace=@getpaseo/protocol --workspace=@getpaseo/relay
+          --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin
+          --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins
+          --workspace=@getpaseo/server --workspace=@getpaseo/cli
+      - name: Install agent CLIs for provider unit tests
+        run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code opencode-ai
+      - name: Build server and CLI
+        run: npm run build:server
+      - name: Check out the dual-role Alias guest
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: maci0/paseo-alias
+          ref: 17026ad5b8de815bac0559014ea6ceb5913ec516
+          path: .scratch/alias
+          persist-credentials: false
+      - name: Verify Alias settings and watches through the Wasm host
+        working-directory: packages/server
+        run: |
+          HEXU_WASM_ALIAS="$GITHUB_WORKSPACE/.scratch/alias" \
+            ../../node_modules/.bin/vitest run src/server/plugins/wasm-server-examples.e2e.test.ts -t "alias shares"
+      - name: Run CLI unit tests
+        run: npm run test:unit --workspace=@getpaseo/cli
+      - name: Run server unit tests
+        run: npm run test:unit --workspace=@getpaseo/server

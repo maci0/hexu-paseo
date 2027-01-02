@@ -1,9 +1,17 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 
+function nativeWorkerIn(directory: string, platform: NodeJS.Platform): string {
+  const ext = platform === "win32" ? ".exe" : "";
+  const preferred = path.join(directory, `hexu-paseo-worker${ext}`);
+  const legacy = path.join(directory, `paseo-worker${ext}`);
+  return !existsSync(preferred) && existsSync(legacy) ? legacy : preferred;
+}
+
 /**
- * Resolves the native `paseo-worker` binary at spawn time so a worker hot-reload picks up a newly
- * activated release under `opt/turbopaseo/current` instead of respawning the old release directory.
+ * Resolves the native `hexu-paseo-worker` binary (`paseo-worker` in older releases) at spawn time so
+ * a worker hot-reload picks up a newly activated release under `opt/hexu/current` instead of
+ * respawning the old release directory.
  */
 export function resolveNativeWorkerBinary(
   options: {
@@ -14,7 +22,6 @@ export function resolveNativeWorkerBinary(
 ): string {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const workerName = platform === "win32" ? "paseo-worker.exe" : "paseo-worker";
 
   const envWorker = env.PASEO_WORKER_BIN?.trim();
   if (envWorker && existsSync(envWorker)) {
@@ -29,14 +36,14 @@ export function resolveNativeWorkerBinary(
   const releaseDir = path.dirname(execPath);
   const optDir = path.dirname(releaseDir);
 
-  if (path.basename(optDir) === "turbopaseo") {
+  if (path.basename(optDir) === "hexu") {
     const current = path.join(optDir, "current");
     if (existsSync(current)) {
       let candidate: string | null = null;
       try {
         const stat = lstatSync(current);
         if (stat.isSymbolicLink() || stat.isDirectory()) {
-          candidate = path.join(current, workerName);
+          candidate = nativeWorkerIn(current, platform);
         } else if (stat.isFile()) {
           const releaseName = readFileSync(current, "utf8").trim();
           if (
@@ -45,7 +52,7 @@ export function resolveNativeWorkerBinary(
             releaseName !== ".." &&
             !/[\\/]/.test(releaseName)
           ) {
-            candidate = path.join(optDir, releaseName, workerName);
+            candidate = nativeWorkerIn(path.join(optDir, releaseName), platform);
           }
         }
       } catch {
@@ -61,5 +68,5 @@ export function resolveNativeWorkerBinary(
     }
   }
 
-  return path.join(releaseDir, workerName);
+  return nativeWorkerIn(releaseDir, platform);
 }

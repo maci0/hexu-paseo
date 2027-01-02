@@ -4,11 +4,11 @@ import { expect, test, vi } from "vitest";
 import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { resolvePaseoCliExecutablePath } from "./paseo-cli-path.js";
 
-test("native terminal hooks prefer the bundled paseo-tp and still find older releases", () => {
+test("native terminal hooks prefer the bundled hexud and still find older releases", () => {
   const root = createTempDirSync("native cli ");
   const ext = process.platform === "win32" ? ".exe" : "";
   const legacy = join(root, `paseo${ext}`);
-  const current = join(root, `paseo-tp${ext}`);
+  const current = join(root, `hexud${ext}`);
   try {
     vi.stubGlobal("process", {
       ...process,

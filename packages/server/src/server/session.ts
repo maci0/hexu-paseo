@@ -1,3 +1,4 @@
+import { McpImportSession } from "../mcp/session.js";
 // New session subsystems live under `session/<domain>/`, not in this file.
 import {
   findCheckoutWorkspace,
@@ -66,6 +67,7 @@ import {
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { ensureDirectory } from "./ensure-directory.js";
 import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import { handleSteerQueueRequest } from "./session/steer-queue.js";
 import {
   createAgentQueueBackend,
   toQueuedAgentMessagePayload,
@@ -252,6 +254,8 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import { LiveSessions } from "./live-cli/discovery.js";
+import { handoff } from "./live-cli/handoff.js";
 import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
@@ -1077,6 +1081,7 @@ const pendingAgentRefreshes = new WeakMap<
 >();
 
 export class Session {
+  private readonly mcpImport = new McpImportSession();
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly lanPairingSession: LanPairingSession;
   private readonly tunnelSession: TunnelSession | null;
@@ -4380,6 +4385,19 @@ export class Session {
         return this.handleArchivedWorkspaceHeadSyncRequest(msg, source);
       case "heartbeat.live.sync.request":
         return this.handleLiveHeartbeatsSyncRequest(msg, source);
+      case "queue.list.request":
+      case "queue.edit.request":
+      case "queue.delete.request":
+        return handleSteerQueueRequest(msg, {
+          resolveVisibleAgent: (agentId) => this.resolveVisibleAgent(agentId),
+          actor: {
+            accountId: this.getAccessCallerContext?.().accountId,
+            permissions: this.getPermissions(),
+          },
+          delivery: this.agentMessages,
+          flush: (agentId) => this.agentQueue.flush({ agentId }),
+          emit: (message) => this.emit(message),
+        });
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -4584,6 +4602,9 @@ export class Session {
         return this.daemonSession.handleHubRelationshipRequest(msg);
       case "diagnostics.request":
         return this.daemonSession.handleDiagnosticsRequest(msg);
+      case "sessions.live.discover.request":
+      case "sessions.live.handoff.request":
+        return this.handleLiveSessions(msg);
       case "resources.snapshot.request":
         return this.daemonSession.handleResourcesSnapshotRequest(msg);
       case "daemon.update.request":
@@ -4843,6 +4864,20 @@ export class Session {
         return this.providerCatalogSession.handleGetProvidersSnapshotRequest(msg);
       case "refresh_providers_snapshot_request":
         return this.providerCatalogSession.handleRefreshProvidersSnapshotRequest(msg);
+      case "mcp.client.preview.request":
+        return this.mcpImport.preview(msg.source).then((result) => {
+          this.emit({
+            type: "mcp.client.preview.response",
+            payload: { requestId: msg.requestId, ...result },
+          });
+        });
+      case "mcp.client.probe.request":
+        return this.mcpImport.probe(msg.previewId, msg.index).then((result) => {
+          this.emit({
+            type: "mcp.client.probe.response",
+            payload: { requestId: msg.requestId, ...result },
+          });
+        });
       case "provider_diagnostic_request":
         return this.providerCatalogSession.handleProviderDiagnosticRequest(msg);
       case "provider.installation.inspect.request":
@@ -6815,6 +6850,57 @@ export class Session {
     }
   }
 
+  private readonly liveSessions = new LiveSessions();
+
+  private async handleLiveSessions(
+    msg: Extract<
+      SessionInboundMessage,
+      {
+        type: "sessions.live.discover.request" | "sessions.live.handoff.request";
+      }
+    >,
+  ): Promise<void> {
+    const { requestId } = msg;
+    const context = { agentManager: this.agentManager, agentStorage: this.agentStorage };
+    try {
+      if (msg.type === "sessions.live.discover.request") {
+        const result = await this.liveSessions.discover(context);
+        this.emit({ type: "sessions.live.discover.response", payload: { requestId, ...result } });
+        return;
+      }
+      const stop = msg.stopExternal ?? true;
+      const result = await handoff(this.liveSessions.take(msg.token), stop, requestId, {
+        ...context,
+        workspaceProvisioning: this.workspaceProvisioning,
+        logger: this.sessionLogger,
+        home: this.paseoHome,
+        signal: this.delivery.requestSignal,
+      });
+      if (result.createdWorkspace)
+        await this.registerWorkspaceForImportedAgent(result.createdWorkspace);
+      const agent = await this.buildAgentPayload(result.snapshot);
+      this.emit({
+        type: "sessions.live.handoff.response",
+        payload: {
+          requestId,
+          agent,
+          externalClosed: stop,
+          ...(!stop ? { warning: "Terminal still open. Concurrent changes may diverge." } : {}),
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: msg.type,
+          code: "live_session_failed",
+          error: toWireError(error).message,
+        },
+      });
+    }
+  }
+
   private async handleImportAgentRequest(
     msg: Extract<SessionInboundMessage, { type: "import_agent_request" }>,
   ): Promise<void> {
@@ -8445,6 +8531,9 @@ export class Session {
         payload: {
           requestId: request.requestId,
           entries: result.entries,
+          // An older client keeps requesting up to 200 ordinary rows. Only a host
+          // without a workspace scope may offer a machine-wide history review.
+          ...(!this.authorization.hasScope() ? { reviewLimit: 5000 } : {}),
           ...(result.filteredAlreadyImportedCount > 0
             ? { filteredAlreadyImportedCount: result.filteredAlreadyImportedCount }
             : {}),

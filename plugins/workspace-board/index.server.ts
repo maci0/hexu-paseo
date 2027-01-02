@@ -67,6 +67,13 @@ const post = defineRpc({
   output: z.object({ post: postSchema, failed: z.array(z.string()) }),
 });
 
+const remove = defineRpc({
+  name: "delete",
+  permissions: "workspace.manage",
+  input: workspace.extend({ postId: z.number().int().positive(), confirm: z.literal(true) }),
+  output: z.object({ postId: z.number() }),
+});
+
 const pin = defineRpc({
   name: "pin",
   permissions: "workspace.write",
@@ -262,7 +269,7 @@ export default function contribute(server: PluginServerContext) {
         paseo.agents
           .ref(id)
           .send(
-            `[Workspace board #${saved.id}${replyTag} from ${saved.author}] ${saved.text}\nReply publicly with post_workspace_board if needed. No acknowledgement required.`,
+            `[Workspace board #${saved.id}${replyTag} from ${saved.author}] ${saved.text}\nReply publicly with post_workspace_board if needed; no acknowledgement.`,
             { activeTurnBehavior: "queue", sourceAgentId: input.agentId ?? undefined },
           ),
       ),
@@ -341,6 +348,12 @@ export default function contribute(server: PluginServerContext) {
     });
   });
 
+  server.handle(remove, async ({ workspaceId, postId }, { paseo }) => {
+    await checkWorkspace(paseo, workspaceId);
+    await boards.remove(workspaceId, postId);
+    return { postId };
+  });
+
   server.handle(pin, async ({ workspaceId, postId, pinned }, { paseo }) => {
     await checkWorkspace(paseo, workspaceId);
     const { swarm } = await workspaceContext(paseo, workspaceId);
@@ -352,7 +365,7 @@ export default function contribute(server: PluginServerContext) {
   const readBoard = defineAgentTool({
     name: "read_workspace_board",
     description:
-      "Read this workspace's shared posts, pinned post IDs, and agent handles. Returns recent posts, a specific thread, or the next page after a post number.",
+      "Read this workspace's shared board: agent handles, pinned post IDs, and recent posts, one thread, or the next page after a post number.",
     input: z.object({
       after: z.number().int().nonnegative().optional(),
       limit: z.number().int().min(1).max(50).optional(),
@@ -392,7 +405,7 @@ export default function contribute(server: PluginServerContext) {
   const postBoard = defineAgentTool({
     name: "post_workspace_board",
     description:
-      "Share a brief, blocker or result in this workspace. Pass parentId (or threadId) to reply inside a thread. Start with @handle, @group (numbered workers), or @all to queue turns for those agents. Use read_workspace_board for handles. Check failed deliveries before retrying.",
+      "Share a brief, blocker or result in this workspace. parentId (or threadId) replies in a thread. Start with @handle, @group (numbered workers), or @all to queue turns for those agents; read_workspace_board lists handles. Check failed deliveries before retrying.",
     input: message,
     async execute({ text, parentId, threadId }, { agent, paseo, signal }) {
       return {
@@ -413,7 +426,7 @@ export default function contribute(server: PluginServerContext) {
 
   const pinBoard = defineAgentTool({
     name: "pin_workspace_board",
-    description: "Pin or unpin a post on this workspace's messaging board.",
+    description: "Pin or unpin a post on this workspace's board.",
     input: z.object({
       postId: z.number().int().positive(),
       pinned: z.boolean().default(true),

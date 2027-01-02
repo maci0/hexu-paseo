@@ -413,6 +413,25 @@ function createConformanceDeps(options?: {
     setMetadata: async () => ({}),
     getActiveCaller: () => null,
     archiveAgentForClient: async () => ({ archivedAt: NOW_ISO }),
+    detachAgent: async (agentId) => ({
+      record: {
+        id: agentId,
+        provider: targetAgent.provider,
+        cwd: targetAgent.cwd,
+        workspaceId: targetAgent.workspaceId,
+        createdAt: NOW_ISO,
+        updatedAt: NOW_ISO,
+        title: targetAgent.config.title ?? null,
+        labels: {},
+        metadata: {},
+        lastStatus: targetAgent.lifecycle,
+        config: targetAgent.config,
+        persistence: null,
+        archivedAt: null,
+      },
+      live: true,
+      previousParentAgentId: CALLER_AGENT_ID,
+    }),
     cancelAgentRun: async () => ({ status: "settled" }),
     closeAgent: async () => {},
     stopPendingResume: async () => {},
@@ -448,6 +467,7 @@ function createConformanceDeps(options?: {
     | "setMetadata"
     | "getActiveCaller"
     | "archiveAgentForClient"
+    | "detachAgent"
     | "cancelAgentRun"
     | "closeAgent"
     | "stopPendingResume"
@@ -772,6 +792,7 @@ const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
   list_agents: {},
   cancel_agent: { agentId: TARGET_AGENT_ID },
   archive_agent: { agentId: TARGET_AGENT_ID },
+  detach_agent: { agentId: TARGET_AGENT_ID },
   kill_agent: { agentId: TARGET_AGENT_ID },
   update_agent: { agentId: TARGET_AGENT_ID, name: "Renamed Agent" },
   set_agent_mode: { agentId: TARGET_AGENT_ID, modeId: "default" },

@@ -2513,3 +2513,30 @@ test.each([false, true])(
     expect(await env.storage.listActive()).toHaveLength(0);
   },
 );
+
+test("review shows held foreground sessions once, keeps internal history private and honors scope", async () => {
+  const cwd = mkdtempSync(path.join(tmpdir(), "review-import-"));
+  importTestDirectories.push(cwd);
+  const listing = vi.fn(async () => makeImportableSessionsResult(
+    ["held", "helper", "new", "new"].map((sessionId) => makeImportableSession({
+      cwd, sessionId, lastActivityAt: "2026-04-30T12:00:00.000Z",
+    })),
+  ));
+  const input: ListImportableProviderSessionsInput = {
+    request: makeRequest({ providers: ["codex"], limit: 5000 }),
+    agentManager: { listAgents: () => [], listImportableSessions: listing },
+    agentStorage: await storageHolding(
+      { provider: "codex", cwd, persistence: { provider: "codex", sessionId: "held" } },
+      { provider: "codex", cwd, internal: true, persistence: { provider: "codex", sessionId: "helper" } },
+    ),
+    providerSnapshotManager: { getProviderLabel: () => "Codex" },
+  };
+  const result = await listImportableProviderSessions(input);
+  expect(listing).toHaveBeenCalledWith(expect.objectContaining({ review: true }));
+  expect(result.entries.map((row) => row.providerHandleId)).toEqual(["held", "new"]);
+  expect(result.entries[0]?.alreadyImported).toBe(true);
+  listing.mockClear();
+  const scoped = await listImportableProviderSessions({ ...input, allowsCwd: () => false });
+  expect(listing).not.toHaveBeenCalledWith(expect.objectContaining({ review: true }));
+  expect(scoped.entries).toEqual([]);
+});

@@ -146,4 +146,4 @@ Agent 会按这个节奏持续推进，直到它删除 heartbeat 或到达过期
 | 对话     | 可以与之对话的完整 Agent 会话        | 只读的时间线                   |
 | 控制     | 后续提示词、修改设置、归档或解除关系 | 生命周期由 Provider 管理       |
 
-位于另一个工作区的 Paseo 子 Agent 仍然属于其父 Agent 的面板，并同时在自己的工作区中以标签页打开。如果想在不停止它的前提下把它变为顶层 Agent，请在应用中解除关系或运行 [`paseo agent detach <id>`](/docs/reference/cli#paseo-agent)。
+位于另一个工作区的 Paseo 子 Agent 仍然属于其父 Agent 的面板，并同时在自己的工作区中以标签页打开。如果想在不停止它的前提下把它变为顶层 Agent，请在应用中解除关系、调用 [`detach_agent`](/docs/reference/mcp#detach_agent) 或运行 [`paseo agent detach <id>`](/docs/reference/cli#paseo-agent)。

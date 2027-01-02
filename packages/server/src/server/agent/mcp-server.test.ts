@@ -92,7 +92,11 @@ import type { ForgeService } from "../../services/forge-service.js";
 import { areEquivalentPaths } from "../../utils/path.js";
 import { createTerminalManager, type TerminalManager } from "../../terminal/terminal-manager.js";
 import { startWorkerTerminalManager } from "../../terminal/worker-terminal-manager.js";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getOpenAgentTabLabel,
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import { PASEO_TOOL_NAMES } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import { MutableDaemonConfigSchema, type AgentProfile } from "@getpaseo/protocol/messages";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
@@ -333,6 +337,7 @@ function buildAgentManagerSpies() {
     ),
     respondToPermission: vi.fn(),
     cancelAgentRun: vi.fn(),
+    detachAgent: vi.fn(),
     getPendingPermissions: vi.fn(),
     getRegisteredProviderIds: vi.fn().mockReturnValue(["claude"]),
     listDraftControls: vi.fn(),
@@ -2301,7 +2306,7 @@ describe("create_agent MCP tool", () => {
     expect(lookupTool(server, "create_worktree")).toBeUndefined();
     expect(lookupTool(server, "list_worktrees")).toBeUndefined();
     expect(lookupTool(server, "archive_worktree")).toBeUndefined();
-    expect(lookupTool(server, "detach_agent")).toBeUndefined();
+    expect(lookupTool(server, "detach_agent")).toBeDefined();
     expect(lookupTool(server, "update_heartbeat")).toBeUndefined();
   });
 
@@ -10345,6 +10350,632 @@ describe("agent tool shortId prefix resolution (#8556)", () => {
       for await (const _ of nextTurn) {
         // drain
       }
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+});
+
+describe("detach_agent MCP tool", () => {
+  const logger = createTestLogger();
+
+  it("registers detach_agent with agentId and optional serverId and respects workspace.write permission", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger,
+    });
+    const tool = registeredTool(server, "detach_agent");
+
+    expect((await tool.inputSchema.safeParseAsync({ agentId: "child-1" })).success).toBe(true);
+    expect(
+      (await tool.inputSchema.safeParseAsync({ agentId: "child-1", serverId: "srv_remote" }))
+        .success,
+    ).toBe(true);
+    expect((await tool.inputSchema.safeParseAsync({})).success).toBe(false);
+    expect(
+      (await tool.inputSchema.safeParseAsync({ agentId: "child-1", serverId: "" })).success,
+    ).toBe(false);
+    await expect(tool.handler({ agentId: "   " })).rejects.toThrow(PaseoToolInputError);
+
+    const readOnlyServer = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      allowedPermissions: new Set(["daemon.read", "workspace.read"]),
+      logger,
+    });
+    expect(lookupTool(readOnlyServer, "detach_agent")).toBeUndefined();
+  });
+
+  it("detaches a live subagent by short prefix, removes parent-bound subscription, preserves explicit subscriptions, emits workspace updates, and prevents archive cascade", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-detach-live-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", false);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+    });
+    const parentId = "aaaa1111-1111-4222-8333-444444444444";
+    const childId = "bbbb2222-1111-4222-8333-444444444444";
+    const peerId = "cccc3333-1111-4222-8333-444444444444";
+    const workspaceUpdates: string[][] = [];
+
+    try {
+      await manager.createAgent({ provider: "codex", cwd: workdir, title: "Parent" }, parentId, {
+        workspaceId: "wks_parent",
+      });
+      await manager.createAgent({ provider: "codex", cwd: workdir, title: "Peer" }, peerId, {
+        workspaceId: "wks_parent",
+      });
+      await manager.createAgent({ provider: "codex", cwd: workdir, title: "Child" }, childId, {
+        workspaceId: "wks_child",
+        labels: {
+          [PARENT_AGENT_ID_LABEL]: parentId,
+          [getOpenAgentTabLabel("desktop")]: "true",
+          team: "core",
+        },
+      });
+
+      const subscriptionStore = createMemoryAgentSubscriptionStore();
+      await subscriptionStore.upsert({
+        subscriberAgentId: parentId,
+        targetAgentId: childId,
+        targetServerId: null,
+        boundToParent: true,
+        lastNotifiedTurnId: null,
+      });
+      await subscriptionStore.upsert({
+        subscriberAgentId: peerId,
+        targetAgentId: childId,
+        targetServerId: null,
+        boundToParent: false,
+        lastNotifiedTurnId: null,
+      });
+
+      const parentServer = await createAgentMcpServer(
+        {
+          agentManager: manager,
+          agentStorage: storage,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          callerAgentId: parentId,
+          emitWorkspaceUpdatesForWorkspaceIds: async (ids) => {
+            workspaceUpdates.push(Array.from(ids).sort());
+          },
+          logger,
+        },
+        subscriptionStore,
+      );
+
+      const detachTool = registeredTool(parentServer, "detach_agent");
+      const result = await detachTool.handler({ agentId: childId.slice(0, 8) });
+
+      expect(result.isError).not.toBe(true);
+      expect(result.structuredContent).toEqual({
+        success: true,
+        agentId: childId,
+        detached: true,
+        alreadyDetached: false,
+        previousParentAgentId: parentId,
+        workspaceId: "wks_child",
+        guidance: expect.stringContaining(
+          "Parent link, archive cascade, and parent-bound subscriptions removed; explicit subscriptions kept",
+        ),
+      });
+
+      expect(manager.getAgent(childId)?.labels).toEqual({ team: "core" });
+      expect((await storage.get(childId))?.labels).toEqual({ team: "core" });
+      expect(workspaceUpdates).toEqual([["wks_child", "wks_parent"]]);
+
+      // Parent-bound subscription was removed, while explicit peer subscription survived.
+      expect(await subscriptionStore.listBySubscriber(parentId)).toEqual([]);
+      expect(await subscriptionStore.listBySubscriber(peerId)).toMatchObject([
+        { subscriberAgentId: peerId, targetAgentId: childId, boundToParent: false },
+      ]);
+
+      // Calling detach_agent a second time on the now-detached child is idempotent.
+      const repeat = await detachTool.handler({ agentId: childId });
+      expect(repeat.structuredContent).toEqual({
+        success: true,
+        agentId: childId,
+        detached: true,
+        alreadyDetached: true,
+        previousParentAgentId: null,
+        workspaceId: "wks_child",
+        guidance: expect.stringContaining("already detached"),
+      });
+
+      // Archiving the former parent does not cascade to the detached child.
+      await manager.archiveAgent(parentId);
+      expect((await storage.get(parentId))?.archivedAt).toBeTruthy();
+      expect((await storage.get(childId))?.archivedAt).toBeFalsy();
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
+  it("detaches a stored/closed subagent and emits stored_agent_updated and workspace updates", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-detach-stored-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", false);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+    });
+    const parentId = "dddd1111-1111-4222-8333-444444444444";
+    const childId = "eeee2222-1111-4222-8333-444444444444";
+    const storedUpdates: Array<{ id: string; labels: Record<string, string> }> = [];
+    const workspaceUpdates: string[][] = [];
+
+    try {
+      await manager.createAgent({ provider: "codex", cwd: workdir, title: "Parent" }, parentId, {
+        workspaceId: "wks_parent",
+      });
+      await manager.createAgent(
+        { provider: "codex", cwd: workdir, title: "Stored child" },
+        childId,
+        {
+          workspaceId: "wks_child",
+          labels: {
+            [PARENT_AGENT_ID_LABEL]: parentId,
+            role: "reviewer",
+          },
+        },
+      );
+      await manager.closeAgent(childId);
+      expect(manager.getAgent(childId)).toBeNull();
+
+      const unsubscribe = manager.subscribe(
+        (event) => {
+          if (event.type === "stored_agent_updated") {
+            storedUpdates.push({ id: event.record.id, labels: event.record.labels });
+          }
+        },
+        { replayState: false },
+      );
+
+      const server = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        emitWorkspaceUpdatesForWorkspaceIds: async (ids) => {
+          workspaceUpdates.push(Array.from(ids).sort());
+        },
+        logger,
+      });
+
+      const result = await registeredTool(server, "detach_agent").handler({ agentId: childId });
+      await manager.flush();
+      unsubscribe();
+
+      expect(result.structuredContent).toMatchObject({
+        success: true,
+        agentId: childId,
+        detached: true,
+        alreadyDetached: false,
+        previousParentAgentId: parentId,
+        workspaceId: "wks_child",
+      });
+      expect((await storage.get(childId))?.labels).toEqual({ role: "reviewer" });
+      expect(storedUpdates).toEqual([{ id: childId, labels: { role: "reviewer" } }]);
+      expect(workspaceUpdates).toEqual([["wks_child", "wks_parent"]]);
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
+  it("handles already-detached top-level agents idempotently and enforces lineage, archived, missing, and lockedCwd scoping", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-detach-scope-"));
+    const allowedDir = join(workdir, "allowed");
+    const outsideDir = join(workdir, "outside");
+    await mkdir(allowedDir, { recursive: true });
+    await mkdir(outsideDir, { recursive: true });
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", false);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+    });
+
+    const parentAId = "11111111-1111-4222-8333-444444444444";
+    const childAId = "22222222-1111-4222-8333-444444444444";
+    const grandchildAId = "33333333-1111-4222-8333-444444444444";
+    const parentBId = "44444444-1111-4222-8333-444444444444";
+    const childBId = "55555555-1111-4222-8333-444444444444";
+    const archivedChildId = "66666666-1111-4222-8333-444444444444";
+    const outsideChildId = "77777777-1111-4222-8333-444444444444";
+    const internalId = "88888888-1111-4222-8333-444444444444";
+
+    try {
+      await manager.createAgent(
+        { provider: "codex", cwd: allowedDir, title: "Parent A" },
+        parentAId,
+        {
+          workspaceId: "wks_a",
+        },
+      );
+      await manager.createAgent(
+        { provider: "codex", cwd: allowedDir, title: "Child A" },
+        childAId,
+        {
+          workspaceId: "wks_a",
+          labels: { [PARENT_AGENT_ID_LABEL]: parentAId },
+        },
+      );
+      await manager.createAgent(
+        { provider: "codex", cwd: allowedDir, title: "Grandchild A" },
+        grandchildAId,
+        {
+          workspaceId: "wks_a",
+          labels: { [PARENT_AGENT_ID_LABEL]: childAId },
+        },
+      );
+      await manager.createAgent(
+        { provider: "codex", cwd: allowedDir, title: "Parent B" },
+        parentBId,
+        {
+          workspaceId: "wks_b",
+        },
+      );
+      await manager.createAgent(
+        { provider: "codex", cwd: allowedDir, title: "Child B" },
+        childBId,
+        {
+          workspaceId: "wks_b",
+          labels: { [PARENT_AGENT_ID_LABEL]: parentBId },
+        },
+      );
+      await manager.createAgent(
+        { provider: "codex", cwd: allowedDir, title: "Archived child" },
+        archivedChildId,
+        {
+          workspaceId: "wks_a",
+          labels: { [PARENT_AGENT_ID_LABEL]: parentAId },
+        },
+      );
+      await manager.archiveAgent(archivedChildId);
+      await manager.createAgent(
+        { provider: "codex", cwd: outsideDir, title: "Outside child" },
+        outsideChildId,
+        {
+          workspaceId: "wks_out",
+          labels: { [PARENT_AGENT_ID_LABEL]: parentAId },
+        },
+      );
+      await storage.upsert(
+        createStoredRecord({
+          id: internalId,
+          provider: "codex",
+          cwd: allowedDir,
+          workspaceId: "wks_a",
+          internal: true,
+        }),
+      );
+
+      const topLevelServer = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      const agentAServer = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: parentAId,
+        logger,
+      });
+      const childAServer = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: childAId,
+        logger,
+      });
+      const lockedServer = await createAgentMcpServer({
+        agentManager: manager,
+        agentStorage: storage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: parentAId,
+        resolveCallerContext: () => ({ lockedCwd: allowedDir }),
+        logger,
+      });
+
+      // Top-level caller gets alreadyDetached: true for an already top-level agent.
+      const topLevelRepeat = await registeredTool(topLevelServer, "detach_agent").handler({
+        agentId: parentAId,
+      });
+      expect(topLevelRepeat.structuredContent).toMatchObject({
+        success: true,
+        agentId: parentAId,
+        detached: true,
+        alreadyDetached: true,
+        previousParentAgentId: null,
+      });
+
+      // Missing, internal, and archived agents are rejected.
+      await expect(
+        registeredTool(agentAServer, "detach_agent").handler({ agentId: "missing-agent" }),
+      ).rejects.toThrow(PaseoToolInputError);
+      await expect(
+        registeredTool(agentAServer, "detach_agent").handler({ agentId: internalId }),
+      ).rejects.toThrow(PaseoToolInputError);
+      await expect(
+        registeredTool(agentAServer, "detach_agent").handler({ agentId: archivedChildId }),
+      ).rejects.toThrow(/archived/i);
+
+      // An agent cannot detach itself (even when attached to a parent).
+      await expect(
+        registeredTool(childAServer, "detach_agent").handler({ agentId: childAId }),
+      ).rejects.toThrow(/cannot detach itself/i);
+
+      // An agent cannot detach another parent's attached subagent.
+      await expect(
+        registeredTool(agentAServer, "detach_agent").handler({ agentId: childBId }),
+      ).rejects.toThrow(/descendant/i);
+      expect(manager.getAgent(childBId)?.labels).toEqual({ [PARENT_AGENT_ID_LABEL]: parentBId });
+
+      // A lockedCwd caller cannot detach an agent outside its allowed working directory.
+      await expect(
+        registeredTool(lockedServer, "detach_agent").handler({ agentId: outsideChildId }),
+      ).rejects.toThrow(/outside the allowed working directory scope/i);
+      expect(manager.getAgent(outsideChildId)?.labels).toEqual({
+        [PARENT_AGENT_ID_LABEL]: parentAId,
+      });
+
+      // An agent can detach its own descendant (grandchild).
+      const grandchildResult = await registeredTool(agentAServer, "detach_agent").handler({
+        agentId: grandchildAId,
+      });
+      expect(grandchildResult.structuredContent).toMatchObject({
+        success: true,
+        agentId: grandchildAId,
+        detached: true,
+        alreadyDetached: false,
+        previousParentAgentId: childAId,
+      });
+      expect(manager.getAgent(grandchildAId)?.labels).toEqual({});
+    } finally {
+      await removeAgentStateDir(manager, storage, workdir);
+    }
+  });
+
+  it("forwards detach_agent to remote hosts via serverId, enforces remote lineage, and clears remote parent-bound subscriptions", async () => {
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-detach-remote-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new HeldTurnAgentClient("codex", false);
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+    });
+    const callerId = "99991111-1111-4222-8333-444444444444";
+    const peerId = "99992222-1111-4222-8333-444444444444";
+
+    try {
+      await manager.createAgent({ provider: "codex", cwd: workdir, title: "Caller" }, callerId, {
+        workspaceId: "wks_local",
+      });
+      await manager.createAgent({ provider: "codex", cwd: workdir, title: "Peer" }, peerId, {
+        workspaceId: "wks_local",
+      });
+
+      const remoteSnapshots = new Map<
+        string,
+        {
+          id: string;
+          workspaceId: string;
+          archivedAt: string | null;
+          labels: Record<string, string>;
+        }
+      >([
+        [
+          "remote-child",
+          {
+            id: "remote-child",
+            workspaceId: "wks_remote",
+            archivedAt: null,
+            labels: {
+              [PARENT_AGENT_ID_LABEL]: callerId,
+              [PARENT_SERVER_ID_LABEL]: "srv_origin",
+            },
+          },
+        ],
+        [
+          "remote-already-detached",
+          {
+            id: "remote-already-detached",
+            workspaceId: "wks_remote",
+            archivedAt: null,
+            labels: {},
+          },
+        ],
+        [
+          "remote-other-child",
+          {
+            id: "remote-other-child",
+            workspaceId: "wks_remote",
+            archivedAt: null,
+            labels: {
+              [PARENT_AGENT_ID_LABEL]: "other-parent",
+              [PARENT_SERVER_ID_LABEL]: "srv_remote",
+            },
+          },
+        ],
+        [
+          "remote-archived",
+          {
+            id: "remote-archived",
+            workspaceId: "wks_remote",
+            archivedAt: "2026-01-01T00:00:00.000Z",
+            labels: {
+              [PARENT_AGENT_ID_LABEL]: callerId,
+              [PARENT_SERVER_ID_LABEL]: "srv_origin",
+            },
+          },
+        ],
+      ]);
+
+      const remoteDetachCalls: string[] = [];
+      const hostClient = {
+        fetchAgent: vi.fn(async (id: string) => {
+          const agent = remoteSnapshots.get(id);
+          return agent ? { agent } : null;
+        }),
+        detachAgent: vi.fn(async (id: string) => {
+          remoteDetachCalls.push(id);
+          const agent = remoteSnapshots.get(id);
+          if (agent) {
+            agent.labels = {};
+          }
+        }),
+      } as unknown as DaemonClient;
+
+      const subscriptionStore = createMemoryAgentSubscriptionStore();
+      await subscriptionStore.upsert({
+        subscriberAgentId: callerId,
+        targetAgentId: "remote-child",
+        targetServerId: "srv_remote",
+        boundToParent: true,
+        lastNotifiedTurnId: null,
+      });
+      await subscriptionStore.upsert({
+        subscriberAgentId: peerId,
+        targetAgentId: "remote-child",
+        targetServerId: "srv_remote",
+        boundToParent: false,
+        lastNotifiedTurnId: null,
+      });
+
+      const server = await createAgentMcpServer(
+        {
+          agentManager: manager,
+          agentStorage: storage,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          callerAgentId: callerId,
+          serverId: "srv_origin",
+          hosts: () => ({
+            directory: async () => ({
+              self: { serverId: "srv_origin", label: "Origin" },
+              hosts: [],
+            }),
+            use: (_serverId, action) => action(hostClient),
+          }),
+          logger,
+        },
+        subscriptionStore,
+      );
+
+      const detachTool = registeredTool(server, "detach_agent");
+
+      // Detach remote subagent owned by caller.
+      const detached = await detachTool.handler({
+        agentId: "remote-child",
+        serverId: "srv_remote",
+      });
+      expect(detached.isError).not.toBe(true);
+      expect(detached.structuredContent).toMatchObject({
+        success: true,
+        agentId: "remote-child",
+        detached: true,
+        alreadyDetached: false,
+        previousParentAgentId: callerId,
+        workspaceId: "wks_remote",
+        serverId: "srv_remote",
+      });
+      expect(remoteDetachCalls).toEqual(["remote-child"]);
+      expect(await subscriptionStore.listBySubscriber(callerId)).toEqual([]);
+      expect(await subscriptionStore.listBySubscriber(peerId)).toMatchObject([
+        {
+          subscriberAgentId: peerId,
+          targetAgentId: "remote-child",
+          targetServerId: "srv_remote",
+          boundToParent: false,
+        },
+      ]);
+
+      // Already-detached remote agent returns alreadyDetached: true without another detach RPC.
+      const already = await detachTool.handler({
+        agentId: "remote-already-detached",
+        serverId: "srv_remote",
+      });
+      expect(already.isError).not.toBe(true);
+      expect(already.structuredContent).toMatchObject({
+        success: true,
+        agentId: "remote-already-detached",
+        detached: true,
+        alreadyDetached: true,
+        previousParentAgentId: null,
+        serverId: "srv_remote",
+      });
+      expect(remoteDetachCalls).toEqual(["remote-child"]);
+
+      // Remote subagent owned by another parent is rejected.
+      const unauthorized = await detachTool.handler({
+        agentId: "remote-other-child",
+        serverId: "srv_remote",
+      });
+      expect(unauthorized.isError).toBe(true);
+      expect(unauthorized.structuredContent).toMatchObject({
+        serverId: "srv_remote",
+        error: expect.stringMatching(/descendant/i),
+      });
+
+      // Missing and archived remote agents return errors.
+      const missing = await detachTool.handler({
+        agentId: "remote-missing",
+        serverId: "srv_remote",
+      });
+      expect(missing.isError).toBe(true);
+      expect(missing.structuredContent).toMatchObject({
+        serverId: "srv_remote",
+        error: expect.stringMatching(/not found/i),
+      });
+
+      const archived = await detachTool.handler({
+        agentId: "remote-archived",
+        serverId: "srv_remote",
+      });
+      expect(archived.isError).toBe(true);
+      expect(archived.structuredContent).toMatchObject({
+        serverId: "srv_remote",
+        error: expect.stringMatching(/archived/i),
+      });
+
+      // lockedCwd caller is rejected when targeting a remote serverId.
+      const lockedServer = await createAgentMcpServer(
+        {
+          agentManager: manager,
+          agentStorage: storage,
+          providerSnapshotManager: createOpenCodeManager().manager,
+          callerAgentId: callerId,
+          serverId: "srv_origin",
+          resolveCallerContext: () => ({ lockedCwd: workdir }),
+          hosts: () => ({
+            directory: async () => ({
+              self: { serverId: "srv_origin", label: "Origin" },
+              hosts: [],
+            }),
+            use: (_serverId, action) => action(hostClient),
+          }),
+          logger,
+        },
+        subscriptionStore,
+      );
+      const lockedResult = await registeredTool(lockedServer, "detach_agent").handler({
+        agentId: "remote-child",
+        serverId: "srv_remote",
+      });
+      expect(lockedResult.isError).toBe(true);
+      expect(lockedResult.structuredContent).toMatchObject({
+        serverId: "srv_remote",
+        error: expect.stringMatching(/restricted to its local working directory/i),
+      });
     } finally {
       await removeAgentStateDir(manager, storage, workdir);
     }

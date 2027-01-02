@@ -1,7 +1,4 @@
-import {
-  PluginRegistryIdentitySchema,
-  parsePluginRegistryReference,
-} from "@getpaseo/protocol/plugin-registry";
+import { parsePluginRegistryReference } from "@getpaseo/protocol/plugin-registry";
 import {
   getRegistryPlugin,
   listRegistryPlugins,
@@ -9,12 +6,11 @@ import {
   type RegistryOptions,
 } from "./managed-source/registry.js";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import compareVersions from "semver/functions/compare.js";
-import { z } from "zod";
 import {
   PluginIdSchema,
   type PluginInstallation,
@@ -36,18 +32,16 @@ import {
   resolveNpm,
 } from "./managed-source/npm.js";
 
+import {
+  ManagedPluginRecordSchema,
+  readManagedRecords,
+  type ManagedPluginRecord,
+} from "./repair.js";
+
+export type { ManagedPluginRecord } from "./repair.js";
+
 const GIT_TIMEOUT_MS = 120_000;
 const GIT_ENV = { GIT_TERMINAL_PROMPT: "0" } as const;
-// COMPAT(plugin-source-record): v0.8.0; accept and strip pre-correction selector/revision/root copies until daemon floor supports artifact-derived metadata.
-const ManagedPluginRecordSchema = z.union([
-  z.object({
-    kind: z.literal("git").default("git"),
-    remote: z.string().min(1),
-    registry: PluginRegistryIdentitySchema.optional(),
-  }),
-  z.object({ kind: z.literal("npm"), registry: PluginRegistryIdentitySchema.optional() }),
-]);
-export type ManagedPluginRecord = z.infer<typeof ManagedPluginRecordSchema>;
 export interface ManagedPluginCandidate {
   build: PluginManifest["build"];
   defaultId: string;
@@ -70,6 +64,7 @@ interface OwnedLocation {
 export class ManagedPluginSources {
   private readonly root: string;
   private readonly metadataPath: string;
+  private damagedRecords: boolean;
   private readonly records: Record<string, ManagedPluginRecord>;
   constructor(
     paseoHome: string,
@@ -77,11 +72,59 @@ export class ManagedPluginSources {
   ) {
     this.root = path.resolve(paseoHome, "plugins");
     this.metadataPath = path.join(this.root, "sources.json");
-    this.records = existsSync(this.metadataPath)
-      ? z
-          .record(PluginIdSchema, ManagedPluginRecordSchema)
-          .parse(JSON.parse(readFileSync(this.metadataPath, "utf8")))
-      : {};
+    const { records, damaged } = readManagedRecords(this.metadataPath);
+    this.records = records;
+    this.damagedRecords = damaged;
+  }
+
+  /** Recover source identities from configured acquisitions, without acquiring or enabling plugins. */
+  async repair(configured: Record<string, { path: string }>): Promise<void> {
+    let changed = this.damagedRecords;
+    for (const [id, source] of Object.entries(configured)) {
+      const record = this.records[id];
+      if (record) {
+        try {
+          this.locate(id, source.path, record);
+          continue;
+        } catch {
+          // A stale source record can disagree with the configured acquisition layout.
+        }
+      }
+
+      const parts = path
+        .relative(path.join(this.root, id), path.resolve(source.path))
+        .split(path.sep);
+      const kind = parts[1] === "checkout" ? "git" : "npm";
+      const candidate: ManagedPluginRecord = kind === "git" ? { kind, remote: "" } : { kind };
+      try {
+        const location = this.locate(id, source.path, candidate);
+        await assertRealContainment(this.root, location.versionRoot);
+        await assertRealContainment(location.versionRoot, location.sourceRoot);
+        await assertRealContainment(location.sourceRoot, source.path);
+        await readPluginManifest(source.path);
+        if (candidate.kind === "git") {
+          const configPath = path.join(location.sourceRoot, ".git", "config");
+          await assertRealContainment(location.sourceRoot, configPath);
+          const { stdout } = await runGitCommand(
+            ["config", "--file", configPath, "--no-includes", "--get", "remote.origin.url"],
+            { cwd: location.sourceRoot, envOverlay: GIT_ENV },
+          );
+          candidate.remote = normalizeGitSource(stdout.trim());
+        }
+        await this.revision(location, source.path);
+        this.records[id] = candidate;
+        changed = true;
+      } catch {
+        if (record) {
+          delete this.records[id];
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      this.writeRecords();
+      this.damagedRecords = false;
+    }
   }
 
   private locate(

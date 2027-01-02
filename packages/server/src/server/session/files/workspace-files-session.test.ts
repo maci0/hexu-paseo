@@ -406,6 +406,49 @@ describe("WorkspaceFilesSession", () => {
     expect(message.payload.file).not.toBeNull();
   });
 
+  test("returns a verified artifact through the file RPC without changing legacy reads", async () => {
+    const cwd = makeDir("workspace-files-artifact-");
+    const { subsystem, emitted } = makeSubsystem();
+    writeFileSync(join(cwd, "result.bin"), Buffer.from([0, 128, 255]));
+    const request = {
+      type: "file_explorer_request",
+      cwd,
+      path: "result.bin",
+      mode: "file",
+      requestId: "artifact",
+    } as const;
+
+    await subsystem.handleFileExplorerRequest({ ...request, binaryTransfer: { offset: 0 } });
+    await subsystem.handleFileExplorerRequest({
+      ...request,
+      path: "../result.bin",
+      binaryTransfer: { offset: 0 },
+    });
+    await subsystem.handleFileExplorerRequest(request);
+
+    expect(emitted[0]).toMatchObject({
+      type: "file_explorer_response",
+      payload: {
+        requestId: "artifact",
+        file: null,
+        error: null,
+        binaryTransfer: {
+          offset: 0,
+          size: 3,
+          data: "AID/",
+          sha256: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
+      },
+    });
+    expect(emitted[1]).toMatchObject({
+      payload: { binaryTransfer: null, error: "Artifact path must be relative to the workspace" },
+    });
+    expect(emitted[2]).toMatchObject({
+      payload: { error: null, file: { kind: "binary", encoding: "none" } },
+    });
+    expect(emitted[2]).not.toHaveProperty("payload.binaryTransfer");
+  });
+
   test("streams binary frames when the client accepts binary and has a channel", async () => {
     const cwd = makeDir("workspace-files-binary-");
     writeFileSync(join(cwd, "notes.txt"), "hello world");

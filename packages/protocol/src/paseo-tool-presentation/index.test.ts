@@ -30,6 +30,7 @@ describe("Paseo tool display", () => {
     ["create_agent", { initialPrompt: "Review it" }, "Create agent", "Review it"],
     ["get_agent_status", { agentId: "agt_1" }, "Check agent", "agt_1"],
     ["update_agent", { agentId: "agt_1", name: "Renamed" }, "Update agent", "Renamed"],
+    ["detach_agent", { agentId: "agt_1" }, "Detach agent", "agt_1"],
     [
       "set_agent_progress",
       { percent: 65, status: "Indexing workspace" },

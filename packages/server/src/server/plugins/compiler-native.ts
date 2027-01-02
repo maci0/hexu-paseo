@@ -22,23 +22,42 @@ const OUTPUT_LIMIT = 4_000;
 const CACHE_LIMIT = 24;
 const LOCK_POLL_MS = 100;
 const STALE_LOCK_MS = 10 * 60_000;
+/** Directory under plugin-runtime holding precompiled built-in server plugins. */
+export const NATIVE_PLUGIN_PREBUILT_DIR = "prebuilt";
 
 /**
- * Compiles a plugin's ESM server bundle to an executable and returns its path. The result is
- * cached by bundle and Paseo build. Needs clang; a first build takes minutes, later ones reuse
- * the compiled SDK.
+ * Deterministic filename for a compiled native plugin executable keyed by the
+ * plugin-runtime revision and the esbuild ESM server bundle.
+ */
+export function nativePluginExecutableName(
+  revision: string,
+  bundle: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const exe = platform === "win32" ? ".exe" : "";
+  const key = createHash("sha256").update(revision).update("\0").update(bundle).digest("hex");
+  return `${key.slice(0, 32)}.plugin${exe}`;
+}
+
+/**
+ * Compiles a plugin's ESM server bundle to an executable and returns its path.
+ * Checks precompiled executables shipped in `plugin-runtime/prebuilt/` first,
+ * then the local cache, before falling back to compiling via Porffor + clang.
  */
 export async function compileNativePlugin(
   bundle: string,
   runtime = path.dirname(process.execPath),
   cache = process.env[NATIVE_PLUGIN_CACHE_ENV],
 ): Promise<string> {
-  if (!cache) throw new Error(`${NATIVE_PLUGIN_CACHE_ENV} is not set`);
   const revision = await readFile(path.join(runtime, "revision"), "utf8");
   const isWin = process.platform === "win32";
   const exe = isWin ? ".exe" : "";
-  const key = createHash("sha256").update(revision).update("\0").update(bundle).digest("hex");
-  const executable = path.join(cache, `${key.slice(0, 32)}.plugin${exe}`);
+  const fileName = nativePluginExecutableName(revision, bundle);
+  const prebuilt = path.join(runtime, NATIVE_PLUGIN_PREBUILT_DIR, fileName);
+  if (await exists(prebuilt)) return prebuilt;
+
+  if (!cache) throw new Error(`${NATIVE_PLUGIN_CACHE_ENV} is not set`);
+  const executable = path.join(cache, fileName);
   if (await exists(executable)) return executable;
 
   // One fixed entry path: Porffor keys its object cache by it, so plugins share the SDK's objects.

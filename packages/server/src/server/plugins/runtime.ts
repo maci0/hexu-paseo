@@ -1,4 +1,6 @@
 import { readDaemonPluginManifest, type PluginManifest } from "./manifest.js";
+import { WasmServerHost } from "./wasm-server-host.js";
+import { PluginSettingsStore } from "./settings/index.js";
 import type { PluginServerContribution } from "@getpaseo/plugin/server";
 import type { WorkerInstanceRequest } from "../agent/provider-instances/worker.js";
 import { validateWorktreePath } from "../../utils/worktree-path.js";
@@ -279,6 +281,7 @@ interface PluginRequestOptions {
 }
 
 interface LoadedPlugin {
+  wasm?: WasmServerHost;
   id: string;
   /** The manifest name, or the id when the manifest has none. */
   name: string;
@@ -779,7 +782,14 @@ export class PluginRuntime {
   }
 
   async validatePlugin(configuredPath: string): Promise<void> {
-    await compileDirectoryPlugin(path.resolve(configuredPath), this.daemonVersion);
+    const directory = path.resolve(configuredPath);
+    const manifest = await readDaemonPluginManifest({ directory, version: this.daemonVersion });
+    if (!manifest.wasm) {
+      await compileDirectoryPlugin(directory, this.daemonVersion);
+      return;
+    }
+    const host = await WasmServerHost.load(directory, manifest);
+    await host?.close();
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
@@ -1190,7 +1200,44 @@ export class PluginRuntime {
     input: unknown,
     caller?: PluginRpcCaller,
   ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }> {
+    if (method === "hexu.actions.describe" || method === "hexu.actions.tool") {
+      const requiredPermissions = DEFAULT_PLUGIN_RPC_PERMISSIONS;
+      if (!caller?.account.permissions.includes("daemon.manage"))
+        throw new PluginAccessDeniedError(pluginId, method, requiredPermissions);
+      const loaded = this.plugins.get(pluginId);
+      if (!loaded || pluginId === "paseo-manager") throw new Error("Plugin unavailable");
+      const { agentId, actionId } = z
+        .object({
+          agentId: z.string().nullish(),
+          actionId: z.string().optional(),
+        })
+        .parse(input);
+      // Tools run as the plugin's service account. Never widen a scoped connection.
+      const session =
+        agentId && !caller.scopedSession.scope && !caller.account.service
+          ? this.sessionAttachments.managerTools(agentId, pluginId)
+          : undefined;
+      if (method === "hexu.actions.tool") {
+        const args = z.object({ confirm: z.literal(true), input: z.unknown() }).parse(input);
+        const tool = session?.tools.find((t) => "tool:" + t.name === actionId);
+        if (!session || !tool) throw new Error("Tool is not attached to Manager");
+        const output = await this.callTool(
+          pluginId,
+          tool.pluginInstanceId,
+          session.agent,
+          tool.name,
+          args.input,
+        );
+        if (output.isError) throw new Error("Plugin tool failed");
+        return { output, requiredPermissions };
+      }
+      const actions = await this.describePluginActions(loaded, caller, session, actionId);
+      return { output: { actions }, requiredPermissions };
+    }
     const { loaded, requiredPermissions } = this.resolveContract(pluginId, "rpc", method, caller);
+    if (loaded.wasm) {
+      return { output: await loaded.wasm.call(method, input), requiredPermissions };
+    }
     const callScopeId = caller ? this.openCallScope(loaded, caller) : undefined;
     try {
       const output = await this.request(loaded, {
@@ -1207,6 +1254,50 @@ export class PluginRuntime {
         this.closeCallScope(loaded, callScopeId);
       }
     }
+  }
+
+  private async describePluginActions(
+    loaded: LoadedPlugin,
+    caller: PluginRpcCaller,
+    session: ReturnType<SessionAttachments["managerTools"]>,
+    actionId?: string,
+  ) {
+    const tools = (session?.tools ?? [])
+      .filter((t) => !actionId || actionId === "tool:" + t.name)
+      .map((t) =>
+        Object.assign(
+          {
+            id: "tool:" + t.name,
+            title: t.title ?? t.name,
+            description: t.description,
+            effect: "change",
+          },
+          actionId ? { input: t.inputSchema } : {},
+        ),
+      );
+    const actions = [...loaded.methodPermissions.keys()]
+      .filter((name) => !actionId || actionId === "rpc:" + name)
+      .filter((name) =>
+        loaded.methodPermissions.get(name)?.some((p) => caller.account.permissions.includes(p)),
+      )
+      .map((name) => ({
+        id: "rpc:" + name,
+        title: name,
+        description: "Server RPC",
+        effect: "change",
+      }));
+    if (actionId && actions.length) {
+      const schema = loaded.wasm
+        ? loaded.wasm.methods.get(actionId.slice(4))
+        : await this.request(loaded, {
+            type: "invoke",
+            requestId: randomUUID(),
+            method: "hexu.actions.describe",
+            input: actionId.slice(4),
+          });
+      Object.assign(actions[0]!, { input: schema });
+    }
+    return [...actions, ...tools];
   }
 
   private removeSubscription(
@@ -1235,6 +1326,25 @@ export class PluginRuntime {
       method,
       caller,
     );
+    if (loaded.wasm?.settings) {
+      const subscriptionId = randomUUID();
+      const subscription = new BufferedPluginSubscription();
+      const listener = loaded.wasm.settings.subscribe(input, (event) => subscription.event(event));
+      loaded.subscriptions.set(subscriptionId, subscription);
+      return {
+        ready: listener.ready.catch((error: unknown) => {
+          this.removeSubscription(loaded, subscriptionId);
+          throw error;
+        }),
+        requiredPermissions,
+        attach: (sink) => subscription.attach(sink),
+        release: () => {
+          listener.release();
+          subscription.released();
+          this.removeSubscription(loaded, subscriptionId);
+        },
+      };
+    }
     const subscriptionId = randomUUID();
     const callScopeId = caller ? this.openCallScope(loaded, caller) : undefined;
     const subscription = new BufferedPluginSubscription(callScopeId);
@@ -1763,11 +1873,20 @@ export class PluginRuntime {
     if (!subscribers) return [];
     const result: SessionOpenPlugin[] = [];
     for (const loaded of subscribers) {
-      if (!loaded.child) continue;
+      if (!loaded.child && !loaded.wasm) continue;
       result.push({
         id: loaded.id,
         instanceId: loaded.instanceId,
         open: async (input, caller) => {
+          if (loaded.wasm) {
+            const tools =
+              input.purpose === "interactive" && input.capabilities.tools
+                ? loaded.wasm.tools.filter(
+                    (tool) => !input.capabilities.disabledTools.includes(tool.name),
+                  )
+                : [];
+            return { ...input, tools };
+          }
           const output = await this.request(loaded, {
             type: "hook",
             requestId: randomUUID(),
@@ -1805,6 +1924,13 @@ export class PluginRuntime {
       return { isError: true, text: `Plugin is not available: ${pluginId}` };
     const requestId = randomUUID();
     try {
+      if (loaded.wasm) {
+        const attached = this.sessionAttachments
+          .tools(agent.id)
+          .some((tool) => tool.pluginInstanceId === loaded.instanceId && tool.name === name);
+        if (!attached) throw new Error("WASM tool not attached");
+        return await loaded.wasm.tool(name, input, signal);
+      }
       return (await this.request(
         loaded,
         { type: "tool.call", requestId, agent, name, input },
@@ -1912,24 +2038,48 @@ export class PluginRuntime {
     canPublish: () => boolean,
   ): Promise<LoadedPlugin> {
     const directory = path.resolve(configuredPath);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion);
+    const declared = await readDaemonPluginManifest({ directory, version: this.daemonVersion });
+    const bundles = declared.wasm
+      ? { manifest: declared, serverBundle: undefined, clientBundle: undefined }
+      : await compileDirectoryPlugin(directory, this.daemonVersion);
     const { manifest } = bundles;
     if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     const serverBundle = bundles.serverBundle;
     if (!serverBundle) {
       const clientBundle = bundles.clientBundle ?? "";
+      const wasm = manifest.wasm?.server
+        ? await this.launchSlots(() =>
+            WasmServerHost.load(
+              directory,
+              manifest,
+              path.join(this.dependencies.dataDirectory, pluginId),
+              (level, text) => this.appendLog(pluginId, level >= 2 ? "stderr" : "stdout", text),
+              this.dependencies.settingsDirectory
+                ? new PluginSettingsStore(
+                    path.join(this.dependencies.settingsDirectory, pluginId),
+                    (id) => this.dependencies.onSettingsChanged?.(pluginId, id),
+                  )
+                : undefined,
+            ),
+          )
+        : undefined;
       return {
+        wasm,
         id: pluginId,
         name: manifest.name ?? pluginId,
         instanceId: randomUUID(),
         clientBundle,
         clientBundleHash: hashClientBundle(clientBundle),
         requirements: manifest.requirements,
-        methodPermissions: new Map(),
-        subscriptionPermissions: new Map(),
+        methodPermissions: new Map(
+          Array.from(wasm?.methods.keys() ?? [], (name) => [name, DEFAULT_PLUGIN_RPC_PERMISSIONS]),
+        ),
+        subscriptionPermissions: new Map(
+          wasm?.settings ? [[wasm.settings.watch, DEFAULT_PLUGIN_RPC_PERMISSIONS]] : [],
+        ),
         callScopes: new Map(),
         subscriptions: new Map(),
-        hooks: [],
+        hooks: wasm?.tools.length ? ["agent.open.before"] : [],
         worktreeManager: null,
         accessAuthenticators: [],
         providers: [],
@@ -2774,6 +2924,7 @@ export class PluginRuntime {
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
+    await loaded.wasm?.close();
     loaded.authenticationBridge?.withdraw();
     this.appendLog(loaded.id, "stdout", "[paseo] Stopping plugin");
     for (const [connectionId, state] of loaded.providerConnections) {

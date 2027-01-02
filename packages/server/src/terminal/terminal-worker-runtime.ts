@@ -223,16 +223,17 @@ export function preparePorfforTerminalWorkerRuntime(input: {
   paseoVersion: string;
   bundleDirectory: string;
 }): TerminalWorkerEntry {
+  const exe = process.platform === "win32" ? ".exe" : "";
+  const libExts: Partial<Record<NodeJS.Platform, string>> = { darwin: "dylib", win32: "dll" };
+  const libExt = libExts[process.platform] ?? "so";
+  const shipped = (name: string) => existsSync(path.join(input.bundleDirectory, name));
+  const preferredBundle = `hexu-paseo-terminal-worker${exe}`;
+  const legacyBundle = `paseo-terminal-worker${exe}`;
   const bundleName =
-    process.platform === "win32" ? "paseo-terminal-worker.exe" : "paseo-terminal-worker";
-  const library =
-    process.platform === "darwin"
-      ? "libpaseo-pty.dylib"
-      : process.platform === "win32"
-        ? "libpaseo-pty.dll"
-        : "libpaseo-pty.so";
+    !shipped(preferredBundle) && shipped(legacyBundle) ? legacyBundle : preferredBundle;
   // A static worker contains the library.
-  const libraries = existsSync(path.join(input.bundleDirectory, library)) ? [library] : [];
+  const library = [`libhexu-paseo-pty.${libExt}`, `libpaseo-pty.${libExt}`].find(shipped);
+  const libraries = library ? [library] : [];
   const entries = [bundleName, ...libraries, "shell-integration"];
   const hash = createHash("sha256");
   const stagedFiles: StagedFile[] = [];

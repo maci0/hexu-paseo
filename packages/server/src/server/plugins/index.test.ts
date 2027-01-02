@@ -727,6 +727,52 @@ export default function contribute(server) {
     await service.stopAllPlugins();
   });
 
+  it("keeps Antigravity launches out of the default home during a routing failure", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    const gated = createGatedRuntime();
+    const id = "paseo-subscriptions";
+    const service = createService(
+      home,
+      { [id]: { source: "directory", path: "/plugins/subscriptions" } },
+      { runtime: gated.runtime, startupGraceMs: 1 },
+    );
+    await service.start();
+    const request = {
+      agentId: "agent",
+      workspaceId: null,
+      provider: "antigravity",
+      cwd: home,
+      reason: "resume" as const,
+      purpose: "interactive" as const,
+      title: null,
+      background: false,
+      labels: {},
+      metadata: { "subscriptions.agent": "agent" },
+      capabilities: {
+        tools: false,
+        disabledTools: [],
+        appendSystemPrompt: false,
+        mcpServers: false,
+      },
+      env: {},
+      tools: [],
+      mcpServers: {},
+    };
+    const opening = service.openSession(request);
+    const creating = service.openSession({ ...request, reason: "create", metadata: {} });
+    await service.openSession({ ...request, provider: "other", metadata: {} });
+    gated.fail(id, new Error("compiler crashed"));
+    await expect(opening).rejects.toThrow("Paseo Subscriptions");
+    await expect(creating).rejects.toThrow("Paseo Subscriptions");
+    await service.pendingStarts;
+    await expect(service.openSession(request)).rejects.toThrow("Paseo Subscriptions");
+    gated.finish(id);
+    await service.reloadPlugin(id);
+    await expect(service.openSession(request)).resolves.toMatchObject({ agentId: "agent" });
+    await service.stopAllPlugins();
+  });
+
   it("returns after the grace period and publishes slow plugins when they start", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
@@ -1323,6 +1369,35 @@ export default function contribute(server: PluginServerContext) {
       settingsFile = path.join(settingsDirectory, id, "preferences.json");
       savedSettings = JSON.stringify({ version: 1, values: { message: "keep my settings" } });
       await writeFile(settingsFile, savedSettings);
+    });
+
+    it("repairs corrupt source metadata during startup from the configured checkout", async () => {
+      const metadata = path.join(home, "plugins", "sources.json");
+      const store = createStore(home, {
+        [id]: { source: "directory", path: directory, enabled: false },
+      });
+      await writeFile(metadata, '{"truncated":');
+      const service = createPluginTestServiceForStore({
+        home,
+        store,
+        daemonVersion: "0.8.0",
+        managedSources: new ManagedPluginSources(home),
+        settingsDirectory,
+      });
+      try {
+        await service.start();
+        expect(JSON.parse(await readFile(metadata, "utf8"))).toEqual({
+          [id]: { kind: "git", remote },
+        });
+        expect(await new ManagedPluginSources(home).describe(id, directory)).toEqual({
+          identity: { kind: "git", remote, pluginPath },
+          currentRevision: initial,
+        });
+        expect(await service.listPlugins()).toMatchObject([{ id, enabled: false }]);
+        expect(await readFile(settingsFile, "utf8")).toBe(savedSettings);
+      } finally {
+        await service.stopAllPlugins();
+      }
     });
 
     it.each([true, false])(

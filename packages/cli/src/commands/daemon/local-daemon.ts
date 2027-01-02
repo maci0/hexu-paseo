@@ -49,6 +49,22 @@ function resolveDaemonRunnerEntry(): string {
   throw new Error("Unable to resolve @getpaseo/server package root for daemon runner");
 }
 
+export function resolveNativeDaemonBinary(
+  execDir: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const ext = platform === "win32" ? ".exe" : "";
+  const preferred = path.join(execDir, `hexu-paseo-daemon${ext}`);
+  if (existsSync(preferred)) {
+    return preferred;
+  }
+  const legacy = path.join(execDir, `paseo-daemon${ext}`);
+  if (existsSync(legacy)) {
+    return legacy;
+  }
+  return preferred;
+}
+
 export async function launchLocalDaemon(options: {
   home: string;
   timeoutMs?: number;
@@ -64,10 +80,7 @@ export async function launchLocalDaemon(options: {
     return await startDaemonInstance({
       home: resolvePaseoHome({ PASEO_HOME: options.home }),
       command: native
-        ? path.join(
-            path.dirname(process.execPath),
-            process.platform === "win32" ? "paseo-daemon.exe" : "paseo-daemon",
-          )
+        ? resolveNativeDaemonBinary(path.dirname(process.execPath))
         : process.execPath,
       args: native ? [] : [...sourceLoaderExecArgv(entry), entry],
       env: process.env,

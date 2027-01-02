@@ -1,4 +1,5 @@
 import { resolveAgentLabel } from "@/panels/tab-labels";
+import type { CommandCenterContribution } from "./contributions";
 import type { CommandCenterWorkspaceAgent } from "./results";
 
 export interface GroupableWorkspaceAgent {
@@ -7,6 +8,8 @@ export interface GroupableWorkspaceAgent {
   readonly workspaceId?: string | null | undefined;
   readonly title?: string | null | undefined;
   readonly provider: string;
+  readonly serverLabel?: string;
+  readonly labels?: Readonly<Record<string, string>> | null | undefined;
   readonly lastActivityAt: Date;
 }
 
@@ -167,4 +170,37 @@ export function groupWorkspaceAgents(
   }
 
   return byWorkspace as Map<string, CommandCenterWorkspaceAgent[]>;
+}
+
+export function buildAgentSearchEntries(
+  agents: readonly GroupableWorkspaceAgent[],
+  openAgent: (serverId: string, agentId: string) => void,
+  showHost: boolean,
+) {
+  const workspaceAgents: GroupableWorkspaceAgent[] = [];
+  const managers: CommandCenterContribution[] = [];
+  for (const agent of agents) {
+    if (agent.labels?.role !== "paseo-manager") {
+      workspaceAgents.push(agent);
+      continue;
+    }
+
+    const designation = "hexu Manager";
+    const hostLabel = showHost ? agent.serverLabel : undefined;
+    managers.push({
+      id: `manager:${agent.serverId}:${agent.id}`,
+      group: "manager-chats",
+      groupRank: 0,
+      rank: managers.length,
+      keywords: [],
+      visibility: "query",
+      presentation: {
+        kind: "action",
+        title: resolveAgentLabel(agent.title) ?? designation,
+        subtitle: [designation, hostLabel].filter(Boolean).join(" · "),
+      },
+      run: () => openAgent(agent.serverId, agent.id),
+    });
+  }
+  return { agentsByWorkspace: groupWorkspaceAgents(workspaceAgents), managers };
 }

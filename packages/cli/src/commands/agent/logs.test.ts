@@ -1196,13 +1196,11 @@ describe("follow logs history", () => {
     history: ReturnType<typeof createTimelineHistory>,
     options: { tail?: string; filter?: string; since?: string },
   ): Promise<{ transcript: string; header: string }> {
-    let transcript = "";
-    const notices: string[] = [];
+    let stdout = "";
     vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
-      transcript += String(chunk);
+      stdout += String(chunk);
       return true;
     });
-    vi.spyOn(console, "log").mockImplementation((line: string) => void notices.push(line));
     const stopController = new AbortController();
     const harness = createFollowTestClient({ fetchAgentTimeline: history.fetchAgentTimeline });
 
@@ -1215,12 +1213,18 @@ describe("follow logs history", () => {
     });
     harness.resolveReady();
     await vi.waitFor(() => {
-      expect(notices).toContainEqual(expect.stringContaining("Following logs"));
+      expect(stdout).toContain("Following logs");
     }, FOLLOW_WAIT);
     stopController.abort();
     await run;
     vi.restoreAllMocks();
-    return { transcript: transcript.trimEnd(), header: notices.join("\n").trim() };
+    const marker = "\n--- Following logs ";
+    const headerStart = stdout.indexOf(marker);
+    expect(headerStart).toBeGreaterThanOrEqual(0);
+    return {
+      transcript: stdout.slice(0, headerStart).trimEnd(),
+      header: stdout.slice(headerStart).trim(),
+    };
   }
 
   it("shows --tail entries beyond one page", async () => {

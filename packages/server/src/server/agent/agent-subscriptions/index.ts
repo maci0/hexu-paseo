@@ -176,7 +176,7 @@ export interface AgentSubscriptions {
   /** True while `agentId` awaits active targets, is registering, recovering, or receiving delivery. */
   hasPendingForCaller(agentId: string): boolean;
   /** Eagerly removes `boundToParent: true` subscriptions targeting `targetAgentId` on human detach. */
-  onAgentDetached(targetAgentId: string): Promise<void>;
+  onAgentDetached(targetAgentId: string, targetServerId?: string | null): Promise<void>;
   /** Marks a local target as archiving so intermediate `turn_canceled` does not fire before `onAgentClosed`. */
   beginAgentArchive(targetAgentId: string): () => void;
   /** Handles terminal local target archive or delete according to self/idle/active rules. */
@@ -1387,10 +1387,10 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       return false;
     },
 
-    onAgentDetached: (targetAgentId) =>
+    onAgentDetached: (targetAgentId, targetServerId = null) =>
       serialize(async () => {
         if (closed) return;
-        const removed = await deps.store.removeParentBoundForTarget(targetAgentId, null);
+        const removed = await deps.store.removeParentBoundForTarget(targetAgentId, targetServerId);
         for (const record of removed) {
           const watch = watches.get(
             edgeKey(record.subscriberAgentId, record.targetAgentId, record.targetServerId),

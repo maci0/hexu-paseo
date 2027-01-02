@@ -252,6 +252,12 @@ export const PASEO_TOOL_CATALOG = {
     context: targetAgent(),
     detail: { inputOrder: ["agentId"] },
   },
+  detach_agent: {
+    label: "Detach agent",
+    completedLabel: "Detached agent",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId", "serverId"] },
+  },
   kill_agent: {
     label: "Kill agent",
     completedLabel: "Killed agent",

@@ -160,7 +160,7 @@ import {
   useIsActiveCommandCenterRow,
   useQueryHighlightRanges,
 } from "./row-state";
-import { groupWorkspaceAgents } from "./group-workspace-agents";
+import { buildAgentSearchEntries } from "./group-workspace-agents";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
 import { CommandCenterFullscreen } from "./fullscreen";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -200,6 +200,7 @@ function titledAgents(
 }
 
 interface WorkspaceRows {
+  managers: CommandCenterSectionsInput["managers"];
   active: CommandCenterWorkspaceResult[];
   /** The row for an archived workspace a search found. The same hit gives the same row. */
   archivedResult(hit: ArchivedWorkspaceHit): CommandCenterWorkspaceResult;
@@ -285,6 +286,15 @@ function useWorkspaceRows(open: boolean): WorkspaceRows {
   const hosts = useHosts();
   const workspacesArriving = useWorkspacesArriving(open, hosts);
   const showHost = hosts.length > 1;
+  const { agentsByWorkspace, managers } = useMemo(
+    () =>
+      buildAgentSearchEntries(
+        open ? agents : [],
+        (serverId, agentId) => createAgentResultAction(serverId)(agentId),
+        showHost,
+      ),
+    [agents, open, showHost],
+  );
   const active = useMemo(() => {
     if (!open) {
       previousRows.current.clear();
@@ -303,7 +313,6 @@ function useWorkspaceRows(open: boolean): WorkspaceRows {
       nextRows.set(row.id, stable);
       return stable;
     };
-    const agentsByWorkspace = groupWorkspaceAgents(agents);
     const rows: CommandCenterWorkspaceResult[] = [];
     for (const project of projects) {
       for (const host of project.hosts) {
@@ -369,7 +378,7 @@ function useWorkspaceRows(open: boolean): WorkspaceRows {
     }
     previousRows.current = nextRows;
     return rows;
-  }, [agents, open, projects, showHost, unownedWorkspaces]);
+  }, [agentsByWorkspace, open, projects, showHost, unownedWorkspaces]);
 
   const archivedResult = useMemo(() => {
     const hostLabels = new Map(hosts.map((host) => [host.serverId, host.label]));
@@ -393,7 +402,10 @@ function useWorkspaceRows(open: boolean): WorkspaceRows {
   // are no sign that the list is complete.
   const loading = agentsLoading || projectsLoading || workspacesArriving;
   // A new object would rebuild every section, and every mounted row, on each render.
-  return useMemo(() => ({ active, archivedResult, loading }), [active, archivedResult, loading]);
+  return useMemo(
+    () => ({ active, archivedResult, loading, managers }),
+    [active, archivedResult, loading, managers],
+  );
 }
 
 /**
@@ -931,6 +943,7 @@ function useCommandCenterState(
             rankWorkspaces,
             visitOrder,
             workspaces: workspaceRows.active,
+            managers: workspaceRows.managers,
             archived: archivedRows,
             archivedPreview,
             archivedAgentsExpanded,

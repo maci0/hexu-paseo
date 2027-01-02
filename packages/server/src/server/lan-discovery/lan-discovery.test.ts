@@ -337,7 +337,7 @@ describe("Two-daemon LAN discovery and PIN pairing end-to-end", () => {
       pin: correctPin,
       includeRelay: true,
       clientDevicePublicKeyB64: clientPubB64,
-      clientLabel: "TurboPaseo Desktop",
+      clientLabel: "hexu Desktop",
       actorSourceId: "owner",
       actorManageSources: true,
     });

@@ -148,4 +148,4 @@ Open the **Subagents track** near the composer to inspect delegated work.
 | Conversation | Full agent session you can talk to             | Read-only timeline                             |
 | Controls     | Follow up, change settings, archive, or detach | Lifecycle managed by the provider              |
 
-A Paseo subagent placed in another workspace still belongs to its parent's track and also opens as a tab in its own workspace. To make a subagent a top-level agent without stopping it, detach it in the app or run [`paseo agent detach <id>`](/docs/reference/cli#paseo-agent).
+A Paseo subagent placed in another workspace still belongs to its parent's track and also opens as a tab in its own workspace. To make a subagent a top-level agent without stopping it, detach it in the app, call [`detach_agent`](/docs/reference/mcp#detach_agent), or run [`paseo agent detach <id>`](/docs/reference/cli#paseo-agent).

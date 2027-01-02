@@ -558,7 +558,7 @@ export class LanPairingService {
       ...(input.clientDevicePublicKeyB64
         ? {
             clientDevicePublicKeyB64: input.clientDevicePublicKeyB64,
-            clientLabel: sanitizeLanLabel(input.clientLabel, "TurboPaseo Desktop"),
+            clientLabel: sanitizeLanLabel(input.clientLabel, "hexu Desktop"),
           }
         : {}),
       includeRelay,
@@ -1051,7 +1051,7 @@ export class LanPairingService {
     ) {
       this.accessService.enrollLanPairedDevice({
         publicKeyB64: clientDevicePublicKeyB64,
-        label: sanitizeLanLabel(payload.clientLabel, `TurboPaseo (${initiatorLabel})`),
+        label: sanitizeLanLabel(payload.clientLabel, `hexu (${initiatorLabel})`),
         clientType: "desktop",
       });
     }

@@ -1,5 +1,10 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
+import {
+  getParentAddressFromLabels,
+  getParentAgentIdFromLabels,
+  PARENT_SERVER_ID_LABEL,
+  parentAddressLabels,
+} from "@getpaseo/protocol/agent-labels";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type {
   AgentActiveTurnBehavior,
@@ -144,6 +149,10 @@ export type HostOperation = (
   input: Record<string, unknown>,
   context: HostOperationContext,
 ) => Promise<PaseoToolResult>;
+export const DETACHED_AGENT_GUIDANCE =
+  "Agent detached into its own top-level workspace tab. Parent link, archive cascade, and parent-bound subscriptions removed; explicit subscriptions kept. For lifecycle updates, call subscribe_agent.";
+export const ALREADY_DETACHED_AGENT_GUIDANCE = "Agent already detached; no parent link.";
+
 export interface HostOperations {
   createAgent: HostOperation;
   createWorkspace: HostOperation;
@@ -154,6 +163,7 @@ export interface HostOperations {
   getStatus: HostOperation;
   getActivity: HostOperation;
   listAgents: HostOperation;
+  detachAgent: HostOperation;
 }
 /** Connection authority at the host boundary, independent of child lifecycle. */
 export class HostObservationError extends Error {
@@ -484,7 +494,8 @@ export function createHostResolver(input: {
   callerAgentId?: string;
   /** The destination can't see the caller, so its background and mode defaults resolve before routing. */
   caller: () => (BackgroundCaller & { provider: string; currentModeId: string | null }) | null;
-  callerPolicy: Pick<AgentCallerPolicy, "assertMutableLabels">;
+  callerPolicy: Pick<AgentCallerPolicy, "assertMutableLabels"> &
+    Partial<Pick<AgentCallerPolicy, "isDescendant">>;
   lockedCwd?: string;
 }) {
   return {
@@ -638,6 +649,58 @@ export function createHostResolver(input: {
             const collected = await fetchAllCompatAgents(client, parsed);
             return result(selectCompatAgentMcpList(collected, parsed));
           },
+          async detachAgent(args) {
+            const requestedId = typeof args.agentId === "string" ? args.agentId.trim() : "";
+            if (!requestedId) {
+              throw new PaseoToolInputError("Agent ID cannot be empty");
+            }
+            const agent = (await client.fetchAgent(requestedId))?.agent;
+            if (!agent) {
+              throw new PaseoToolInputError(`Agent ${requestedId} not found`);
+            }
+            if (agent.archivedAt) {
+              throw new PaseoToolInputError(`Agent ${agent.id} is archived`);
+            }
+            const previousParentAgentId = getParentAgentIdFromLabels(agent.labels);
+            const hasParentServer = Boolean(agent.labels?.[PARENT_SERVER_ID_LABEL]);
+            const wasAttached = Boolean(previousParentAgentId || hasParentServer);
+            if (!wasAttached) {
+              return result({
+                success: true,
+                agentId: agent.id,
+                detached: true,
+                alreadyDetached: true,
+                previousParentAgentId: null,
+                workspaceId: agent.workspaceId ?? null,
+                guidance: ALREADY_DETACHED_AGENT_GUIDANCE,
+              });
+            }
+            if (input.callerAgentId) {
+              const allowed = await isRemoteDescendant({
+                client,
+                caller: { agentId: input.callerAgentId, serverId: input.serverId },
+                destination,
+                targetId: agent.id,
+                targetLabels: agent.labels,
+                localIsDescendant: input.callerPolicy.isDescendant,
+              });
+              if (!allowed) {
+                throw new PaseoToolInputError(
+                  `Agent ${input.callerAgentId} is not allowed to detach agent ${agent.id}: target must be a descendant agent`,
+                );
+              }
+            }
+            await client.detachAgent(agent.id);
+            return result({
+              success: true,
+              agentId: agent.id,
+              detached: true,
+              alreadyDetached: false,
+              previousParentAgentId,
+              workspaceId: agent.workspaceId ?? null,
+              guidance: DETACHED_AGENT_GUIDANCE,
+            });
+          },
           async listWorkspaces(args) {
             const parsed = parseListWorkspacesArgs(args);
 
@@ -713,6 +776,40 @@ export function createHostResolver(input: {
     },
   };
 }
+async function isRemoteDescendant(input: {
+  client: DaemonClient;
+  caller: { agentId: string; serverId: string };
+  destination: string;
+  targetId: string;
+  targetLabels: Record<string, string> | undefined;
+  localIsDescendant?: AgentCallerPolicy["isDescendant"];
+}): Promise<boolean> {
+  const visited = new Set<string>([`${input.destination}:${input.targetId}`]);
+  let currentServerId = input.destination;
+  let labels = input.targetLabels;
+  while (labels) {
+    const parent = getParentAddressFromLabels(labels, currentServerId);
+    if (!parent) return false;
+    if (parent.serverId === input.caller.serverId && parent.agentId === input.caller.agentId) {
+      return true;
+    }
+    const key = `${parent.serverId}:${parent.agentId}`;
+    if (visited.has(key)) return false;
+    visited.add(key);
+    if (parent.serverId === input.caller.serverId) {
+      return input.localIsDescendant ? input.localIsDescendant({ agentId: parent.agentId }) : false;
+    }
+    if (parent.serverId === input.destination) {
+      const parentSnapshot = (await input.client.fetchAgent(parent.agentId))?.agent;
+      currentServerId = input.destination;
+      labels = parentSnapshot?.labels;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
 function buildRemoteWorkspaceSource(args: Record<string, unknown>) {
   const isolation = z.enum(["local", "worktree", "managed"]).parse(args.isolation);
   if (isolation === "managed") {

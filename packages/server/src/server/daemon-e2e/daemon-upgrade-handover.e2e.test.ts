@@ -51,7 +51,7 @@ function isPidAlive(pid: number): boolean {
  * daemon-worker pair on an isolated PASEO_HOME and random loopback port.
  *
  * Proves both:
- * 1. Worker hot-reload across an `opt/turbopaseo/current` release flip (`restartServer`), where
+ * 1. Worker hot-reload across an `opt/hexu/current` release flip (`restartServer`), where
  *    the supervisor stays alive, spawns the NEW release's worker, and active mid-turn agents
  *    (ACP + Plugin) keep their exact PIDs and finish with zero dropped events.
  * 2. Full supervisor + worker handover (`stopDaemonInstance({ keepTerminals: true, keepAgents: true })`
@@ -136,8 +136,8 @@ describe.runIf(process.platform !== "win32")("zero-interruption daemon upgrade h
         ),
       );
 
-      // Build an opt/turbopaseo release layout with v1 and v2 workers + `current` symlink.
-      const optDir = path.join(root, "opt", "turbopaseo");
+      // Build an opt/hexu release layout with v1 and v2 workers + `current` symlink.
+      const optDir = path.join(root, "opt", "hexu");
       const rel1 = path.join(optDir, "paseo-0.23.0-v1");
       const rel2 = path.join(optDir, "paseo-0.23.0-v2");
       mkdirSync(rel1, { recursive: true });

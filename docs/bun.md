@@ -71,7 +71,7 @@ of their bundle, native dependency and shell integration, including after daemon
 restarts. Runtime code strings and comments are not rewritten.
 
 Incremental TypeScript caches live inside `dist/`, and workspace dependency
-builds run once, sequentially, reusing improvements explored in turbopaseo.
+builds run once, sequentially, reusing improvements explored in hexu.
 There are no scriptc FFI adapters or development compilation flags. Native AOT
 currently has no compiler cache, so the native stage runs on every build.
 

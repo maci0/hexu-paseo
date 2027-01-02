@@ -9,7 +9,7 @@ const execFileAsync = promisify(execFile);
 
 const SAFE_SLICE_RE = /^paseo-[a-f0-9]{8}-ws_[a-zA-Z0-9_]+\.slice$/;
 
-async function findExecutableOnPath(
+export async function findExecutableOnPath(
   name: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {

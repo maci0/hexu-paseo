@@ -64,7 +64,7 @@ describe("OpenCode terminal agent hooks", () => {
   );
 
   it("runs the CLI selected by the terminal even when its path contains spaces", async () => {
-    const cli = "/native cli/paseo-tp";
+    const cli = "/native cli/hexud";
     const { plugin, commands } = loadInstalledPlugin("terminal-1", Promise.resolve(0), cli);
     await plugin.server().event({ event: { type: "permission.asked" } });
     expect(commands).toEqual([[cli, "hooks", "opencode", "permission.asked"]]);

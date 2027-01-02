@@ -46,6 +46,7 @@ export interface CommandCenterSectionsInput {
   /** The workspaces this device visited, most recent first. Orders Recent and Workspaces. */
   visitOrder: WorkspaceVisitOrder;
   workspaces: readonly CommandCenterWorkspaceResult[];
+  managers: readonly CommandCenterContribution[];
   /**
    * The archived rows the search placed, in place order. All and Workspaces list them after
    * their workspaces; Archived lists only them. Empty when the view did not search the archive.
@@ -237,7 +238,12 @@ export function buildCommandCenterSections(
     case "all": {
       const actions = buildContributionSections(input.contributions, input.query);
       if (input.query.trim()) {
-        return [...actions, workspacesSection(input), ...archivedSections(input)];
+        return [
+          ...actions,
+          ...buildContributionSections(input.managers, input.query),
+          workspacesSection(input),
+          ...archivedSections(input),
+        ];
       }
       const archivedPreview = archivedPreviewSection({
         workspaces: input.archivedPreview,
@@ -250,7 +256,13 @@ export function buildCommandCenterSections(
       return [recentWorkspacesSection(input), ...present(archivedPreview), ...actions];
     }
     case "workspaces": {
-      if (input.query.trim()) return [workspacesSection(input), ...archivedSections(input)];
+      if (input.query.trim()) {
+        return [
+          ...buildContributionSections(input.managers, input.query),
+          workspacesSection(input),
+          ...archivedSections(input),
+        ];
+      }
       const archivedPreview = archivedPreviewSection({
         workspaces: input.archivedPreview,
         limit: WORKSPACES_ARCHIVED_PREVIEW_LIMIT,

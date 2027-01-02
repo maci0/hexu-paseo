@@ -172,6 +172,30 @@ export class SessionAttachments {
       .flatMap((contribution) => contribution.tools);
   }
 
+  managerTools(agentId: string, pluginId: string) {
+    const base = this.attachments.get(agentId)?.base;
+    if (!base || this.pending.has(agentId) || pluginId === "paseo-manager") return;
+    const tools = this.tools(agentId);
+    if (!tools.some((t) => t.pluginId === "paseo-manager" && t.name === "manager_plugin_actions"))
+      return;
+    const { workspaceId, provider, cwd, title, background, metadata, labels, capabilities } = base;
+    return {
+      agent: {
+        id: agentId,
+        workspaceId,
+        provider,
+        cwd,
+        title,
+        background,
+        metadata,
+        parentAgentId: labels["paseo.parent-agent-id"] ?? null,
+      },
+      tools: tools.filter(
+        (t) => t.pluginId === pluginId && !capabilities.disabledTools.includes(t.name),
+      ),
+    };
+  }
+
   close(agentId: string): void {
     this.pending.delete(agentId);
     this.attachments.delete(agentId);

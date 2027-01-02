@@ -1775,6 +1775,7 @@ describe("Suite E: Workspace Tools", () => {
         getStatus: unusedLocalOperation,
         getActivity: unusedLocalOperation,
         listAgents: unusedLocalOperation,
+        detachAgent: unusedLocalOperation,
       };
       const remoteResolver = createHostResolver({
         serverId: "origin",

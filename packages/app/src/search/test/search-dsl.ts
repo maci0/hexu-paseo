@@ -331,6 +331,7 @@ export function openSearch(...sources: SearchSource<TestScope, TestValue>[]): Op
             rankWorkspaces: createWorkspaceRanker(),
             visitOrder: [],
             workspaces: [],
+            managers: [],
             archived: session.getSnapshot().rows.map((row) => ({
               key: row.key,
               source: row.source,

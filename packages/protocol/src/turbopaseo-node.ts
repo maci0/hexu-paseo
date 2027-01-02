@@ -749,7 +749,7 @@ export class Tp3WebTransportAdapter extends EventEmitter implements Tp3UnixSocke
 
 // ---------------------------------------------------------------------------
 // Lock-Free SPSC Shared-Memory Ring Transport (`tp3+shm://`)
-// Exact binary layout shared with Rust `native/tpui/src/daemon_socket.rs`:
+// Exact binary layout shared with Rust `native/hexu-ui/src/daemon_socket.rs`:
 //   Header (128 bytes, two 64-byte cache lines):
 //     [0]  u32 magic = 0x54503353 ("TP3S")
 //     [4]  u32 version = 1

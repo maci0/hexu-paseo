@@ -8,6 +8,7 @@ import {
   createEmptyRecipientQueueState,
   createKeyedSerializer,
   enqueueIntoQueue,
+  editQueue,
   markDispatchingInQueue,
   markHeldInQueue,
   promoteInQueue,
@@ -68,6 +69,8 @@ export function createMemoryAgentMessageQueueStore(): AgentMessageQueueStore {
       mutate(recipientId, (current) => clearUrgencyInQueue(current, ids)),
     promote: (recipientId, targetId, urgency) =>
       mutate(recipientId, (current) => promoteInQueue(current, targetId, urgency)),
+    edit: (recipientId, id, changes) =>
+      mutate(recipientId, (current) => editQueue(current, id, changes)),
     withdraw: (recipientId, id) => mutate(recipientId, (current) => withdrawFromQueue(current, id)),
     remove: (recipientId, ids) => mutate(recipientId, (current) => removeFromQueue(current, ids)),
     clearRecipient: (recipientId) => mutate(recipientId, (current) => clearQueue(current)),
