@@ -4655,6 +4655,16 @@ export class Session {
         return this.handleAgentTimelineSearchRequest(msg, source);
       case "agent.timeline.list_prompts.request":
         return this.handleAgentTimelineListPromptsRequest(msg, source);
+      default:
+        return this.dispatchAgentWorkMessage(msg, source);
+    }
+  }
+
+  private dispatchAgentWorkMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
       case "agent.provider_subagents.list.request":
         return this.handleProviderSubagentListRequest(msg);
       case "agent.provider_subagents.archive.request":
@@ -4920,6 +4930,16 @@ export class Session {
       case "hub.management.daemon.disconnect.request":
       case "hub.management.daemon.permissions.update.request":
         return this.daemonSession.handleHubRelationshipRequest(msg);
+      default:
+        return this.dispatchDaemonUtilityMessage(msg, source);
+    }
+  }
+
+  private dispatchDaemonUtilityMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
       case "diagnostics.request":
         return this.daemonSession.handleDiagnosticsRequest(msg);
       case "sessions.live.discover.request":
@@ -5228,14 +5248,14 @@ export class Session {
         return this.providerCatalogSession.handleRefreshProvidersSnapshotRequest(msg);
       case "mcp.client.preview.request":
         return this.mcpImport.preview(msg.source).then((result) => {
-          this.emit({
+          return this.emit({
             type: "mcp.client.preview.response",
             payload: { requestId: msg.requestId, ...result },
           });
         });
       case "mcp.client.probe.request":
         return this.mcpImport.probe(msg.previewId, msg.index).then((result) => {
-          this.emit({
+          return this.emit({
             type: "mcp.client.probe.response",
             payload: { requestId: msg.requestId, ...result },
           });

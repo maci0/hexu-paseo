@@ -1741,6 +1741,29 @@ it("rejects createTerminal and registers nothing when the worker cannot start th
 });
 
 // The daemon refuses the id itself: a worker started by an older Paseo would overwrite it.
+it("reserves the terminal id during CLI discovery and releases it if discovery fails", async () => {
+  const worker = new FakeTerminalWorker();
+  const discovery = Promise.withResolvers<never>();
+  let attempts = 0;
+  manager = createWorkerTerminalManager({
+    worker,
+    resolveCreateEnvironment: () => {
+      attempts++;
+      if (attempts === 1) return discovery.promise;
+      return { baseEnv: {}, paseoCliPath: null };
+    },
+  });
+  const options = { id: "terminal-a", cwd: "/workspace", workspaceId: "ws-test" };
+  const first = manager.createTerminal(options);
+  await expect(manager.createTerminal(options)).rejects.toThrow("terminal_id_in_use");
+  expect(worker.sentMessages).toHaveLength(0);
+  discovery.reject(new Error("CLI lookup failed"));
+  await expect(first).rejects.toThrow("CLI lookup failed");
+  const retry = manager.createTerminal(options);
+  worker.completeCreate();
+  await expect(retry).resolves.toMatchObject({ id: options.id });
+});
+
 it("refuses a create for an id in use without asking the worker", async () => {
   const worker = new FakeTerminalWorker();
   manager = createWorkerTerminalManager({ requestTimeoutMs: 50, worker });

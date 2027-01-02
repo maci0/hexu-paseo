@@ -117,7 +117,7 @@ export async function runProfileJourney({
     }
     await expect(picker()).toBeVisible({ timeout: 15000 });
     await expect(address()).toHaveValue("");
-    expect(await active().evaluate((view) => view.getURL())).toBe("about:blank");
+    await expect.poll(() => active().evaluate((view) => view.getURL())).toBe("about:blank");
     return activeId();
   }
 

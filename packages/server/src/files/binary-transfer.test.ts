@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, symlink, truncate, writeFile } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readExplorerBinaryTransferChunk } from "../server/file-explorer/service.js";
@@ -11,13 +11,13 @@ describe("binary artifact transfer", () => {
   let root: string;
 
   beforeEach(async () => {
-    temporary = await mkdtemp(path.join(tmpdir(), "binary-transfer-"));
+    temporary = await createTempDir("binary-transfer-", { cleanup: "manual" });
     root = path.join(temporary, "workspace");
     await mkdir(root);
   });
 
   afterEach(async () => {
-    await rm(temporary, { recursive: true, force: true });
+    await removeTempDir(temporary);
   });
 
   const allowed = () => {};

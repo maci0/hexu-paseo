@@ -6,7 +6,7 @@ import {
   type RegistryOptions,
 } from "./managed-source/registry.js";
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -34,7 +34,7 @@ import {
 
 import {
   ManagedPluginRecordSchema,
-  readManagedRecords,
+  parseManagedRecords,
   type ManagedPluginRecord,
 } from "./repair.js";
 
@@ -72,7 +72,13 @@ export class ManagedPluginSources {
   ) {
     this.root = path.resolve(paseoHome, "plugins");
     this.metadataPath = path.join(this.root, "sources.json");
-    const { records, damaged } = readManagedRecords(this.metadataPath);
+    let raw: string | undefined;
+    try {
+      raw = readFileSync(this.metadataPath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const { records, damaged } = parseManagedRecords(raw);
     this.records = records;
     this.damagedRecords = damaged;
   }

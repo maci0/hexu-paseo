@@ -1,5 +1,5 @@
-import { mkdir, mkdtemp, open, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, open, symlink, writeFile } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
@@ -28,7 +28,7 @@ vi.mock("node:fs/promises", async (load) => {
 let home: string;
 let env: NodeJS.ProcessEnv;
 beforeEach(async () => {
-  home = await mkdtemp(path.join(tmpdir(), "history-review-"));
+  home = await createTempDir("history-review-", { cleanup: "manual" });
   env = {
     HOME: home,
     USERPROFILE: home,
@@ -38,7 +38,7 @@ beforeEach(async () => {
   };
 });
 afterEach(async () => {
-  await rm(home, { force: true, recursive: true });
+  await removeTempDir(home);
 });
 
 async function fixture(name: string, data: string | Buffer) {

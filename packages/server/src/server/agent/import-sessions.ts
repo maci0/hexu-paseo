@@ -560,11 +560,9 @@ export async function listImportableProviderSessions(
   // A request beyond the legacy window opts into diagnostic rows. Never
   // enumerate unscoped folders or report inaccessible paths to scoped clients.
   const review = limit > 200 && providerFilter?.size === 1 && !input.allowsCwd && !request.cwd;
-  const listingLimit = review
-    ? limit
-    : query
-      ? IMPORT_SESSION_SEARCH_SCAN_LIMIT
-      : limit + importedSessions.count;
+  let listingLimit = limit + importedSessions.count;
+  if (review) listingLimit = limit;
+  else if (query) listingLimit = IMPORT_SESSION_SEARCH_SCAN_LIMIT;
 
   const listing = await agentManager.listImportableSessions({
     limit: listingLimit,
@@ -853,8 +851,8 @@ async function collectImportedProviderSessions(
     }
   }
 
-  for (const { provider, handle, isSessionId, visible } of stored.sessions) {
-    collect(provider, handle, isSessionId, visible);
+  for (const { provider, handle, isSessionId, visible: isVisible } of stored.sessions) {
+    collect(provider, handle, isSessionId, isVisible);
   }
 
   return { handles, visible, count: sessions.size };

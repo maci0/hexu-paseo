@@ -25,14 +25,9 @@ function text(...values: unknown[]): string | undefined {
 
 function timestamp(value: unknown): number | undefined {
   if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
-  const time =
-    typeof value === "number"
-      ? value < 1e11
-        ? value * 1000
-        : value
-      : typeof value === "string"
-        ? Date.parse(value)
-        : NaN;
+  let time = NaN;
+  if (typeof value === "number") time = value < 1e11 ? value * 1000 : value;
+  else if (typeof value === "string") time = Date.parse(value);
   return Number.isFinite(new Date(time).getTime()) ? time : undefined;
 }
 
@@ -130,111 +125,74 @@ async function sample(file: string, size: number): Promise<Buffer[]> {
   }
 }
 
-export async function reviewTranscript(provider: Provider, file: string): Promise<Session | null> {
-  const info = await lstat(file);
-  if (!info.isFile()) return null;
-  if (!info.size) return skipped(file, "Empty file.");
-  const parts = await sample(file, info.size);
-  const stem = path.parse(file).name;
-  const fork = provider === "claude" && UUID.test(stem) ? stem : undefined;
-  let id: string | undefined;
-  let cwd: string | undefined;
-  let model: string | undefined;
-  let title: string | undefined;
-  let first: string | undefined;
-  let last: string | undefined;
-  let at: number | undefined;
-  let messages = 0;
+function isSidechain(provider: Provider, row: RecordValue, payload: RecordValue): boolean {
+  return Boolean(
+    row.isSidechain ||
+    row.is_sidechain ||
+    row.parentSessionId ||
+    record(payload.source).subagent ||
+    (provider === "codex" &&
+      row.type === "session_meta" &&
+      payload.model_provider &&
+      payload.model_provider !== "openai"),
+  );
+}
+
+function sessionId(row: RecordValue, payload: RecordValue, meta: RecordValue) {
+  const isMeta = row.type === "session_meta" || row.type === "session" || row.type === "metadata";
+  const header = isMeta || Array.isArray(row.messages) || Array.isArray(row.history);
+  return text(
+    row.sessionId,
+    row.session_id,
+    row.thread_id,
+    row.threadId,
+    row.conversationId,
+    meta.id,
+    meta.sessionId,
+    payload.sessionId,
+    payload.session_id,
+    header && row.id,
+    isMeta && payload.id,
+  );
+}
+
+function rowTime(row: RecordValue, payload: RecordValue, meta: RecordValue) {
+  return timestamp(
+    row.timestamp ??
+      row.updatedAt ??
+      row.updated_at ??
+      row.createdAt ??
+      row.created_at ??
+      row.ts ??
+      payload.timestamp ??
+      meta.updatedAt,
+  );
+}
+
+function userPreview(row: RecordValue, message: RecordValue, payload: RecordValue) {
+  if (
+    row.isMeta ||
+    row.isSynthetic ||
+    row.toolUseResult ||
+    row.noCommandRan ||
+    record(row.origin).kind === "task-notification"
+  )
+    return;
+  const role = text(row.role, message.role, payload.role, payload.type, row.type, row.sender);
+  if (role !== "user" && role !== "user_message" && role !== "human") return;
+  return preview(
+    message.content ??
+      payload.content ??
+      payload.message ??
+      row.content ??
+      row.text ??
+      row.message ??
+      row.prompt,
+  );
+}
+
+function parseTranscriptParts(file: string, parts: Buffer[], accept: (row: unknown) => void) {
   let invalid = 0;
-  let sidechain = false;
-  let mixed = false;
-  const accept = (raw: unknown) => {
-    const row = record(raw);
-    const payload = record(row.payload);
-    const message = record(row.message ?? payload.message);
-    const meta = record(row.session ?? row.metadata);
-    if (
-      row.isSidechain ||
-      row.is_sidechain ||
-      row.parentSessionId ||
-      record(payload.source).subagent ||
-      (provider === "codex" &&
-        row.type === "session_meta" &&
-        payload.model_provider &&
-        payload.model_provider !== "openai")
-    ) {
-      sidechain = true;
-      return;
-    }
-    const isMeta = row.type === "session_meta" || row.type === "session" || row.type === "metadata";
-    const header = isMeta || Array.isArray(row.messages) || Array.isArray(row.history);
-    const next = text(
-      row.sessionId,
-      row.session_id,
-      row.thread_id,
-      row.threadId,
-      row.conversationId,
-      meta.id,
-      meta.sessionId,
-      payload.sessionId,
-      payload.session_id,
-      header && row.id,
-      isMeta && payload.id,
-      id,
-    );
-    // Global command logs can contain multiple unrelated IDs. Never attach
-    // one session's prompt to another handle. Claude forks use their filename.
-    if (!fork && id && next !== id) mixed = true;
-    id = next;
-    cwd ??= text(
-      row.cwd,
-      row.workingDirectory,
-      row.working_directory,
-      row.workingDir,
-      row.projectPath,
-      payload.cwd,
-      payload.working_directory,
-      meta.cwd,
-      meta.workingDirectory,
-    );
-    model = text(row.model, row.modelId, message.model, payload.model, meta.model, model);
-    const time = timestamp(
-      row.timestamp ??
-        row.updatedAt ??
-        row.updated_at ??
-        row.createdAt ??
-        row.created_at ??
-        row.ts ??
-        payload.timestamp ??
-        meta.updatedAt,
-    );
-    if (time !== undefined) at = Math.max(at ?? time, time);
-    title = text(row.customTitle, row.title, meta.title, title, row.aiTitle);
-    if (
-      row.isMeta ||
-      row.isSynthetic ||
-      row.toolUseResult ||
-      row.noCommandRan ||
-      record(row.origin).kind === "task-notification"
-    )
-      return;
-    const role = text(row.role, message.role, payload.role, payload.type, row.type, row.sender);
-    if (role !== "user" && role !== "user_message" && role !== "human") return;
-    const body = preview(
-      message.content ??
-        payload.content ??
-        payload.message ??
-        row.content ??
-        row.text ??
-        row.message ??
-        row.prompt,
-    );
-    if (body) {
-      messages++;
-      last = body.slice(0, 480);
-      first ??= last;
-    }
-  };
   const decode = new TextDecoder("utf-8", { fatal: true });
   const parse = (bytes: Buffer) => {
     const line = decode.decode(bytes).trim();
@@ -264,26 +222,94 @@ export async function reviewTranscript(provider: Provider, file: string): Promis
       start = end < 0 ? part.length : end + 1;
     }
   }
-  if (sidechain) return null;
-  if (mixed) return skipped(file, "Shared history contains multiple session IDs.");
-  const handle = fork ?? id ?? (UUID.test(stem) ? stem : undefined);
-  const partial = [
+
+  return invalid;
+}
+
+function validHandle(handle: string | undefined): handle is string {
+  if (!handle || handle.length > 256 || handle === "." || handle === "..") return false;
+  for (const char of handle) {
+    if (char === "/" || char === "\\" || char.charCodeAt(0) < 32) return false;
+  }
+  return true;
+}
+
+function partialNotice(invalid: number, count: number) {
+  return [
     invalid ? "Unreadable records skipped." : "",
-    parts.length > 1 ? "Large file. Only the beginning and end were checked." : "",
+    count > 1 ? "Large file. Only the beginning and end were checked." : "",
   ]
     .filter(Boolean)
     .join(" ");
-  if (
-    !first ||
-    !handle ||
-    !cwd ||
-    !path.isAbsolute(cwd) ||
-    cwd.includes("\0") ||
-    /[/\\\x00-\x1f]/.test(handle) ||
-    handle.length > 256 ||
-    handle === "." ||
-    handle === ".."
-  ) {
+}
+
+function transcriptHandle(fork: string | undefined, id: string | undefined, stem: string) {
+  return fork ?? id ?? (UUID.test(stem) ? stem : undefined);
+}
+
+function validFolder(cwd: string | undefined): cwd is string {
+  return Boolean(cwd && path.isAbsolute(cwd) && !cwd.includes("\0"));
+}
+
+export async function reviewTranscript(provider: Provider, file: string): Promise<Session | null> {
+  const info = await lstat(file);
+  if (!info.isFile()) return null;
+  if (!info.size) return skipped(file, "Empty file.");
+  const parts = await sample(file, info.size);
+  const stem = path.parse(file).name;
+  const fork = provider === "claude" && UUID.test(stem) ? stem : undefined;
+  let id: string | undefined;
+  let cwd: string | undefined;
+  let model: string | undefined;
+  let title: string | undefined;
+  let first: string | undefined;
+  let last: string | undefined;
+  let at: number | undefined;
+  let messages = 0;
+  let sidechain = false;
+  let mixed = false;
+  const accept = (raw: unknown) => {
+    const row = record(raw);
+    const payload = record(row.payload);
+    const message = record(row.message ?? payload.message);
+    const meta = record(row.session ?? row.metadata);
+    if (isSidechain(provider, row, payload)) {
+      sidechain = true;
+      return;
+    }
+    const next = sessionId(row, payload, meta) ?? id;
+    // Global command logs can contain multiple unrelated IDs. Never attach
+    // one session's prompt to another handle. Claude forks use their filename.
+    if (!fork && id && next !== id) mixed = true;
+    id = next;
+    cwd ??= text(
+      row.cwd,
+      row.workingDirectory,
+      row.working_directory,
+      row.workingDir,
+      row.projectPath,
+      payload.cwd,
+      payload.working_directory,
+      meta.cwd,
+      meta.workingDirectory,
+    );
+    model = text(row.model, row.modelId, message.model, payload.model, meta.model, model);
+    const time = rowTime(row, payload, meta);
+    if (time !== undefined) at = Math.max(at ?? time, time);
+    title = text(row.customTitle, row.title, meta.title, title, row.aiTitle);
+    const body = userPreview(row, message, payload);
+    if (body) {
+      messages++;
+      last = body.slice(0, 480);
+      first ??= last;
+    }
+  };
+  const invalid = parseTranscriptParts(file, parts, accept);
+  if (sidechain) return null;
+  if (mixed) return skipped(file, "Shared history contains multiple session IDs.");
+  const handle = transcriptHandle(fork, id, stem);
+  const partial = partialNotice(invalid, parts.length);
+  if (!first || !validHandle(handle) || !validFolder(cwd)) {
     const why = !first ? "No user messages." : "Missing or invalid session ID or folder.";
     return skipped(file, partial ? why + " " + partial : why);
   }
@@ -309,6 +335,10 @@ async function parallel<T>(items: T[], apply: (item: T) => Promise<void>) {
   );
 }
 
+function scanLimitReached(visited: number, count: number) {
+  return visited > MAX_VISITS || count >= MAX_FILES;
+}
+
 // Walk only provider history trees. Never open settings, credentials, pipes or directory links.
 export async function reviewHistory(
   provider: Provider,
@@ -329,7 +359,7 @@ export async function reviewHistory(
       if (!(await lstat(dir)).isDirectory()) return;
       for await (const item of await opendir(dir)) {
         signal?.throwIfAborted();
-        if (++visited > MAX_VISITS || files.length >= MAX_FILES) {
+        if (scanLimitReached(++visited, files.length)) {
           truncated = true;
           break;
         }

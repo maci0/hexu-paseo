@@ -1894,9 +1894,8 @@ describe("queued send_agent_prompt closure notifications", () => {
       });
       expect(send.isError).not.toBe(true);
       const wake = `Background terminal ${terminalId} finished (exit code 7).`;
-      await expect
-        .poll(() => env.prompts.filter((prompt) => prompt.includes(wake)))
-        .toHaveLength(1);
+      const isWake = (prompt: string) => prompt.includes(wake);
+      await expect.poll(() => env.prompts.filter(isWake)).toHaveLength(1);
       expect(env.daemon.agentManager.listAgentBackgroundWork(agent.id)).toHaveLength(0);
     } finally {
       await env.stop();

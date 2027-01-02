@@ -14,8 +14,6 @@ import {
   __openCodeInternals,
   OpenCodeAgentClient,
   type OpenCodeEventTranslationState,
-  OpencodeToolPartTimelineEnvelopeSchema,
-  parseOpenCodeToolPartEnvelope,
   translateOpenCodeEvent,
 } from "./opencode-agent.js";
 import { streamSession } from "./test-utils/session-stream-adapter.js";

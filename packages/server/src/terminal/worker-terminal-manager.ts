@@ -23,7 +23,7 @@ import type {
   TerminalExitInfo,
   TerminalSession,
 } from "./terminal.js";
-import { resolvePaseoCliExecutablePath } from "./paseo-cli-path.js";
+import { configuredPaseoCli, resolvePaseoCliExecutablePath } from "./paseo-cli-path.js";
 import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { connectTerminalWorker, type TerminalWorkerConnection } from "./terminal-worker-client.js";
 import { launchTerminalWorker } from "./terminal-worker-launch.js";
@@ -127,7 +127,7 @@ interface WorkerTerminalManagerOptions {
   /** Reconnects a surviving worker; null means it is confirmed gone or the owner stopped. */
   reconnect?: () => Promise<TerminalWorkerConnection | null>;
   requestTimeoutMs?: number;
-  resolveCreateEnvironment?: () => TerminalCreateEnvironment;
+  resolveCreateEnvironment?: () => TerminalCreateEnvironment | Promise<TerminalCreateEnvironment>;
   // The kill path. The daemon passes the reaper, which verifies every program is gone; the
   // default asks the connected worker to shut down.
   closeTerminals?: () => Promise<void>;
@@ -147,11 +147,15 @@ export interface DaemonTerminalManager extends TerminalManager {
   detach(options?: { afterPendingRequests?: boolean }): Promise<void>;
 }
 
-function resolveDaemonTerminalCreateEnvironment(): TerminalCreateEnvironment {
-  return {
-    baseEnv: createExternalProcessEnv(process.env),
-    paseoCliPath: resolvePaseoCliExecutablePath(),
-  };
+function resolveDaemonTerminalCreateEnvironment():
+  | TerminalCreateEnvironment
+  | Promise<TerminalCreateEnvironment> {
+  const baseEnv = createExternalProcessEnv(process.env);
+  const configured = configuredPaseoCli();
+  if (configured || process.versions.v8 !== "0.0.0") {
+    return { baseEnv, paseoCliPath: configured ?? null };
+  }
+  return resolvePaseoCliExecutablePath().then((paseoCliPath) => ({ baseEnv, paseoCliPath }));
 }
 
 function isResponse(message: TerminalWorkerToParentMessage): message is TerminalWorkerResponse {
@@ -893,13 +897,21 @@ export function createWorkerTerminalManager(
       if (recordsById.has(terminalId) || pendingCreationsById.has(terminalId)) {
         throw new TerminalIdInUseError();
       }
-      const environment = resolveCreateEnvironment();
       const creation = { session: null as TerminalSession | null };
       pendingCreationsById.set(terminalId, creation);
       // Not released on a timeout: the terminal can still start under this id.
       const release = () => {
         pendingCreationsById.delete(terminalId);
       };
+      // Reserve the id before the daemon checks native CLI paths.
+      let environment: TerminalCreateEnvironment;
+      try {
+        const result = resolveCreateEnvironment();
+        environment = result instanceof Promise ? await result : result;
+      } catch (error) {
+        release();
+        throw error;
+      }
       await sendRequest(
         {
           type: "createTerminal",

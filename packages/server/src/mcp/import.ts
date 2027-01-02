@@ -24,12 +24,9 @@ function configPath(source: ImportSource, home: string) {
     case "editor":
       return join(home, ".cursor", "mcp.json");
     case "desktop": {
-      const root =
-        platform() === "darwin"
-          ? join(home, "Library", "Application Support")
-          : platform() === "win32"
-            ? join(home, "AppData", "Roaming")
-            : join(home, ".config");
+      let root = join(home, ".config");
+      if (platform() === "darwin") root = join(home, "Library", "Application Support");
+      else if (platform() === "win32") root = join(home, "AppData", "Roaming");
       return join(root, "Claude", "claude_desktop_config.json");
     }
   }
@@ -66,6 +63,13 @@ function normalize(value: unknown, toml: boolean): Omit<ImportEntry, "name"> | u
       },
     };
   }
+  return normalizeRemote(entry, toml);
+}
+
+function normalizeRemote(
+  entry: Record<string, unknown>,
+  toml: boolean,
+): Omit<ImportEntry, "name"> | undefined {
   if (typeof entry.url !== "string" || entry.command !== undefined) return;
   if (entry.type !== undefined && !["http", "streamable-http", "sse"].includes(String(entry.type)))
     return;
@@ -101,24 +105,7 @@ export async function readImport(source: ImportSource, home = homedir()) {
       if (size > MAX_BYTES) return { status: "unreadable" as const, entries: [] };
       const toml = source === "toml";
       const input = bytes.toString("utf8", 0, size).replace(/^\uFEFF/, "");
-      const root = record(toml ? parse(input) : JSON.parse(input));
-      const entries: ImportEntry[] = [];
-      let skipped = 0;
-      for (const [name, value] of Object.entries(
-        record(root[toml ? "mcp_servers" : "mcpServers"]),
-      )) {
-        try {
-          const entry =
-            /^[a-zA-Z0-9_-]{1,64}$/.test(name) && name !== "paseo" && entries.length < MAX_ENTRIES
-              ? normalize(value, toml)
-              : undefined;
-          if (entry) entries.push({ name, ...entry });
-          else skipped++;
-        } catch {
-          skipped++;
-        }
-      }
-      return { status: "ready" as const, entries, skipped };
+      return parseEntries(input, toml);
     } finally {
       await file.close();
     }
@@ -131,4 +118,23 @@ export async function readImport(source: ImportSource, home = homedir()) {
       entries: [],
     };
   }
+}
+
+function parseEntries(input: string, toml: boolean) {
+  const root = record(toml ? parse(input) : JSON.parse(input));
+  const entries: ImportEntry[] = [];
+  let skipped = 0;
+  for (const [name, value] of Object.entries(record(root[toml ? "mcp_servers" : "mcpServers"]))) {
+    try {
+      const entry =
+        /^[a-zA-Z0-9_-]{1,64}$/.test(name) && name !== "paseo" && entries.length < MAX_ENTRIES
+          ? normalize(value, toml)
+          : undefined;
+      if (entry) entries.push({ name, ...entry });
+      else skipped++;
+    } catch {
+      skipped++;
+    }
+  }
+  return { status: "ready" as const, entries, skipped };
 }

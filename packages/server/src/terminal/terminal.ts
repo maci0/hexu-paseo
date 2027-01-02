@@ -21,8 +21,8 @@ import {
 import { createExternalProcessEnv } from "../server/paseo-env.js";
 import {
   resolveExternalProcessPath,
-  resolvePaseoCliBinDir,
-  resolvePaseoCliExecutablePath,
+  configuredPaseoCli,
+  nativeCliCandidates,
 } from "./paseo-cli-path.js";
 import { writePrivateFileAtomicSync } from "../server/private-files.js";
 import {
@@ -339,7 +339,15 @@ export async function resolveTerminalSpawnCommand(
   return { command: resolved, args };
 }
 
-export { resolvePaseoCliBinDir, resolvePaseoCliExecutablePath };
+// The terminal worker also supports direct synchronous environment construction.
+export function resolvePaseoCliExecutablePath(): string | null {
+  return configuredPaseoCli() ?? nativeCliCandidates().find((path) => existsSync(path)) ?? null;
+}
+
+export function resolvePaseoCliBinDir(): string | null {
+  const cli = resolvePaseoCliExecutablePath();
+  return cli ? dirname(cli) : null;
+}
 
 export function resolveZshShellIntegrationDir(): string {
   return process.versions.v8 === "0.0.0"

@@ -2991,7 +2991,7 @@ describe("Codex app-server provider", () => {
     const injected = await reload();
 
     expect(injected).toHaveLength(1);
-    const { items } = injected[0]?.params as { items: { content: { text: string }[] }[] };
+    const { items } = injected[0]!.params as { items: { content: { text: string }[] }[] };
     // The snapshot holds the prompt as a JSON string.
     expect(items[0]?.content[0]?.text).toContain(
       JSON.stringify(buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false })),

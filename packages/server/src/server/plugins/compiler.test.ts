@@ -1389,6 +1389,10 @@ process.on("message", (message) => {
       modulePath,
       `
 process.on("message", (task) => {
+  if (task.kind === "native") {
+    process.send({ kind: "result", value: task.bundle });
+    return;
+  }
   const value = task.kind === "resolve"
     ? { manifest: { id: "sample" }, entries: { client: "a", server: "b" } }
     : {
@@ -1399,8 +1403,10 @@ process.on("message", (task) => {
 });
 `,
     );
+    await writeFile(path.join(directory, "revision"), "test");
     const compiler = new PluginCompiler({
       native: true,
+      nativePaths: { runtime: directory, cache: path.join(directory, "cache") },
       forkWorker: (_modulePath, args, options) =>
         fork(modulePath, args, { ...options, execArgv: [] }),
     });

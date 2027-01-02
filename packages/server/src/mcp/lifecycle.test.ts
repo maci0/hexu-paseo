@@ -1,6 +1,6 @@
 import { createServer, type Server } from "node:http";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readImport } from "./import.js";
@@ -11,7 +11,7 @@ let home: string;
 let server: Server | undefined;
 
 beforeEach(async () => {
-  home = await mkdtemp(join(tmpdir(), "mcp-import-"));
+  home = await createTempDir("mcp-import-", { cleanup: "manual" });
 });
 
 afterEach(async () => {
@@ -21,7 +21,7 @@ afterEach(async () => {
     active.closeAllConnections();
     await new Promise<void>((resolve) => active.close(() => resolve()));
   }
-  await rm(home, { recursive: true, force: true });
+  await removeTempDir(home);
 });
 
 async function source(directory: string, filename: string, contents: string) {

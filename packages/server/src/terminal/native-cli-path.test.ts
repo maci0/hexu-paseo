@@ -4,7 +4,7 @@ import { expect, test, vi } from "vitest";
 import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { resolvePaseoCliExecutablePath } from "./paseo-cli-path.js";
 
-test("native terminal hooks prefer the bundled hexud and still find older releases", () => {
+test("native terminal hooks prefer the bundled hexud and still find older releases", async () => {
   const root = createTempDirSync("native cli ");
   const ext = process.platform === "win32" ? ".exe" : "";
   const legacy = join(root, `paseo${ext}`);
@@ -16,13 +16,13 @@ test("native terminal hooks prefer the bundled hexud and still find older releas
       execPath: join(root, `paseo-worker${ext}`),
       env: { ...process.env, PASEO_CLI: "" },
     });
-    expect(resolvePaseoCliExecutablePath()).toBeNull();
+    expect(await resolvePaseoCliExecutablePath()).toBeNull();
     writeFileSync(legacy, "");
-    expect(resolvePaseoCliExecutablePath()).toBe(legacy);
+    expect(await resolvePaseoCliExecutablePath()).toBe(legacy);
     writeFileSync(current, "");
-    expect(resolvePaseoCliExecutablePath()).toBe(current);
+    expect(await resolvePaseoCliExecutablePath()).toBe(current);
     process.env.PASEO_CLI = legacy;
-    expect(resolvePaseoCliExecutablePath()).toBe(legacy);
+    expect(await resolvePaseoCliExecutablePath()).toBe(legacy);
   } finally {
     vi.unstubAllGlobals();
   }

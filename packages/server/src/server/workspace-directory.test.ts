@@ -2710,6 +2710,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
             : undefined,
         },
         listAgentPayloads: async () => [],
+        archivedAgentUpdates: async () => [],
         workspaceLastUserMessageTimes: async () => lastUserMessageTimes,
         listProviderSubagentActivity: async () => [],
         listTerminalActivityContributions: async () => [],

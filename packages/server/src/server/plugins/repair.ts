@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { PluginIdSchema } from "@getpaseo/protocol/messages";
 import { PluginRegistryIdentitySchema } from "@getpaseo/protocol/plugin-registry";
 import { z } from "zod";
@@ -14,19 +13,13 @@ export const ManagedPluginRecordSchema = z.union([
 ]);
 export type ManagedPluginRecord = z.infer<typeof ManagedPluginRecordSchema>;
 
-export function readManagedRecords(metadataPath: string): {
+export function parseManagedRecords(raw: string | undefined): {
   records: Record<string, ManagedPluginRecord>;
   damaged: boolean;
 } {
   // Valid plugin IDs can coincide with Object.prototype keys.
   const records: Record<string, ManagedPluginRecord> = Object.create(null);
-  let raw: string;
-  try {
-    raw = readFileSync(metadataPath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return { records, damaged: false };
-  }
+  if (raw === undefined) return { records, damaged: false };
 
   let value: unknown;
   try {

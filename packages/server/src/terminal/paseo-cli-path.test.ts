@@ -13,21 +13,21 @@ afterEach(() => {
 });
 
 describe("paseo-cli-path", () => {
-  it("resolves executable and bin dir from PASEO_CLI", () => {
+  it("resolves executable and bin dir from PASEO_CLI", async () => {
     const cliPath = path.join(path.sep, "opt", "paseo", "bin", "paseo");
     process.env.PASEO_CLI = `  ${cliPath}  `;
 
-    expect(resolvePaseoCliExecutablePath()).toBe(path.resolve(cliPath));
-    expect(resolvePaseoCliBinDir()).toBe(path.dirname(path.resolve(cliPath)));
+    expect(await resolvePaseoCliExecutablePath()).toBe(path.resolve(cliPath));
+    expect(await resolvePaseoCliBinDir()).toBe(path.dirname(path.resolve(cliPath)));
   });
 
-  it("returns null when PASEO_CLI is unset or blank without resolving @getpaseo/cli", () => {
+  it("returns null when PASEO_CLI is unset or blank without resolving @getpaseo/cli", async () => {
     delete process.env.PASEO_CLI;
-    expect(resolvePaseoCliExecutablePath()).toBeNull();
-    expect(resolvePaseoCliBinDir()).toBeNull();
+    expect(await resolvePaseoCliExecutablePath()).toBeNull();
+    expect(await resolvePaseoCliBinDir()).toBeNull();
 
     process.env.PASEO_CLI = "   ";
-    expect(resolvePaseoCliExecutablePath()).toBeNull();
-    expect(resolvePaseoCliBinDir()).toBeNull();
+    expect(await resolvePaseoCliExecutablePath()).toBeNull();
+    expect(await resolvePaseoCliBinDir()).toBeNull();
   });
 });
