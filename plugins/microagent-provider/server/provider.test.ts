@@ -43,7 +43,7 @@ async function writeFakeMicroagent(
   };
   const updateExitCode = options.updateExitCode ?? 0;
 
-  const source = `#!/usr/bin/env node
+  const source = `#!${process.execPath}
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);

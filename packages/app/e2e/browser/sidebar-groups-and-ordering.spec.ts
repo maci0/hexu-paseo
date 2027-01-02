@@ -697,6 +697,7 @@ async function runUngroupedFlatListJourney(page: Page): Promise<void> {
         await expectFlatListOrder(page, [second, first]);
 
         expect(await listOfferedSidebarSorts(page)).toEqual([
+          "name",
           "created",
           "lastPrompt",
           "status",
@@ -730,7 +731,12 @@ async function runUngroupedFlatListJourney(page: Page): Promise<void> {
         await expect(page.getByTestId("sidebar-project-workspace-list-scroll")).toBeVisible({
           timeout: 30_000,
         });
-        expect(await listOfferedSidebarSorts(page)).toEqual(["manual", "created", "lastPrompt"]);
+        expect(await listOfferedSidebarSorts(page)).toEqual([
+          "manual",
+          "name",
+          "created",
+          "lastPrompt",
+        ]);
         expect(await readSidebarSortValue(page)).toContain("Created");
 
         await selectSidebarGrouping(page, "status");
