@@ -4520,6 +4520,7 @@ test("fetch_recent_provider_sessions_request lists importable provider sessions 
       type: "fetch_recent_provider_sessions_response",
       payload: {
         requestId: "req-recent-provider-sessions",
+        reviewLimit: 5000,
         entries: [
           {
             providerId: "codex",
@@ -4577,6 +4578,7 @@ test("fetch_recent_provider_sessions_request forwards providerFilter to agent ma
       type: "fetch_recent_provider_sessions_response",
       payload: {
         requestId: "req-provider-filter",
+        reviewLimit: 5000,
         entries: [],
         providerErrors: [{ provider: "claude", message: "Claude listing failed" }],
       },
@@ -4626,6 +4628,7 @@ test("fetch_recent_provider_sessions_request reports filteredAlreadyImportedCoun
       type: "fetch_recent_provider_sessions_response",
       payload: {
         requestId: "req-all-imported",
+        reviewLimit: 5000,
         entries: [],
         filteredAlreadyImportedCount: 1,
       },

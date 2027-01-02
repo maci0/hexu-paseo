@@ -185,10 +185,7 @@ export function computeAgentDirtyMask(
  * Return a shallow clone of `next` carrying a non-enumerable `__tpDirtyMask` when `prev` is known.
  * Non-enumerable storage preserves `JSON.stringify`, `Object.keys`, and deep-equality semantics.
  */
-export function stampAgentDirtyMask<T extends object>(
-  prev: T | undefined,
-  next: T,
-): T {
+export function stampAgentDirtyMask<T extends object>(prev: T | undefined, next: T): T {
   if (!prev) return next;
   const mask = computeAgentDirtyMask(
     prev as unknown as Record<string, unknown>,
@@ -245,10 +242,7 @@ export function computeWorkspaceDirtyMask(
 }
 
 /** Attach non-enumerable `__tpDirtyMask` onto a shallow clone when only hot workspace fields changed. */
-export function stampWorkspaceDirtyMask<T extends object>(
-  prev: T | null | undefined,
-  next: T,
-): T {
+export function stampWorkspaceDirtyMask<T extends object>(prev: T | null | undefined, next: T): T {
   if (!prev) return next;
   const mask = computeWorkspaceDirtyMask(
     prev as unknown as Record<string, unknown>,
@@ -269,7 +263,11 @@ export function negotiateTurbopaseoVersion(
   requested: unknown,
   requestedVersion?: unknown,
 ): 0 | 1 | 3 {
-  if (typeof requestedVersion === "number" && Number.isInteger(requestedVersion) && requestedVersion > 0) {
+  if (
+    typeof requestedVersion === "number" &&
+    Number.isInteger(requestedVersion) &&
+    requestedVersion > 0
+  ) {
     return requestedVersion >= TURBOPASEO_PROTOCOL_VERSION ? 3 : 1;
   }
   if (typeof requested !== "number" || !Number.isInteger(requested) || requested <= 0) {
@@ -714,7 +712,15 @@ class ByteWriter {
       const tmpStart = this.pos + 5;
       const { written } = TEXT_ENCODER.encodeInto(s, this.buf.subarray(tmpStart));
       const lenSize =
-        written < 0x80 ? 1 : written < 0x4000 ? 2 : written < 0x20_0000 ? 3 : written < 0x1000_0000 ? 4 : 5;
+        written < 0x80
+          ? 1
+          : written < 0x4000
+            ? 2
+            : written < 0x20_0000
+              ? 3
+              : written < 0x1000_0000
+                ? 4
+                : 5;
       this.varuint(written);
       if (lenSize < 5) {
         this.buf.copyWithin(this.pos, tmpStart, tmpStart + written);
@@ -1054,7 +1060,8 @@ class Lz4StreamEncoder {
     const matchlimit = end - 5;
 
     while (ip < mflimit) {
-      const v: number = win[ip]! | (win[ip + 1]! << 8) | (win[ip + 2]! << 16) | (win[ip + 3]! << 24);
+      const v: number =
+        win[ip]! | (win[ip + 1]! << 8) | (win[ip + 2]! << 16) | (win[ip + 3]! << 24);
       const h: number = (Math.imul(v, 2654435761) >>> (32 - LZ4_HASH_BITS)) & (LZ4_HASH_SIZE - 1);
       const entry: number = hash[h]!;
       hash[h] = ip + 1;
@@ -1246,7 +1253,8 @@ class Lz4StreamDecoder {
         }
       }
     }
-    if (op !== expectedLen) throw new TurbopaseoProtocolError("LZ4 dict decompressed length mismatch");
+    if (op !== expectedLen)
+      throw new TurbopaseoProtocolError("LZ4 dict decompressed length mismatch");
     this.appendHistory(out);
     return out;
   }
@@ -1338,14 +1346,52 @@ class ByteReader {
       if (allAscii) {
         if (byteLen <= 8) {
           switch (byteLen) {
-            case 1: return String.fromCharCode(b[start]!);
-            case 2: return String.fromCharCode(b[start]!, b[start + 1]!);
-            case 3: return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!);
-            case 4: return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!, b[start + 3]!);
-            case 5: return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!, b[start + 3]!, b[start + 4]!);
-            case 6: return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!, b[start + 3]!, b[start + 4]!, b[start + 5]!);
-            case 7: return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!, b[start + 3]!, b[start + 4]!, b[start + 5]!, b[start + 6]!);
-            case 8: return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!, b[start + 3]!, b[start + 4]!, b[start + 5]!, b[start + 6]!, b[start + 7]!);
+            case 1:
+              return String.fromCharCode(b[start]!);
+            case 2:
+              return String.fromCharCode(b[start]!, b[start + 1]!);
+            case 3:
+              return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!);
+            case 4:
+              return String.fromCharCode(b[start]!, b[start + 1]!, b[start + 2]!, b[start + 3]!);
+            case 5:
+              return String.fromCharCode(
+                b[start]!,
+                b[start + 1]!,
+                b[start + 2]!,
+                b[start + 3]!,
+                b[start + 4]!,
+              );
+            case 6:
+              return String.fromCharCode(
+                b[start]!,
+                b[start + 1]!,
+                b[start + 2]!,
+                b[start + 3]!,
+                b[start + 4]!,
+                b[start + 5]!,
+              );
+            case 7:
+              return String.fromCharCode(
+                b[start]!,
+                b[start + 1]!,
+                b[start + 2]!,
+                b[start + 3]!,
+                b[start + 4]!,
+                b[start + 5]!,
+                b[start + 6]!,
+              );
+            case 8:
+              return String.fromCharCode(
+                b[start]!,
+                b[start + 1]!,
+                b[start + 2]!,
+                b[start + 3]!,
+                b[start + 4]!,
+                b[start + 5]!,
+                b[start + 6]!,
+                b[start + 7]!,
+              );
           }
         }
         let s = "";
@@ -1451,11 +1497,7 @@ class ReqIdState {
       else break;
     }
     const digits = len - split;
-    if (
-      digits >= 1 &&
-      digits <= 15 &&
-      (digits === 1 || s.charCodeAt(split) !== 48)
-    ) {
+    if (digits >= 1 && digits <= 15 && (digits === 1 || s.charCodeAt(split) !== 48)) {
       let num = 0;
       for (let i = split; i < len; i++) {
         num = num * 10 + (s.charCodeAt(i) - 48);
@@ -1554,8 +1596,7 @@ function parseIsoMs(s: string): number {
   const h = (s.charCodeAt(11) - 48) * 10 + (s.charCodeAt(12) - 48);
   const mi = (s.charCodeAt(14) - 48) * 10 + (s.charCodeAt(15) - 48);
   const se = (s.charCodeAt(17) - 48) * 10 + (s.charCodeAt(18) - 48);
-  const ms =
-    (s.charCodeAt(20) - 48) * 100 + (s.charCodeAt(21) - 48) * 10 + (s.charCodeAt(22) - 48);
+  const ms = (s.charCodeAt(20) - 48) * 100 + (s.charCodeAt(21) - 48) * 10 + (s.charCodeAt(22) - 48);
   if (
     y < 1970 ||
     y > 9999 ||
@@ -1570,7 +1611,7 @@ function parseIsoMs(s: string): number {
   ) {
     return Number.NaN;
   }
-  return ((daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se) * 1000) + ms;
+  return (daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se) * 1000 + ms;
 }
 
 function parseIsoSec(s: string): number {
@@ -1596,7 +1637,17 @@ function parseIsoSec(s: string): number {
   const h = (s.charCodeAt(11) - 48) * 10 + (s.charCodeAt(12) - 48);
   const mi = (s.charCodeAt(14) - 48) * 10 + (s.charCodeAt(15) - 48);
   const se = (s.charCodeAt(17) - 48) * 10 + (s.charCodeAt(18) - 48);
-  if (y < 1970 || y > 9999 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || se > 59) {
+  if (
+    y < 1970 ||
+    y > 9999 ||
+    mo < 1 ||
+    mo > 12 ||
+    d < 1 ||
+    d > 31 ||
+    h > 23 ||
+    mi > 59 ||
+    se > 59
+  ) {
     return Number.NaN;
   }
   return daysFromCivil(y, mo, d) * 86400 + h * 3600 + mi * 60 + se;
@@ -1619,7 +1670,9 @@ function formatIsoMs(ms: number): string {
   const z = days + 719468;
   const era = Math.floor(z / 146097);
   const doe = z - era * 146097;
-  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365,
+  );
   let y = yoe + era * 400;
   const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
   const mp = Math.floor((5 * doy + 2) / 153);
@@ -1639,7 +1692,9 @@ function formatIsoSec(secs: number): string {
   const z = days + 719468;
   const era = Math.floor(z / 146097);
   const doe = z - era * 146097;
-  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const yoe = Math.floor(
+    (doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365,
+  );
   let y = yoe + era * 400;
   const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
   const mp = Math.floor((5 * doy + 2) / 153);
@@ -1708,11 +1763,7 @@ class TimestampState {
             w.varsint(delta);
             return;
           }
-          if (
-            s.charCodeAt(10) === 84 &&
-            s.charCodeAt(13) === 58 &&
-            s.charCodeAt(16) === 58
-          ) {
+          if (s.charCodeAt(10) === 84 && s.charCodeAt(13) === 58 && s.charCodeAt(16) === 58) {
             const h = (s.charCodeAt(11) - 48) * 10 + (s.charCodeAt(12) - 48);
             const mi = (s.charCodeAt(14) - 48) * 10 + (s.charCodeAt(15) - 48);
             const se = (s.charCodeAt(17) - 48) * 10 + (s.charCodeAt(18) - 48);
@@ -3023,7 +3074,11 @@ export class TurbopaseoServerSession {
             ? this.nativeLz4.createStreamEncoder(TP3_STATIC_DICT)
             : new Lz4StreamEncoder();
         }
-        const compressed = this.txLz4Stream.compressAndAdvance(this.writer.buf, payloadStart, rawLen);
+        const compressed = this.txLz4Stream.compressAndAdvance(
+          this.writer.buf,
+          payloadStart,
+          rawLen,
+        );
         let lenPrefixSize = 4;
         if (rawLen < 0x80) lenPrefixSize = 1;
         else if (rawLen < 0x4000) lenPrefixSize = 2;
@@ -3259,7 +3314,12 @@ export class TurbopaseoServerSession {
           : [];
         if (this.version < 3 && entries.some((entry) => this.hasSessionMetrics(entry.agent))) {
           for (const { agent } of entries) {
-            if (agent && typeof agent === "object" && "id" in agent && typeof agent.id === "string") {
+            if (
+              agent &&
+              typeof agent === "object" &&
+              "id" in agent &&
+              typeof agent.id === "string"
+            ) {
               this.agentCache.delete(agent.id);
             }
           }
@@ -3460,7 +3520,13 @@ export class TurbopaseoServerSession {
         if (this.version >= 3 && payload.version && typeof payload.version === "object") {
           const ver = payload.version as Record<string, unknown>;
           const statusTag =
-            ver.status === "ready" ? 0 : ver.status === "missing" ? 1 : ver.status === "error" ? 2 : -1;
+            ver.status === "ready"
+              ? 0
+              : ver.status === "missing"
+                ? 1
+                : ver.status === "error"
+                  ? 2
+                  : -1;
           if (statusTag >= 0) {
             w.u8(TP_S2C.FS_FILE_UPDATE);
             this.txIntern.write(
@@ -3648,9 +3714,10 @@ export class TurbopaseoServerSession {
         const text = typeof item.text === "string" ? item.text : "";
 
         if (this.version >= 3) {
-          const turnMetrics = Array.isArray(event.turnMetrics) && event.turnMetrics.length > 0
-            ? (event.turnMetrics as readonly unknown[])
-            : undefined;
+          const turnMetrics =
+            Array.isArray(event.turnMetrics) && event.turnMetrics.length > 0
+              ? (event.turnMetrics as readonly unknown[])
+              : undefined;
           this.writeAgentStreamRun(
             agentId,
             epoch,
@@ -3671,7 +3738,11 @@ export class TurbopaseoServerSession {
         const needAgent = agentId !== this.lastStreamAgentId;
         const needEpoch = epoch !== this.lastStreamEpoch;
         const seqSequential =
-          !needAgent && !needEpoch && hasSeq && this.lastStreamHasSeq && seq === this.lastStreamSeq + 1;
+          !needAgent &&
+          !needEpoch &&
+          hasSeq &&
+          this.lastStreamHasSeq &&
+          seq === this.lastStreamSeq + 1;
         const needSeq = !seqSequential;
         const needTs = ts !== this.lastStreamTs;
         const needMsgId = kind !== 1 && msgId !== this.lastStreamMsgId;
@@ -4100,7 +4171,10 @@ export class TurbopaseoServerSession {
         if (typeof a.status === "string") changed |= 1 << 9;
         else if (typeof p.status === "string") cleared |= 1 << 9;
       }
-      if (a.backgroundWork !== p.backgroundWork && !sameBackgroundWork(a.backgroundWork, p.backgroundWork)) {
+      if (
+        a.backgroundWork !== p.backgroundWork &&
+        !sameBackgroundWork(a.backgroundWork, p.backgroundWork)
+      ) {
         if (a.backgroundWork != null) changed |= 1 << 10;
         else cleared |= 1 << 10;
       }
@@ -4112,11 +4186,17 @@ export class TurbopaseoServerSession {
         if (typeof a.currentModeId === "string") changed |= 1 << 12;
         else if (typeof p.currentModeId === "string") cleared |= 1 << 12;
       }
-      if (a.availableModes !== p.availableModes && !sameAvailableModes(a.availableModes, p.availableModes)) {
+      if (
+        a.availableModes !== p.availableModes &&
+        !sameAvailableModes(a.availableModes, p.availableModes)
+      ) {
         if (a.availableModes != null) changed |= 1 << 13;
         else cleared |= 1 << 13;
       }
-      if (a.pendingPermissions !== p.pendingPermissions && !sameShallowJson(a.pendingPermissions, p.pendingPermissions)) {
+      if (
+        a.pendingPermissions !== p.pendingPermissions &&
+        !sameShallowJson(a.pendingPermissions, p.pendingPermissions)
+      ) {
         if (a.pendingPermissions != null) changed |= 1 << 14;
         else cleared |= 1 << 14;
       }
@@ -4171,7 +4251,11 @@ export class TurbopaseoServerSession {
           cleared |= 1 << 25;
         }
       }
-      if (this.version >= 3 && a.sessionMetrics !== p.sessionMetrics && !sameMetrics(a.sessionMetrics, p.sessionMetrics)) {
+      if (
+        this.version >= 3 &&
+        a.sessionMetrics !== p.sessionMetrics &&
+        !sameMetrics(a.sessionMetrics, p.sessionMetrics)
+      ) {
         if (Array.isArray(a.sessionMetrics) && a.sessionMetrics.length > 0) {
           changed |= 1 << 26;
         } else if (Array.isArray(p.sessionMetrics) && p.sessionMetrics.length > 0) {
@@ -4214,7 +4298,8 @@ export class TurbopaseoServerSession {
         if (fastMask & (1 << 1)) writeCompactStatus(w, this.txIntern, a.status as string);
         if (fastMask & (1 << 2)) w.varuint(a.waitingOn as number);
         if (fastMask & (1 << 3)) writeUsage(w, a.lastUsage as Record<string, unknown>);
-        if (fastMask & (1 << 7)) writeAgentMetrics(w, this.txIntern, a.sessionMetrics as readonly unknown[]);
+        if (fastMask & (1 << 7))
+          writeAgentMetrics(w, this.txIntern, a.sessionMetrics as readonly unknown[]);
 
         if (changed & (1 << 7)) prev.updatedAt = a.updatedAt;
         if (changed & (1 << 9)) prev.status = a.status;
@@ -4524,7 +4609,10 @@ export class TurbopaseoServerSession {
         if (typeof ws.forge === "string") changed |= 1 << 22;
         else if (typeof p.forge === "string") cleared |= 1 << 22;
       }
-      if (ws.githubRuntime !== p.githubRuntime && !sameForgeRuntime(ws.githubRuntime, p.githubRuntime)) {
+      if (
+        ws.githubRuntime !== p.githubRuntime &&
+        !sameForgeRuntime(ws.githubRuntime, p.githubRuntime)
+      ) {
         if (ws.githubRuntime != null) changed |= 1 << 23;
         else cleared |= 1 << 23;
       }
@@ -4888,7 +4976,12 @@ export class TurbopaseoServerSession {
               validated: true,
               message: {
                 type: "session",
-                message: { type: "set_agent_mode_request", requestId, agentId, modeId: value ?? "" },
+                message: {
+                  type: "set_agent_mode_request",
+                  requestId,
+                  agentId,
+                  modeId: value ?? "",
+                },
               },
             });
             return;
@@ -5276,7 +5369,13 @@ export class TurbopaseoOutboundCoalescer {
   private readonly lastSeenWsStatus = new Map<string, string>();
   private readonly bgAgentUpserts = new Map<
     string,
-    { agent: Record<string, unknown>; project?: Record<string, unknown>; isStatus: boolean; dirtyMask: number; raw?: unknown }
+    {
+      agent: Record<string, unknown>;
+      project?: Record<string, unknown>;
+      isStatus: boolean;
+      dirtyMask: number;
+      raw?: unknown;
+    }
   >();
   private readonly bgWsUpserts = new Map<
     string,
@@ -5354,7 +5453,12 @@ export class TurbopaseoOutboundCoalescer {
   }
 
   hasPending(): boolean {
-    return this.rawEventCount > 0 || this.hiCount > 0 || this.bgAgentUpserts.size > 0 || this.bgWsUpserts.size > 0;
+    return (
+      this.rawEventCount > 0 ||
+      this.hiCount > 0 ||
+      this.bgAgentUpserts.size > 0 ||
+      this.bgWsUpserts.size > 0
+    );
   }
 
   hasForegroundPending(): boolean {
@@ -5425,10 +5529,7 @@ export class TurbopaseoOutboundCoalescer {
   }
 
   /** Direct zero-envelope workspace upsert with optional push-based dirty bitmask. */
-  enqueueWorkspaceUpsert(
-    workspace: Record<string, unknown>,
-    dirtyMask = -1,
-  ): TpEnqueueAction {
+  enqueueWorkspaceUpsert(workspace: Record<string, unknown>, dirtyMask = -1): TpEnqueueAction {
     const wsId = typeof workspace.id === "string" ? workspace.id : "";
     if (wsId.length === 0) return "paced";
     if (this.shouldDeferBackgroundWs(wsId, workspace)) {
@@ -5770,7 +5871,13 @@ export class TurbopaseoOutboundCoalescer {
                 existing.raw = raw;
                 this.coalescedCount++;
               } else {
-                this.bgAgentUpserts.set(agentId, { agent, project, isStatus: false, dirtyMask: -1, raw });
+                this.bgAgentUpserts.set(agentId, {
+                  agent,
+                  project,
+                  isStatus: false,
+                  dirtyMask: -1,
+                  raw,
+                });
               }
               return "paced_bg";
             }
@@ -5834,7 +5941,11 @@ export class TurbopaseoOutboundCoalescer {
       }
 
       case "workspace_update": {
-        if (payload.kind === "upsert" && payload.workspace && typeof payload.workspace === "object") {
+        if (
+          payload.kind === "upsert" &&
+          payload.workspace &&
+          typeof payload.workspace === "object"
+        ) {
           const workspace = payload.workspace as Record<string, unknown>;
           const wsId = typeof workspace.id === "string" ? workspace.id : "";
           if (wsId.length > 0) {
@@ -6075,9 +6186,8 @@ export class TurbopaseoOutboundCoalescer {
 
     // Preserve smoothed burst estimate across mid-window interactive flushes
     if (!isImmediateFlush || rawEventCount > this.smoothedBurst) {
-      this.smoothedBurst = this.smoothedBurst === 0
-        ? rawEventCount
-        : this.smoothedBurst * 0.5 + rawEventCount * 0.5;
+      this.smoothedBurst =
+        this.smoothedBurst === 0 ? rawEventCount : this.smoothedBurst * 0.5 + rawEventCount * 0.5;
     }
 
     const frame = session.encodeCoalescedSlots(this.opPool, this.opCount, journalSeq, zeroCopy);
@@ -6168,8 +6278,7 @@ export class TurbopaseoResumeJournal {
     walSink?: (epoch: string, batch: readonly TpJournalEntry[]) => void;
   }) {
     this.epoch =
-      options?.epoch ??
-      `tp3-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      options?.epoch ?? `tp3-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     this.maxEntries = Math.max(1, options?.maxEntries ?? 512);
     this.maxBytes = options?.maxBytes ?? 2 * 1024 * 1024;
     this.ring = new Array<TpJournalEntry | undefined>(this.maxEntries);

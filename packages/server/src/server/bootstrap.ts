@@ -53,10 +53,7 @@ import { getHostName } from "./host-name.js";
 import { applyWindowsNoDefaultCurrentDirectoryInExePath } from "./paseo-env.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  resolveHostSecretRef,
-  resolveLoopbackHttpGrant,
-} from "./plugins/wasm-loopback-http.js";
+import { resolveHostSecretRef, resolveLoopbackHttpGrant } from "./plugins/wasm-loopback-http.js";
 import type { Logger } from "pino";
 
 import {
@@ -773,8 +770,7 @@ export async function createPaseoDaemon(
     for (const warning of config.deprecatedConfigWarnings ?? []) {
       logger.warn(warning);
     }
-    const isWarmStandbyBoot =
-      config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
+    const isWarmStandbyBoot = config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
     if (!isWarmStandbyBoot) {
       const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
       await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
@@ -1330,10 +1326,7 @@ async function assemblePaseoDaemon({
     const provided = req.header("x-hexu-handover-token") ?? "";
     const expectedBuf = Buffer.from(handoverToken, "utf8");
     const providedBuf = Buffer.from(provided, "utf8");
-    if (
-      expectedBuf.length !== providedBuf.length ||
-      !timingSafeEqual(expectedBuf, providedBuf)
-    ) {
+    if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
       res.status(401).json({ error: "Unauthorized" });
       return false;
     }
@@ -1616,9 +1609,7 @@ async function assemblePaseoDaemon({
     if (!verifyHandoverRequest(req, res)) return;
     const rawTimeout = Number(req.query.timeoutMs);
     const timeoutMs =
-      Number.isFinite(rawTimeout) && rawTimeout >= 0
-        ? Math.min(rawTimeout, 600_000)
-        : 60_000;
+      Number.isFinite(rawTimeout) && rawTimeout >= 0 ? Math.min(rawTimeout, 600_000) : 60_000;
     const controller = new AbortController();
     req.once("close", () => {
       if (!res.writableEnded) controller.abort();
@@ -2125,7 +2116,11 @@ async function assemblePaseoDaemon({
           }
           if (item.type === "assistant_message" || item.type === "user_message") {
             const text = typeof item.text === "string" ? item.text : "";
-            if (text.includes("/goal ") && !text.includes("/goal clear") && !text.includes("/goal pause")) {
+            if (
+              text.includes("/goal ") &&
+              !text.includes("/goal clear") &&
+              !text.includes("/goal pause")
+            ) {
               hadActiveGoal = true;
             }
           }

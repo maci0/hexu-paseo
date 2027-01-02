@@ -2683,12 +2683,14 @@ export class AgentManager {
           );
           return {
             sessions: sessions
-              .filter((session) =>
-                session && typeof session.cwd === "string" &&
-                typeof session.providerHandleId === "string" &&
-                session.lastActivityAt instanceof Date &&
-                Number.isFinite(session.lastActivityAt.getTime()) &&
-                matchesImportableSessionQuery(session, query),
+              .filter(
+                (session) =>
+                  session &&
+                  typeof session.cwd === "string" &&
+                  typeof session.providerHandleId === "string" &&
+                  session.lastActivityAt instanceof Date &&
+                  Number.isFinite(session.lastActivityAt.getTime()) &&
+                  matchesImportableSessionQuery(session, query),
               )
               .map((session) => Object.assign(session, { provider })),
             error: null,
@@ -11330,7 +11332,8 @@ export class AgentManager {
     launch: { wrap?: AgentLaunchContext["wrap"]; env: Record<string, string> | undefined },
   ): Promise<typeof launch> {
     if (!this.workspaceSandbox || !workspaceId) return launch;
-    if (this.workspaceSandbox.hasShadows(workspaceId) && !launch.wrap) await requireLaunchWrap(client);
+    if (this.workspaceSandbox.hasShadows(workspaceId) && !launch.wrap)
+      await requireLaunchWrap(client);
     if (client.supportsLaunchWrap !== true) return launch;
     return this.workspaceSandbox.prepareLaunch(workspaceId, launch);
   }

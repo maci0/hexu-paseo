@@ -13,7 +13,8 @@ import type { AgentSessionConfig } from "./agent-sdk-types.js";
 import { BUILTIN_TOOL_METADATA } from "./tools/tool-metadata.js";
 
 const BASE =
-  "You are running in Paseo, a graphical user interface for agents. Paseo supports Markdown with Mermaid diagrams, images, links, and tables.";
+  "You are running in Paseo, a graphical user interface for agents. Paseo supports Markdown with Mermaid diagrams, images, links, and tables.\n\n" +
+  'To deliver a workspace file, use a standalone fenced block tagged hexu-artifact with {"path":"relative/file"}.';
 const ORCHESTRATION =
   "Paseo orchestration tools are enabled for managing agents, workspaces, worktrees, and terminals. For details on using them, read the `paseo` skill.";
 const PROGRESS =

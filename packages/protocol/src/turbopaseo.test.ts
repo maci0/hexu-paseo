@@ -115,7 +115,11 @@ describe("turbopaseo TP1 protocol", () => {
       type: "session",
       message: {
         type: "pong",
-        payload: { requestId: "ping-1", clientSentAt: 1_700_000_000_000, serverTimestamp: 1_700_000_000_005 },
+        payload: {
+          requestId: "ping-1",
+          clientSentAt: 1_700_000_000_000,
+          serverTimestamp: 1_700_000_000_005,
+        },
       },
     });
     expect(small[0]).toBe(TP_MAGIC);
@@ -161,11 +165,17 @@ describe("turbopaseo TP1 protocol", () => {
     const batch = session.encodeOutboundBatch([
       {
         type: "session",
-        message: { type: "pong", payload: { requestId: "p-1", clientSentAt: 1000, serverTimestamp: 1002 } },
+        message: {
+          type: "pong",
+          payload: { requestId: "p-1", clientSentAt: 1000, serverTimestamp: 1002 },
+        },
       },
       {
         type: "session",
-        message: { type: "pong", payload: { requestId: "p-2", clientSentAt: 2000, serverTimestamp: 2003 } },
+        message: {
+          type: "pong",
+          payload: { requestId: "p-2", clientSentAt: 2000, serverTimestamp: 2003 },
+        },
       },
     ]);
     expect(batch[0]).toBe(TP_MAGIC);
@@ -254,7 +264,15 @@ describe("turbopaseo TP1 protocol", () => {
     const bomb = new Uint8Array([TP_MAGIC, TP_COMP_LZ4, 0x80, 0x80, 0x80, 0x20, 0x00]);
     expect(() => session.decodeInbound(bomb)).toThrow(TurbopaseoProtocolError);
     // Deflate frame claiming 64 MiB decompressed payload
-    const deflateBomb = new Uint8Array([TP_MAGIC, TP_COMP_DEFLATE_RAW, 0x80, 0x80, 0x80, 0x20, 0x00]);
+    const deflateBomb = new Uint8Array([
+      TP_MAGIC,
+      TP_COMP_DEFLATE_RAW,
+      0x80,
+      0x80,
+      0x80,
+      0x20,
+      0x00,
+    ]);
     expect(() => session.decodeInbound(deflateBomb)).toThrow(TurbopaseoProtocolError);
   });
 });
@@ -569,13 +587,26 @@ describe("turbopaseo TP3 protocol", () => {
     coalescer.setFocus("ag-focus", "ws-focus");
 
     // Seed baseline agents
-    coalescer.enqueueAgentUpsert({ id: "ag-focus", status: "running", updatedAt: "2026-12-28T20:00:00.000Z" });
-    coalescer.enqueueAgentUpsert({ id: "ag-bg", status: "running", updatedAt: "2026-12-28T20:00:00.000Z" });
+    coalescer.enqueueAgentUpsert({
+      id: "ag-focus",
+      status: "running",
+      updatedAt: "2026-12-28T20:00:00.000Z",
+    });
+    coalescer.enqueueAgentUpsert({
+      id: "ag-bg",
+      status: "running",
+      updatedAt: "2026-12-28T20:00:00.000Z",
+    });
     expect(coalescer.flush(session)).not.toBeNull();
 
     // Non-focused agent tick with unchanged status defers to background tier (paced_bg)
     const bgAct = coalescer.enqueueAgentUpsert(
-      { id: "ag-bg", status: "running", updatedAt: "2026-12-28T20:00:01.000Z", lastUsage: { outputTokens: 100 } },
+      {
+        id: "ag-bg",
+        status: "running",
+        updatedAt: "2026-12-28T20:00:01.000Z",
+        lastUsage: { outputTokens: 100 },
+      },
       TP3_AGENT_DIRTY.UPDATED_AT | TP3_AGENT_DIRTY.LAST_USAGE,
     );
     expect(bgAct).toBe("paced_bg");
@@ -584,7 +615,12 @@ describe("turbopaseo TP3 protocol", () => {
 
     // Status change or requiresAttention on background agent promotes immediately to foreground
     const alertAct = coalescer.enqueueAgentUpsert(
-      { id: "ag-bg", status: "waiting", updatedAt: "2026-12-28T20:00:02.000Z", requiresAttention: true },
+      {
+        id: "ag-bg",
+        status: "waiting",
+        updatedAt: "2026-12-28T20:00:02.000Z",
+        requiresAttention: true,
+      },
       TP3_AGENT_DIRTY.STATUS | TP3_AGENT_DIRTY.UPDATED_AT | TP3_AGENT_DIRTY.REQUIRES_ATTENTION,
     );
     expect(alertAct).toBe("paced");
@@ -600,7 +636,10 @@ describe("turbopaseo TP3 protocol", () => {
     coalescer.enqueueBinary(bigChunk);
     const pongAct = coalescer.enqueueMessage({
       type: "session",
-      message: { type: "pong", payload: { requestId: "p-1", clientSentAt: 1000, serverTimestamp: 1001 } },
+      message: {
+        type: "pong",
+        payload: { requestId: "p-1", clientSentAt: 1000, serverTimestamp: 1001 },
+      },
     });
     expect(pongAct).toBe("immediate");
     const pri = coalescer.flush(session, true);
@@ -635,7 +674,9 @@ describe("turbopaseo TP3 protocol", () => {
 
   it("transfers unmasked text + TP3 binary frames over local Unix domain socket", async () => {
     const sockPath = `/tmp/tp3-test-${process.pid}-${Date.now()}.sock`;
-    try { unlinkSync(sockPath); } catch {}
+    try {
+      unlinkSync(sockPath);
+    } catch {}
     const received: Array<string | Buffer> = [];
     const server = createTp3UnixServer(sockPath, (ws) => {
       ws.on("message", (data: string | Buffer) => {
@@ -674,12 +715,16 @@ describe("turbopaseo TP3 protocol", () => {
 
     client.terminate();
     await new Promise<void>((r) => server.close(() => r()));
-    try { unlinkSync(sockPath); } catch {}
+    try {
+      unlinkSync(sockPath);
+    } catch {}
   });
 
   it("streams large UTF-8 text frames across surrogate boundaries and contains inbound handler errors", async () => {
     const sockPath = `/tmp/tp3-chunk-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.sock`;
-    try { unlinkSync(sockPath); } catch {}
+    try {
+      unlinkSync(sockPath);
+    } catch {}
     let serverReceived = "";
     let serverAdapter: Tp3UnixSocketAdapter | null = null;
     const server = createTp3UnixServer(sockPath, (ws) => {
@@ -727,7 +772,9 @@ describe("turbopaseo TP3 protocol", () => {
 
     client.terminate();
     await new Promise<void>((r) => server.close(() => r()));
-    try { unlinkSync(sockPath); } catch {}
+    try {
+      unlinkSync(sockPath);
+    } catch {}
   });
 
   it("encodes native TP3 DIFF_CHUNK (0x27) standalone and inside coalesced super-frames", () => {
@@ -868,13 +915,16 @@ describe("turbopaseo TP3 protocol", () => {
     } finally {
       server.terminate();
       client.terminate();
-      try { unlinkSync(shmPath); } catch {}
+      try {
+        unlinkSync(shmPath);
+      } catch {}
     }
   });
 
   it("uses preset-dictionary raw deflate (TP_COMP_DEFLATE_DICT) for cold bootstrap & WAN frames", () => {
     const s = new TurbopaseoServerSession(deflate, 3, { wanMode: true });
-    const bigText = "https://github.com/pull/main/feature/ assistant_message running src/lib.rs ".repeat(400);
+    const bigText =
+      "https://github.com/pull/main/feature/ assistant_message running src/lib.rs ".repeat(400);
     const frame = s.encodeOutbound({
       type: "session",
       message: {
@@ -1061,7 +1111,10 @@ describe("turbopaseo TP3 protocol", () => {
     // Server C2S decode path also handles Zstd frames
     // TP_C2S.PING = [op=0x01, reqId_tag=0x00 (empty), clientSentAt=42]
     const rawC2S = Buffer.from([TP_C2S.PING, 0x00, 42]);
-    const bigC2S = Buffer.concat([Buffer.from([TP_C2S.SUBSCRIBE_LOGS]), Buffer.from("log_".repeat(5000))]);
+    const bigC2S = Buffer.concat([
+      Buffer.from([TP_C2S.SUBSCRIBE_LOGS]),
+      Buffer.from("log_".repeat(5000)),
+    ]);
     const compressed = deflate.zstdCompress!(bigC2S, 3);
     const zstdPing = deflate.zstdCompress!(rawC2S, 3);
     const zstdFrame = Buffer.concat([
@@ -1078,7 +1131,12 @@ describe("turbopaseo TP3 protocol", () => {
     expect(compressed.byteLength).toBeLessThan(bigC2S.byteLength);
 
     // Non-enumerable dirty-mask stamping preserves JSON.stringify & Object.keys
-    const prevAgent = { id: "a1", status: "running", updatedAt: "2026-12-29T00:00:00Z", title: "old" };
+    const prevAgent = {
+      id: "a1",
+      status: "running",
+      updatedAt: "2026-12-29T00:00:00Z",
+      title: "old",
+    };
     const nextAgent = { ...prevAgent, status: "idle", updatedAt: "2026-12-29T00:00:01Z" };
     const stampedAgent = stampAgentDirtyMask(prevAgent, nextAgent) as Record<string, unknown>;
     expect(stampedAgent.__tpDirtyMask).toBe(TP3_AGENT_DIRTY.STATUS | TP3_AGENT_DIRTY.UPDATED_AT);
@@ -1097,7 +1155,11 @@ describe("turbopaseo TP3 protocol", () => {
   });
 
   it("encodes native QUEUE_UPDATE (0x28), FS_FILE_UPDATE (0x29), 2 KiB dict-Zstd WAN frames, zero-copy coalescer views, and batched O(1) resume journal", () => {
-    const s = new TurbopaseoServerSession(deflate, 3, { wanMode: true, zstd: true, streamDict: false });
+    const s = new TurbopaseoServerSession(deflate, 3, {
+      wanMode: true,
+      zstd: true,
+      streamDict: false,
+    });
 
     // Native QUEUE_UPDATE (0x28)
     const qFrame = s.encodeOutbound({
@@ -1143,7 +1205,9 @@ describe("turbopaseo TP3 protocol", () => {
             provider: "claude",
             item: {
               type: "assistant_message",
-              text: "pub fn decode_tp_frame(&mut self, frame: &[u8]) -> Result<(), &str> ".repeat(55),
+              text: "pub fn decode_tp_frame(&mut self, frame: &[u8]) -> Result<(), &str> ".repeat(
+                55,
+              ),
             },
           },
         },
@@ -1207,9 +1271,15 @@ describe("turbopaseo TP3 protocol", () => {
       const wal = createSqliteJournalWalSink(dbPath);
       if (!wal) return; // Runtime without node:sqlite
       const j1 = new TurbopaseoResumeJournal({ epoch: "ep-cold-1", walSink: wal.sink });
-      j1.recordMessage({ type: "session", message: { type: "pong", payload: { requestId: "p1" } } });
+      j1.recordMessage({
+        type: "session",
+        message: { type: "pong", payload: { requestId: "p1" } },
+      });
       j1.recordBinary(new Uint8Array([0x01, 0x02, 0x03]));
-      j1.recordMessage({ type: "session", message: { type: "pong", payload: { requestId: "p2" } } });
+      j1.recordMessage({
+        type: "session",
+        message: { type: "pong", payload: { requestId: "p2" } },
+      });
       expect(j1.flushWal()).toBe(3);
       wal.close();
 

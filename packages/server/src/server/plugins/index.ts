@@ -701,10 +701,7 @@ export class PluginService {
           this.coreSettledAtMs !== null &&
           graceTimer === null
         ) {
-          const remainingGrace = Math.max(
-            0,
-            this.coreSettledAtMs + slowPluginGraceMs - Date.now(),
-          );
+          const remainingGrace = Math.max(0, this.coreSettledAtMs + slowPluginGraceMs - Date.now());
           graceTimer = setTimeout(() => {
             graceTimer = null;
             check();

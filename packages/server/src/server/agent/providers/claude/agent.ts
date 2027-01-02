@@ -133,7 +133,7 @@ import {
   type ClaudeRewindSdk,
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
-import { reviewTranscript, withHistory } from "../../session-review.js";
+import { withHistory } from "../../session-review.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import {
   compareWithLatestRelease,
@@ -8736,7 +8736,6 @@ async function collectRecentClaudeSessions(
   }
   let rootEntries: string[];
   try {
-    if (!(await fsPromises.lstat(root)).isDirectory()) return [];
     rootEntries = await fsPromises.readdir(root);
   } catch (error) {
     if (!isMissingClaudeImportFile(error)) throw error;
@@ -8749,7 +8748,7 @@ async function collectRecentClaudeSessions(
           rootEntries.map(async (dirName) => {
             const projectPath = path.join(root, dirName);
             try {
-              const stats = await fsPromises.lstat(projectPath);
+              const stats = await fsPromises.stat(projectPath);
               if (!stats.isDirectory()) return [] as string[];
               const files = await fsPromises.readdir(projectPath);
               return files
@@ -8765,7 +8764,7 @@ async function collectRecentClaudeSessions(
   const statResults = await Promise.all(
     fileEntries.map(async (fullPath) => {
       try {
-        const fileStats = await fsPromises.lstat(fullPath);
+        const fileStats = await fsPromises.stat(fullPath);
         if (!fileStats.isFile()) return null;
         return {
           path: fullPath,
@@ -9118,10 +9117,6 @@ export async function parseClaudeSessionDescriptor(
   chunkSize = CLAUDE_DESCRIPTOR_SCAN_CHUNK_BYTES,
 ): Promise<ImportableProviderSession | null> {
   signal.throwIfAborted();
-  if ((await fsPromises.lstat(filePath)).size > 8 * 1024 * 1024) {
-    const reviewed = await reviewTranscript("claude", filePath);
-    return reviewed?.skipped ? null : reviewed;
-  }
   const fileSessionId = resolveClaudeSessionIdFromFilePath(filePath);
   const acc: ClaudeSessionDescriptorAccumulator = {
     sessionId: fileSessionId,

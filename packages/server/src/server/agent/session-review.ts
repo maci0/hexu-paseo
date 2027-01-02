@@ -13,9 +13,7 @@ const CONCURRENCY = 6;
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 
 function record(value: unknown): RecordValue {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as RecordValue)
-    : {};
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as RecordValue) : {};
 }
 
 function text(...values: unknown[]): string | undefined {
@@ -29,8 +27,12 @@ function timestamp(value: unknown): number | undefined {
   if (typeof value === "string" && /^\d+$/.test(value)) value = Number(value);
   const time =
     typeof value === "number"
-      ? value < 1e11 ? value * 1000 : value
-      : typeof value === "string" ? Date.parse(value) : NaN;
+      ? value < 1e11
+        ? value * 1000
+        : value
+      : typeof value === "string"
+        ? Date.parse(value)
+        : NaN;
   return Number.isFinite(new Date(time).getTime()) ? time : undefined;
 }
 
@@ -48,13 +50,18 @@ function preview(content: unknown): string | undefined {
 // The original spelling is passed to the CLI. Only Windows paths fold case.
 export function folderKey(folder: string): string {
   if (!/^(?:[a-z]:[\\/]|[\\/]{2})/i.test(folder)) return path.posix.normalize(folder);
-  return path.win32.normalize(folder.replace(/^[/\\]{2}\?[/\\](UNC[/\\])?/i,
-    (_, unc) => unc ? "\\\\" : "")).toLowerCase().replace(/\\$/, "");
+  return path.win32
+    .normalize(folder.replace(/^[/\\]{2}\?[/\\](UNC[/\\])?/i, (_, unc) => (unc ? "\\\\" : "")))
+    .toLowerCase()
+    .replace(/\\$/, "");
 }
 
 export function historyHomes(provider: Provider, env: NodeJS.ProcessEnv): string[] {
-  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) ||
-    env.USERPROFILE || env.HOME || homedir();
+  const home =
+    (process.platform === "win32" ? env.USERPROFILE : env.HOME) ||
+    env.USERPROFILE ||
+    env.HOME ||
+    homedir();
   const override = {
     claude: env.CLAUDE_CONFIG_DIR,
     codex: env.CODEX_HOME,
@@ -63,7 +70,12 @@ export function historyHomes(provider: Provider, env: NodeJS.ProcessEnv): string
   // A configured profile must never pick up another profile's transcripts.
   if (override) return path.isAbsolute(override) ? [override] : [];
   const homes = [path.join(home, "." + provider)];
-  for (const base of [env.XDG_CONFIG_HOME, path.join(home, ".config"), env.APPDATA, env.LOCALAPPDATA]) {
+  for (const base of [
+    env.XDG_CONFIG_HOME,
+    path.join(home, ".config"),
+    env.APPDATA,
+    env.LOCALAPPDATA,
+  ]) {
     if (base && path.isAbsolute(base)) homes.push(path.join(base, provider));
   }
   return [...new Map(homes.map((dir) => [folderKey(dir), dir])).values()];
@@ -109,7 +121,10 @@ async function sample(file: string, size: number): Promise<Buffer[]> {
     const head = await read(0, SAMPLE);
     const tail = await read(size - SAMPLE, SAMPLE);
     const first = tail.indexOf(10);
-    return [head.subarray(0, head.lastIndexOf(10) + 1), tail.subarray(first < 0 ? tail.length : first + 1)];
+    return [
+      head.subarray(0, head.lastIndexOf(10) + 1),
+      tail.subarray(first < 0 ? tail.length : first + 1),
+    ];
   } finally {
     await handle.close();
   }
@@ -138,34 +153,82 @@ export async function reviewTranscript(provider: Provider, file: string): Promis
     const payload = record(row.payload);
     const message = record(row.message ?? payload.message);
     const meta = record(row.session ?? row.metadata);
-    if (row.isSidechain || row.is_sidechain || row.parentSessionId || record(payload.source).subagent ||
-        (provider === "codex" && row.type === "session_meta" && payload.model_provider &&
-          payload.model_provider !== "openai")) {
+    if (
+      row.isSidechain ||
+      row.is_sidechain ||
+      row.parentSessionId ||
+      record(payload.source).subagent ||
+      (provider === "codex" &&
+        row.type === "session_meta" &&
+        payload.model_provider &&
+        payload.model_provider !== "openai")
+    ) {
       sidechain = true;
       return;
     }
     const isMeta = row.type === "session_meta" || row.type === "session" || row.type === "metadata";
     const header = isMeta || Array.isArray(row.messages) || Array.isArray(row.history);
-    const next = text(row.sessionId, row.session_id, row.thread_id, row.threadId, row.conversationId,
-      meta.id, meta.sessionId, payload.sessionId, payload.session_id, header && row.id,
-      isMeta && payload.id, id);
+    const next = text(
+      row.sessionId,
+      row.session_id,
+      row.thread_id,
+      row.threadId,
+      row.conversationId,
+      meta.id,
+      meta.sessionId,
+      payload.sessionId,
+      payload.session_id,
+      header && row.id,
+      isMeta && payload.id,
+      id,
+    );
     // Global command logs can contain multiple unrelated IDs. Never attach
     // one session's prompt to another handle. Claude forks use their filename.
     if (!fork && id && next !== id) mixed = true;
     id = next;
-    cwd ??= text(row.cwd, row.workingDirectory, row.working_directory, row.workingDir, row.projectPath,
-      payload.cwd, payload.working_directory, meta.cwd, meta.workingDirectory);
+    cwd ??= text(
+      row.cwd,
+      row.workingDirectory,
+      row.working_directory,
+      row.workingDir,
+      row.projectPath,
+      payload.cwd,
+      payload.working_directory,
+      meta.cwd,
+      meta.workingDirectory,
+    );
     model = text(row.model, row.modelId, message.model, payload.model, meta.model, model);
-    const time = timestamp(row.timestamp ?? row.updatedAt ?? row.updated_at ?? row.createdAt ??
-      row.created_at ?? row.ts ?? payload.timestamp ?? meta.updatedAt);
+    const time = timestamp(
+      row.timestamp ??
+        row.updatedAt ??
+        row.updated_at ??
+        row.createdAt ??
+        row.created_at ??
+        row.ts ??
+        payload.timestamp ??
+        meta.updatedAt,
+    );
     if (time !== undefined) at = Math.max(at ?? time, time);
     title = text(row.customTitle, row.title, meta.title, title, row.aiTitle);
-    if (row.isMeta || row.isSynthetic || row.toolUseResult || row.noCommandRan ||
-        record(row.origin).kind === "task-notification") return;
+    if (
+      row.isMeta ||
+      row.isSynthetic ||
+      row.toolUseResult ||
+      row.noCommandRan ||
+      record(row.origin).kind === "task-notification"
+    )
+      return;
     const role = text(row.role, message.role, payload.role, payload.type, row.type, row.sender);
     if (role !== "user" && role !== "user_message" && role !== "human") return;
-    const body = preview(message.content ?? payload.content ?? payload.message ?? row.content ??
-      row.text ?? row.message ?? row.prompt);
+    const body = preview(
+      message.content ??
+        payload.content ??
+        payload.message ??
+        row.content ??
+        row.text ??
+        row.message ??
+        row.prompt,
+    );
     if (body) {
       messages++;
       last = body.slice(0, 480);
@@ -179,7 +242,7 @@ export async function reviewTranscript(provider: Provider, file: string): Promis
     const value: unknown = JSON.parse(line);
     const row = record(value);
     accept(value);
-    const rows = Array.isArray(value) ? value : row.messages ?? row.history;
+    const rows = Array.isArray(value) ? value : (row.messages ?? row.history);
     if (Array.isArray(rows)) for (const entry of rows) accept(entry);
   };
   for (const part of parts) {
@@ -191,7 +254,7 @@ export async function reviewTranscript(provider: Provider, file: string): Promis
         // Some releases wrote newline-delimited records with a .json suffix.
       }
     }
-    for (let start = 0; start < part.length;) {
+    for (let start = 0; start < part.length; ) {
       const end = part.indexOf(10, start);
       try {
         parse(part.subarray(start, end < 0 ? part.length : end));
@@ -207,9 +270,20 @@ export async function reviewTranscript(provider: Provider, file: string): Promis
   const partial = [
     invalid ? "Unreadable records skipped." : "",
     parts.length > 1 ? "Large file. Only the beginning and end were checked." : "",
-  ].filter(Boolean).join(" ");
-  if (!first || !handle || !cwd || !path.isAbsolute(cwd) || cwd.includes("\0") ||
-      /[/\\\x00-\x1f]/.test(handle) || handle.length > 256 || handle === "." || handle === "..") {
+  ]
+    .filter(Boolean)
+    .join(" ");
+  if (
+    !first ||
+    !handle ||
+    !cwd ||
+    !path.isAbsolute(cwd) ||
+    cwd.includes("\0") ||
+    /[/\\\x00-\x1f]/.test(handle) ||
+    handle.length > 256 ||
+    handle === "." ||
+    handle === ".."
+  ) {
     const why = !first ? "No user messages." : "Missing or invalid session ID or folder.";
     return skipped(file, partial ? why + " " + partial : why);
   }
@@ -228,9 +302,11 @@ export async function reviewTranscript(provider: Provider, file: string): Promis
 
 async function parallel<T>(items: T[], apply: (item: T) => Promise<void>) {
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
-    while (next < items.length) await apply(items[next++]!);
-  }));
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
+      while (next < items.length) await apply(items[next++]!);
+    }),
+  );
 }
 
 // Walk only provider history trees. Never open settings, credentials, pipes or directory links.
@@ -260,10 +336,14 @@ export async function reviewHistory(
         const name = item.name;
         const file = path.join(dir, name);
         if (item.isDirectory() && !/^(subagents|agents|node_modules|\.git)$/i.test(name)) {
-          const tree = history || /^(projects|sessions|history|rollouts|conversations)$/i.test(name);
+          const tree =
+            history || /^(projects|sessions|history|rollouts|conversations)$/i.test(name);
           if (tree || /^v?\d+([.-]\d+)*$/i.test(name)) await walk(file, depth + 1, tree);
-        } else if (item.isFile() && !/^(agent-|sessions-index\.json$)/i.test(name) &&
-            (history ? /\.jsonl?$/i : /^(?:history|sessions?|rollout-[\w.-]+)\.jsonl?$/i).test(name)) {
+        } else if (
+          item.isFile() &&
+          !/^(agent-|sessions-index\.json$)/i.test(name) &&
+          (history ? /\.jsonl?$/i : /^(?:history|sessions?|rollout-[\w.-]+)\.jsonl?$/i).test(name)
+        ) {
           files.push(file);
         }
       }
@@ -306,7 +386,11 @@ export async function withHistory(
   const issues: Session[] = [];
   const confirmed = new Set(listed.map((item) => item?.providerHandleId));
   for (const item of [...disk, ...listed]) {
-    if (!item || !(item.lastActivityAt instanceof Date) || !Number.isFinite(item.lastActivityAt.getTime())) {
+    if (
+      !item ||
+      !(item.lastActivityAt instanceof Date) ||
+      !Number.isFinite(item.lastActivityAt.getTime())
+    ) {
       issues.push(skipped(provider, "Invalid session date."));
       continue;
     }
@@ -342,7 +426,10 @@ export async function markMissingFolders(sessions: Session[]): Promise<void> {
       for (const item of group) item.partial ??= "Network folder not checked.";
       return;
     }
-    const exists = await stat(folder).then((s) => s.isDirectory(), () => false);
+    const exists = await stat(folder).then(
+      (s) => s.isDirectory(),
+      () => false,
+    );
     if (!exists) for (const item of group) item.missingFolder = true;
   });
 }

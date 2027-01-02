@@ -1658,7 +1658,9 @@ describe("TerminalSessionController byte-offset stream resume", () => {
       });
       await waitForCoalescerFlush();
 
-      const beginFrame = f.frames.find((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin);
+      const beginFrame = f.frames.find(
+        (frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin,
+      );
       expect(beginFrame).toBeTruthy();
       const beginMeta = JSON.parse(Buffer.from(beginFrame!.payload).toString("utf8"));
       expect(beginMeta.streamEpoch).toBe("epoch-test");
@@ -1699,8 +1701,12 @@ describe("TerminalSessionController byte-offset stream resume", () => {
       expect((subResp!.payload as Record<string, unknown>).streamOffset).toBe(ackOffset);
 
       // Must NOT send a full ReplayBegin/ReplayEnd snapshot
-      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(false);
-      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayEnd)).toBe(false);
+      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(
+        false,
+      );
+      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayEnd)).toBe(
+        false,
+      );
 
       // Concatenated Output frames must match missed + live bytes with zero drops or duplicates
       const outputText = Buffer.concat(
@@ -1732,7 +1738,9 @@ describe("TerminalSessionController byte-offset stream resume", () => {
 
       const subResp = f.messages.find((m) => m.type === "subscribe_terminal_response");
       expect((subResp!.payload as Record<string, unknown>).resumed).toBe(false);
-      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(true);
+      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(
+        true,
+      );
       expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayEnd)).toBe(true);
     } finally {
       await f.delivery.close();

@@ -8971,9 +8971,7 @@ export class DaemonClientCore {
     });
   }
 
-  async previewMcpImport(
-    source: McpImportSource,
-  ): Promise<McpClientPreviewResponse["payload"]> {
+  async previewMcpImport(source: McpImportSource): Promise<McpClientPreviewResponse["payload"]> {
     if (this.hostFeatures()?.mcpLifecycle !== true) {
       throw new Error("Host does not support MCP import previews");
     }

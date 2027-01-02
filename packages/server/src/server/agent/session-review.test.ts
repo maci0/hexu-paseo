@@ -67,40 +67,72 @@ test("Claude recovers valid CRLF records, keeps forks separate and ignores subag
   const dir = ".claude/projects/C--Users-Dev-Repo";
   const id = "910dd104-9c48-4dab-b44e-554ca9a44349";
   const row = { sessionId: "parent", cwd: home, type: "user", message: { content: "first" } };
-  await fixture(dir + "/" + id + ".jsonl", Buffer.concat([
-    Buffer.from(JSON.stringify(row) + "\r\n"),
-    Buffer.from([255, 254, 13, 10]),
-    Buffer.from(JSON.stringify({ ...row, message: { content: [{ text: "last" }] } }) + "\r\n{"),
-  ]));
+  await fixture(
+    dir + "/" + id + ".jsonl",
+    Buffer.concat([
+      Buffer.from(JSON.stringify(row) + "\r\n"),
+      Buffer.from([255, 254, 13, 10]),
+      Buffer.from(JSON.stringify({ ...row, message: { content: [{ text: "last" }] } }) + "\r\n{"),
+    ]),
+  );
   await fixture(dir + "/subagents/worker.jsonl", JSON.stringify(row));
   await fixture(dir + "/worker.jsonl", JSON.stringify({ ...row, isSidechain: true }));
-  await fixture(dir + "/legacy.jsonl", JSON.stringify({
-    session_id: "old", working_directory: home, role: "user", content: "legacy", ts: 1700000000,
-  }));
-  await symlink(home, path.join(home, dir, "loop"), process.platform === "win32" ? "junction" : "dir");
+  await fixture(
+    dir + "/legacy.jsonl",
+    JSON.stringify({
+      session_id: "old",
+      working_directory: home,
+      role: "user",
+      content: "legacy",
+      ts: 1700000000,
+    }),
+  );
+  await symlink(
+    home,
+    path.join(home, dir, "loop"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
   const rows = await reviewHistory("claude", env);
   expect(rows).toHaveLength(2);
-  expect(rows).toContainEqual(expect.objectContaining({
-    providerHandleId: id, firstPromptPreview: "first", lastPromptPreview: "last",
-    partial: expect.stringContaining("Unreadable"),
-  }));
-  expect(rows.find((r) => r.providerHandleId === "old")?.lastActivityAt.getTime()).toBe(1700000000000);
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      providerHandleId: id,
+      firstPromptPreview: "first",
+      lastPromptPreview: "last",
+      partial: expect.stringContaining("Unreadable"),
+    }),
+  );
+  expect(rows.find((r) => r.providerHandleId === "old")?.lastActivityAt.getTime()).toBe(
+    1700000000000,
+  );
 });
 
 test("Codex rollouts, large sparse files, old layouts, duplicate IDs and missing folders", async () => {
   const meta = { type: "session_meta", payload: { id: "abc", cwd: home, model: "model-a" } };
-  const prompt = { type: "response_item", payload: { type: "message", role: "user", content: [{ text: "hello" }] } };
-  const file = await fixture(".codex/sessions/2026/10/04/rollout-abc.jsonl",
-    JSON.stringify(meta) + "\n" + JSON.stringify(prompt) + "\n");
+  const prompt = {
+    type: "response_item",
+    payload: { type: "message", role: "user", content: [{ text: "hello" }] },
+  };
+  const file = await fixture(
+    ".codex/sessions/2026/10/04/rollout-abc.jsonl",
+    JSON.stringify(meta) + "\n" + JSON.stringify(prompt) + "\n",
+  );
   const handle = await open(file, "r+");
   try {
-    await handle.write(Buffer.from("\n" + JSON.stringify(prompt)), 0,
-      Buffer.byteLength("\n" + JSON.stringify(prompt)), 55 * 1024 * 1024);
+    await handle.write(
+      Buffer.from("\n" + JSON.stringify(prompt)),
+      0,
+      Buffer.byteLength("\n" + JSON.stringify(prompt)),
+      55 * 1024 * 1024,
+    );
   } finally {
     await handle.close();
   }
   const legacy = JSON.stringify({
-    sessionId: "before", workingDirectory: path.join(home, "missing"), role: "user", text: "hello",
+    sessionId: "before",
+    workingDirectory: path.join(home, "missing"),
+    role: "user",
+    text: "hello",
   });
   await fixture(".codex/rollouts/old.jsonl", legacy);
   await fixture("Local/codex/sessions/old.jsonl", legacy);
@@ -108,27 +140,60 @@ test("Codex rollouts, large sparse files, old layouts, duplicate IDs and missing
   await markMissingFolders(rows);
   expect(rows).toHaveLength(2);
   expect(rows.find((r) => r.providerHandleId === "abc")).toMatchObject({
-    partial: expect.stringContaining("Large file"), model: "model-a", firstPromptPreview: "hello",
+    partial: expect.stringContaining("Large file"),
+    model: "model-a",
+    firstPromptPreview: "hello",
   });
   expect(rows.find((r) => r.providerHandleId === "before")?.missingFolder).toBe(true);
 });
 
 test("Grok versioned history, empty, corrupt and locked files coexist when the CLI fails", async () => {
-  await fixture("xdg/grok/v1/history/old.json", JSON.stringify({
-    id: "old", workingDirectory: home, messages: [{ role: "user", content: "old" }],
-  }, null, 2));
-  await fixture(".config/grok/history/v2/new.jsonl", JSON.stringify({
-    sessionId: "new", cwd: home, message: { role: "user", content: "new" },
-  }));
-  await fixture("Roaming/grok/sessions/metadata.json", JSON.stringify({ sessionId: "empty", cwd: home }));
+  await fixture(
+    "xdg/grok/v1/history/old.json",
+    JSON.stringify(
+      {
+        id: "old",
+        workingDirectory: home,
+        messages: [{ role: "user", content: "old" }],
+      },
+      null,
+      2,
+    ),
+  );
+  await fixture(
+    ".config/grok/history/v2/new.jsonl",
+    JSON.stringify({
+      sessionId: "new",
+      cwd: home,
+      message: { role: "user", content: "new" },
+    }),
+  );
+  await fixture(
+    "Roaming/grok/sessions/metadata.json",
+    JSON.stringify({ sessionId: "empty", cwd: home }),
+  );
   for (const name of ["EBUSY", "EACCES", "EPERM", "bad", "empty"]) {
     await fixture(".grok/sessions/" + name + ".jsonl", name === "empty" ? "" : "{");
   }
-  const rows = await withHistory("grok", env, undefined, async () => { throw new Error("offline"); });
-  expect(rows.filter((r) => !r.skipped).map((r) => r.providerHandleId).sort()).toEqual(["new", "old"]);
+  const rows = await withHistory("grok", env, undefined, async () => {
+    throw new Error("offline");
+  });
+  expect(
+    rows
+      .filter((r) => !r.skipped)
+      .map((r) => r.providerHandleId)
+      .sort(),
+  ).toEqual(["new", "old"]);
   const reasons = rows.filter((r) => r.skipped).map((r) => r.skipped);
   expect(reasons).toHaveLength(7);
-  for (const phrase of ["No user", "Empty", "Access denied", "File in use", "Unreadable", "CLI unavailable"]) {
+  for (const phrase of [
+    "No user",
+    "Empty",
+    "Access denied",
+    "File in use",
+    "Unreadable",
+    "CLI unavailable",
+  ]) {
     expect(reasons.some((reason) => reason?.includes(phrase))).toBe(true);
   }
 });

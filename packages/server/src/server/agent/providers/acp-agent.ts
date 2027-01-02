@@ -1556,7 +1556,10 @@ export class ACPAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     if (options?.review && (this.provider === "grok" || this.provider === "grok-build")) {
-      const env = createProviderEnv({ baseEnv: process.env, runtimeSettings: this.runtimeSettings });
+      const env = createProviderEnv({
+        baseEnv: process.env,
+        runtimeSettings: this.runtimeSettings,
+      });
       return withHistory("grok", env, options.signal, () =>
         this.listImportableSessions({ ...options, review: false }),
       );
@@ -3070,11 +3073,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const modelOption = selection.configOption;
     if (!selection.configChoice || !modelOption) {
       if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
-        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }), {
-          timeoutMs: this.controlRequestTimeoutMs,
-          label: "setSessionModel",
-          retireOnTimeout: true,
-        });
+        await this.runACPRequest(
+          () => connection.unstable_setSessionModel({ sessionId, modelId }),
+          {
+            timeoutMs: this.controlRequestTimeoutMs,
+            label: "setSessionModel",
+            retireOnTimeout: true,
+          },
+        );
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -5572,7 +5578,8 @@ function buildInternalSubagentToolDetail(context: MapToolDetailContext): ToolCal
       "agent",
       "name",
       "Name",
-    ]) ?? (snapshot.title.trim() || "Sub-agent");
+    ]) ??
+    (snapshot.title.trim() || "Sub-agent");
   const description = readString(rawInput, [
     "description",
     "Description",

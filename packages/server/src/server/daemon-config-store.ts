@@ -23,10 +23,7 @@ import {
   MutableDaemonConfigPatchSchema,
   normalizeResumeOnStartup,
 } from "@getpaseo/protocol/messages";
-import type {
-  AgentSkillSelection,
-  ResumeOnStartupValue,
-} from "@getpaseo/protocol/messages";
+import type { AgentSkillSelection, ResumeOnStartupValue } from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
 import {

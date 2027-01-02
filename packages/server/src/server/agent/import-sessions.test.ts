@@ -2517,17 +2517,28 @@ test.each([false, true])(
 test("review shows held foreground sessions once, keeps internal history private and honors scope", async () => {
   const cwd = mkdtempSync(path.join(tmpdir(), "review-import-"));
   importTestDirectories.push(cwd);
-  const listing = vi.fn(async () => makeImportableSessionsResult(
-    ["held", "helper", "new", "new"].map((sessionId) => makeImportableSession({
-      cwd, sessionId, lastActivityAt: "2026-04-30T12:00:00.000Z",
-    })),
-  ));
+  const listing = vi.fn(async () =>
+    makeImportableSessionsResult(
+      ["held", "helper", "new", "new"].map((sessionId) =>
+        makeImportableSession({
+          cwd,
+          sessionId,
+          lastActivityAt: "2026-04-30T12:00:00.000Z",
+        }),
+      ),
+    ),
+  );
   const input: ListImportableProviderSessionsInput = {
     request: makeRequest({ providers: ["codex"], limit: 5000 }),
     agentManager: { listAgents: () => [], listImportableSessions: listing },
     agentStorage: await storageHolding(
       { provider: "codex", cwd, persistence: { provider: "codex", sessionId: "held" } },
-      { provider: "codex", cwd, internal: true, persistence: { provider: "codex", sessionId: "helper" } },
+      {
+        provider: "codex",
+        cwd,
+        internal: true,
+        persistence: { provider: "codex", sessionId: "helper" },
+      },
     ),
     providerSnapshotManager: { getProviderLabel: () => "Codex" },
   };

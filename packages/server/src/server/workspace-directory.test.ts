@@ -101,50 +101,98 @@ class WorkspaceStatus {
     workspaceId?: string;
     activity: TerminalActivity | null;
   }> = [];
-  private readonly directory = new WorkspaceDirectory({
-    getArchivingAt: () => null,
-    logger: createTestLogger(),
-    projectRegistry: projectRegistry([this.project]),
-    workspaceRegistry: {
-      listActive: async () => this.workspaces.filter((w) => !w.archivedAt),
-      get: async (id) => this.workspaces.find((w) => w.workspaceId === id) ?? null,
-    },
-    listAgentPayloads: async () => this.agents,
-    archivedAgentUpdates: async () => [],
-    workspaceLastUserMessageTimes: async () => {
-      const times = new Map<string, string>();
-      for (const agent of this.agents) {
-        if (!agent.workspaceId || !agent.lastUserMessageAt) continue;
-        const previous = times.get(agent.workspaceId);
-        if (!previous || agent.lastUserMessageAt > previous)
-          times.set(agent.workspaceId, agent.lastUserMessageAt);
-      }
-      return times;
-    },
-    listProviderSubagentActivity: async () => this.providerSubagents,
-    listTerminalActivityContributions: async () => this.terminals,
-    isProviderVisibleToClient: () => true,
-    resolveWorkspaceName: (workspace) => resolveWorkspaceDisplayName(workspace),
-    buildWorkspaceDescriptor: async ({ workspace }) => ({
-      id: workspace.workspaceId,
-      projectId: workspace.projectId,
-      projectDisplayName: "project",
-      projectCustomName: null,
-      projectRootPath: this.project.rootPath,
-      workspaceDirectory: workspace.cwd,
-      projectKind: "git",
-      workspaceKind: workspace.kind,
-      background: workspace.background,
-      name: workspace.displayName,
-      archivingAt: null,
-      status: "done",
-      activityAt: null,
-      diffStat: null,
-      scripts: [],
-      gitRuntime: null,
-      githubRuntime: null,
-    }),
-  });
+  readonly scriptReads: string[] = [];
+  readonly descriptorReads: string[] = [];
+  readonly nameReads: string[] = [];
+  readonly promptReads: Array<string[] | undefined> = [];
+  readonly archiveReads: string[] = [];
+  readonly hydratedWorkspaceIds: string[] = [];
+  private readonly directory: WorkspaceDirectory;
+
+  constructor(preview = false, projectProjection = false) {
+    this.directory = new WorkspaceDirectory({
+      workspacePagePreview: preview,
+      getArchivingAt: (id) => {
+        this.archiveReads.push(id);
+        return null;
+      },
+      logger: createTestLogger(),
+      projectRegistry: {
+        list: async () => [this.project],
+        get: async (id) => (id === this.project.projectId ? this.project : null),
+      },
+      workspaceRegistry: {
+        listActive: async () => this.workspaces.filter((w) => !w.archivedAt),
+        get: async (id) => this.workspaces.find((w) => w.workspaceId === id) ?? null,
+        getMany: async (ids) => {
+          this.hydratedWorkspaceIds.push(...ids);
+          return ids.flatMap((id) => {
+            const workspace = this.workspaces.find((row) => row.workspaceId === id);
+            return workspace ? [workspace] : [];
+          });
+        },
+        listColdProjectActivity: projectProjection
+          ? (requestedProjectId) =>
+              this.workspaces
+                .filter((row) => row.projectId === requestedProjectId && !row.archivedAt)
+                .map(({ workspaceId, projectId, background, createdAt, updatedAt }) => ({
+                  workspaceId,
+                  projectId,
+                  background,
+                  createdAt,
+                  updatedAt,
+                }))
+          : undefined,
+      },
+      listAgentPayloads: async () => this.agents,
+      archivedAgentUpdates: async () => [],
+      workspaceLastUserMessageTimes: async (workspaceIds) => {
+        this.promptReads.push(workspaceIds === undefined ? undefined : [...workspaceIds]);
+        const times = new Map<string, string>();
+        for (const agent of this.agents) {
+          if (!agent.workspaceId || !agent.lastUserMessageAt) continue;
+          const previous = times.get(agent.workspaceId);
+          if (!previous || agent.lastUserMessageAt > previous)
+            times.set(agent.workspaceId, agent.lastUserMessageAt);
+        }
+        return times;
+      },
+      listProviderSubagentActivity: async () => this.providerSubagents,
+      listTerminalActivityContributions: async () => this.terminals,
+      isProviderVisibleToClient: () => true,
+      resolveWorkspaceName: (workspace) => {
+        this.nameReads.push(workspace.workspaceId);
+        return resolveWorkspaceDisplayName(workspace);
+      },
+      workspaceScriptsSnapshot: async (workspace) => {
+        this.scriptReads.push(workspace.workspaceId);
+        return [];
+      },
+      buildWorkspaceDescriptor: async ({ workspace, includeScripts = true }) => {
+        this.descriptorReads.push(workspace.workspaceId);
+        if (includeScripts) this.scriptReads.push(workspace.workspaceId);
+        return {
+          id: workspace.workspaceId,
+          projectId: workspace.projectId,
+          projectDisplayName: "project",
+          projectCustomName: null,
+          projectRootPath: this.project.rootPath,
+          workspaceDirectory: workspace.cwd,
+          projectKind: "git",
+          workspaceKind: workspace.kind,
+          background: workspace.background,
+          name: workspace.displayName,
+          archivingAt: null,
+          status: "done",
+          activityAt: null,
+          diffStat: null,
+          scripts: [],
+          gitRuntime: null,
+          githubRuntime: null,
+        };
+      },
+    });
+  }
 
   hasRootAgent(input: AgentState): void {
     this.agents.push(
