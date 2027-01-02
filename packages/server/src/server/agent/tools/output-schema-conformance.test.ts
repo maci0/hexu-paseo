@@ -747,6 +747,7 @@ function createConformanceDeps(options?: {
 
 const TOOL_INPUTS: Record<string, Record<string, unknown>> = {
   speak: { text: "Hello world" },
+  ask_question_async: { question: "Which target?" },
   browser_list_hosts: {},
   browser_list_tabs: {},
   browser_new_tab: { url: "https://example.com" },

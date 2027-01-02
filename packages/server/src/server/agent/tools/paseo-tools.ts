@@ -1,3 +1,4 @@
+import { asyncQuestionsFor, MAX_QUESTION_LENGTH } from "../async-questions.js";
 import { allowsTerminalToolAccess, trackAgentTerminal } from "../../../terminal/handoff.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
@@ -1669,6 +1670,27 @@ function createToolCatalog(
 
   if (options.voiceOnly) {
     return toCatalog();
+  }
+
+  if (callerAgentId) {
+    registerTool(
+      "ask_question_async",
+      {
+        title: "Ask a question",
+        description:
+          "Queue a question for the user and keep working. The answer arrives in a later turn.",
+        inputSchema: { question: z.string().trim().min(1).max(MAX_QUESTION_LENGTH) },
+        outputSchema: { questionId: z.string() },
+      },
+      async ({ question }) => {
+        return {
+          content: [],
+          structuredContent: ensureValidJson(
+            asyncQuestionsFor(agentManager).ask(callerAgentId, question),
+          ),
+        };
+      },
+    );
   }
 
   if (options.browserToolsBroker) {

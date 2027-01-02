@@ -1,3 +1,4 @@
+import { asyncQuestionsFor } from "./agent/async-questions.js";
 import { createFixedRelayControl } from "./test-utils/relay-control.js";
 import { createTerminalManager } from "../terminal/terminal-manager.js";
 import {
@@ -8234,6 +8235,68 @@ describe("agent.queue RPCs and live updates in Session", () => {
       await session.cleanup();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("lists async questions and admits an out-of-order answer without interrupting", async () => {
+    const paseoHome = mkdtempSync(join(tmpdir(), "paseo-async-questions-"));
+    const dispatch = vi.fn(async () => "turn_started" as const);
+    const agentMessages = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      paseoHome,
+      isRunning: () => true,
+      canSteer: () => true,
+      dispatch,
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const agentId = "agent-1";
+    const agentManager = {
+      getAgent: (id: string) =>
+        id === agentId ? ({ id, status: "running", config: {} } as never) : undefined,
+    };
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager,
+      agentStorage: { get: async () => null },
+      agentMessages,
+      messageReceipts: createTestMessageReceipts(paseoHome),
+      paseoHome,
+    });
+    try {
+      const questions = asyncQuestionsFor(session["agentManager"]);
+      const first = questions.ask(agentId, "First question?");
+      const second = questions.ask(agentId, "Second question?");
+      await session.handleMessage({
+        type: "agent.questions.answer.request",
+        requestId: "answer-2",
+        agentId,
+        questionId: second.questionId,
+        answer: "First line\nSecond line",
+      });
+      expect(findByType(messages, "agent.questions.answer.response")?.payload).toEqual({
+        requestId: "answer-2",
+        agentId,
+        error: null,
+      });
+      expect(dispatch).not.toHaveBeenCalled();
+      expect((await agentMessages.list(agentId)).items).toHaveLength(1);
+
+      await session.handleMessage({
+        type: "agent.questions.list.request",
+        requestId: "list",
+        agentId,
+      });
+      expect(findByType(messages, "agent.questions.list.response")?.payload.items).toEqual([
+        { id: first.questionId, question: "First question?", answer: null },
+        { id: second.questionId, question: "Second question?", answer: "First line\nSecond line" },
+      ]);
+    } finally {
+      await session.cleanup();
+      await agentMessages.close();
+      rmSync(paseoHome, { recursive: true, force: true });
     }
   });
 

@@ -5498,6 +5498,34 @@ export class DaemonClientCore {
     return payload;
   }
 
+  private assertAsyncQuestionsSupported(): void {
+    // COMPAT(asyncQuestions): older daemons only offer blocking provider questions.
+    if (this.hostFeatures()?.asyncQuestions !== true) {
+      throw new Error("Update the host to use async questions.");
+    }
+  }
+
+  async listAgentQuestions(
+    agentId: string,
+  ): Promise<CorrelatedResponsePayload<"agent.questions.list.response">["items"]> {
+    this.assertAsyncQuestionsSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.list.response">({
+        message: { type: "agent.questions.list.request", agentId },
+      });
+    if (payload.error) throw new Error(payload.error);
+    return payload.items;
+  }
+
+  async answerAgentQuestion(agentId: string, questionId: string, answer: string): Promise<void> {
+    this.assertAsyncQuestionsSupported();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.answer.response">({
+        message: { type: "agent.questions.answer.request", agentId, questionId, answer },
+      });
+    if (payload.error) throw new Error(payload.error);
+  }
+
   async listAgentBackgroundWork(
     agentId: string,
     options: { requestId?: string; timeout?: number } = {},

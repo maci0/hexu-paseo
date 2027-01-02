@@ -1,5 +1,6 @@
 import { McpImportSession } from "../mcp/session.js";
 // New session subsystems live under `session/<domain>/`, not in this file.
+import { asyncQuestionsFor } from "./agent/async-questions.js";
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -4373,6 +4374,9 @@ export class Session {
         return this.handleProviderSubagentListRequest(msg);
       case "agent.provider_subagents.archive.request":
         return this.handleProviderSubagentArchiveRequest(msg);
+      case "agent.questions.list.request":
+      case "agent.questions.answer.request":
+        return this.handleAsyncQuestionsRequest(msg);
       case "agent.background_work.list.request":
         return this.handleAgentBackgroundWorkListRequest(msg);
       case "agent.background_work.stop.request":
@@ -10702,6 +10706,60 @@ export class Session {
         error,
       },
     });
+  }
+
+  private async handleAsyncQuestionsRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "agent.questions.list.request" | "agent.questions.answer.request" }
+    >,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    const questions = asyncQuestionsFor(this.agentManager);
+    let error: string | null = null;
+    try {
+      const target = await this.resolveVisibleAgent(agentId);
+      if ("error" in target) throw new Error(target.error);
+      if (msg.type === "agent.questions.answer.request") {
+        const answer = msg.answer.trim();
+        if (!answer) throw new Error("Enter an answer");
+        await questions.answer(agentId, msg.questionId, answer, async (text) => {
+          const messageId = `question-answer:${msg.questionId}`;
+          const request = { prompt: text, activeTurnBehavior: "queue" as const };
+          const identity = this.promptIdentity(this.accessSession?.promptAuthor(), undefined);
+          await this.messageReceipts.accept({
+            agentId,
+            messageId,
+            request,
+            admit: async () => {
+              await this.enqueueAgentMessage({
+                agentId,
+                messageId,
+                fingerprint: fingerprintRequest(request),
+                text,
+                attachments: [],
+                identity,
+                activeTurnBehavior: "queue",
+              });
+            },
+          });
+        });
+        void this.agentQueue.flush({ agentId }).catch((err) => {
+          this.sessionLogger.error({ err, agentId }, "Failed to flush queued answer");
+        });
+      }
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    const payload = { agentId, requestId, error };
+    this.emit(
+      msg.type === "agent.questions.list.request"
+        ? {
+            type: "agent.questions.list.response",
+            payload: { ...payload, items: error ? [] : questions.list(agentId) },
+          }
+        : { type: "agent.questions.answer.response", payload },
+    );
   }
 
   private async handleAgentBackgroundWorkListRequest(
