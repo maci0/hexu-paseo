@@ -41,7 +41,9 @@ it("flushes the new contents before they replace the old", async () => {
   await writePrivateFileAtomic(file, "async");
   expect(flushes).toEqual(["old", "sync"]);
   expect(await asyncFs.readFile(file, "utf8")).toBe("async");
-  expect((await asyncFs.stat(file)).mode & 0o777).toBe(0o600);
+  // Windows reports only whether a file is writable; the profile folder's ACL keeps it private.
+  const mode = process.platform === "win32" ? 0o666 : 0o600;
+  expect((await asyncFs.stat(file)).mode & 0o777).toBe(mode);
   expect(await asyncFs.readdir(directory)).toEqual(["config.json"]);
 
   writePrivateFileAtomicSync(file, "unflushed", { flush: false });

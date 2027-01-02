@@ -386,16 +386,24 @@ it("replaces an existing file as a new one with the same mode, through a symlink
   await fs.writeFile(file, "old");
   await fs.chmod(file, 0o750);
   await fs.symlink(file, alias);
+  // Windows keeps only the write permission.
+  const { mode } = await fs.stat(file);
   const before = await fs.open(file, "r");
   try {
-    await overwriteFile(alias, "new");
+    if (process.platform === "win32") {
+      // Windows cannot replace a file that is open: the save fails and the old contents stay.
+      await expect(overwriteFile(alias, "new")).rejects.toMatchObject({ code: "EPERM" });
+    } else {
+      await overwriteFile(alias, "new");
+    }
     // Whoever has the old file open still reads all of it: it was never truncated.
     expect(await before.readFile("utf8")).toBe("old");
   } finally {
     await before.close();
   }
+  if (process.platform === "win32") await overwriteFile(alias, "new");
   expect(await fs.readFile(file, "utf8")).toBe("new");
-  expect((await fs.stat(file)).mode & 0o777).toBe(0o750);
+  expect((await fs.stat(file)).mode).toBe(mode);
   expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
   expect((await fs.readdir(directory)).sort()).toEqual(["alias.sh", "run.sh"]);
 });
@@ -412,7 +420,9 @@ it("overwrites a hard-linked file in place and creates a missing one", async () 
 it.skipIf(process.getuid?.() === 0)("does not replace a read-only file", async () => {
   const file = path.join(directory, "locked.txt");
   await fs.writeFile(file, "kept", { mode: 0o444 });
-  await expect(overwriteFile(file, "new")).rejects.toMatchObject({ code: "EACCES" });
+  await expect(overwriteFile(file, "new")).rejects.toMatchObject({
+    code: process.platform === "win32" ? "EPERM" : "EACCES",
+  });
   expect(await fs.readFile(file, "utf8")).toBe("kept");
 });
 

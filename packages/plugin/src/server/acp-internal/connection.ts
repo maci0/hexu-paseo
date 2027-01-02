@@ -1536,17 +1536,10 @@ class AcpRuntime {
       const remainingMs =
         cursor && sessions.length >= wanted ? extraScanDeadline - performance.now() : undefined;
       if (remainingMs !== undefined && remainingMs <= 0) break;
-      const controlTimeoutMs =
-        this.options.options.acpOptions?.controlRequestTimeoutMs ??
-        DEFAULT_CONTROL_REQUEST_TIMEOUT_MS;
       const request = this.call(this.connection.listSessions({ cwd, cursor }));
       const page =
         remainingMs === undefined
-          ? await withTimeout(
-              request,
-              controlTimeoutMs,
-              `ACP session/list timed out after ${controlTimeoutMs}ms`,
-            )
+          ? await request
           : await withTimeout(request, remainingMs, "ACP listing scan budget expired").catch(
               () => undefined,
             );

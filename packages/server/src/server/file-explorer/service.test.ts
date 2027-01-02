@@ -13,6 +13,7 @@ import {
   truncate,
   writeFile,
 } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -635,7 +636,12 @@ describe("file explorer service", () => {
     try {
       await mkdir(path.join(root, "docs"));
       await writeFile(path.join(root, "docs", "a.md"), "a", "utf8");
-      await writeFile(path.join(root, "docs", "b.md"), "b", { mode: 0o000 });
+      const unreadable = path.join(root, "docs", "b.md");
+      await writeFile(unreadable, "b", { mode: 0o000 });
+      if (process.platform === "win32") {
+        // Windows ignores the mode, so deny Everyone (S-1-1-0) reading the data.
+        execFileSync("icacls", [unreadable, "/deny", "*S-1-1-0:(RD)"]);
+      }
       const copy = await duplicateExplorerEntry({ root, relativePath: "docs" });
       expect(copy.status).toBe("error");
       expect(await readdir(root)).toEqual(["docs"]);

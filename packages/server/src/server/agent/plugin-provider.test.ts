@@ -6377,6 +6377,11 @@ test("PluginAgentProcess does not block subsequent stdout RPC responses when a p
     provider: "test-acp",
     mcpToken: () => "tok",
   });
+  if (process.platform === "win32") {
+    // Without FIFOs no agent process outlives the daemon, so there is no host to send marks.
+    expect(host).toBeUndefined();
+    return;
+  }
   const hosted = new PluginAgentProcess(host, logger);
   const delivered: AgentStreamEvent[] = [];
   hosted.attach({
