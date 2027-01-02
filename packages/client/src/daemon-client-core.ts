@@ -5348,6 +5348,39 @@ export class DaemonClientCore {
     return { seq: payload.seq, epoch: payload.epoch };
   }
 
+  async searchTranscripts({
+    query,
+    cursor,
+    limit,
+    requestId: requestedId,
+    timeout,
+    signal,
+  }: DaemonRequestOptions & {
+    query: string;
+    cursor?: number;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<
+    Extract<SessionOutboundMessage, { type: "search.transcripts.query.response" }>["payload"]
+  > {
+    if (this.hostFeatures()?.search?.transcripts !== true) {
+      throw new HostFeatureUnsupportedError(
+        "search.transcripts",
+        "Update the host to search transcripts.",
+      );
+    }
+    const requestId = this.createRequestId(requestedId);
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      timeout,
+      signal,
+      message: { type: "search.transcripts.query.request", requestId, query, cursor, limit },
+      responseType: "search.transcripts.query.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
   async searchAgentTimeline({
     agentId,
     query,

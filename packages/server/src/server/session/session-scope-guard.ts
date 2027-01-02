@@ -508,6 +508,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   "agent.skills.save_selection.request": "unrestricted",
   "agent.skills.uninstall.request": "unrestricted",
   "agent.timeline.search.request": loc,
+  "search.transcripts.query.request": "unrestricted",
   "agent.timeline.list_prompts.request": loc,
   "agent.timeline.append.request": loc,
   "browser.host.register.request": "unrestricted",
@@ -963,6 +964,13 @@ const OUTBOUND_FILTERS: {
   "agent.timeline.replacement": filterByAgentId,
   "agent.timeline.rewind": filterByAgentId,
   "agent.timeline.search.response": "unrestricted",
+  "search.transcripts.query.response": (msg, ctx) => ({
+    ...msg,
+    payload: {
+      ...msg.payload,
+      hits: msg.payload.hits.filter((hit) => ctx.allowsAgentIdSync(hit.agentId)),
+    },
+  }),
   "agent.timeline.set_subscription.response": "unrestricted",
   "agent.unarchive.response": "unrestricted",
   agent_archived: filterByAgentId,

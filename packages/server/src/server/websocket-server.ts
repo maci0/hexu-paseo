@@ -94,6 +94,7 @@ import type {
 import type { FileObserver } from "./file-explorer/observer.js";
 import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { CreationService } from "./creation/index.js";
+import { TranscriptIndex } from "../search/transcript-index.js";
 import type { DaemonDatabase } from "./database/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -1027,6 +1028,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
   private readonly database: DaemonDatabase;
+  private readonly transcriptIndex?: TranscriptIndex;
   public readonly messageReceipts: MessageReceipts;
   readonly agentMessages: AgentMessageDelivery;
   /** Synced agent queues. Callers evict an agent's partition when it is archived or deleted. */
@@ -1219,6 +1221,7 @@ export class VoiceAssistantWebSocketServer {
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
     this.database = wsConfig.database;
+    this.transcriptIndex = TranscriptIndex.open(this.database, logger);
     this.agentMessages = createAgentMessageDelivery({
       store: resolveAgentMessageQueueStore(agentMessageQueueStore),
       paseoHome,
@@ -3299,6 +3302,7 @@ export class VoiceAssistantWebSocketServer {
       worktreesRoot: this.worktreesRoot,
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
+      transcriptIndex: this.transcriptIndex,
       messageReceipts: this.messageReceipts,
       agentMessages: this.agentMessages,
       agentQueue: this.agentQueue,
@@ -4411,6 +4415,7 @@ export class VoiceAssistantWebSocketServer {
       currentCredentialId: connection.credentialId ?? null,
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       features: {
+        ...(this.transcriptIndex ? { search: { transcripts: true } } : {}),
         connectedHosts: true,
         hostMultiplexing: true,
         // COMPAT(relayProtectedSecurity): added in v0.13.0, remove gate after 2027-04-21.

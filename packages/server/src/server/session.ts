@@ -414,6 +414,8 @@ import {
   needsScopeCheck,
   type SessionScopeResolver,
 } from "./session/session-scope-guard.js";
+import type { TranscriptIndex } from "../search/transcript-index.js";
+import { queryTranscripts } from "../search/transcript-rpc.js";
 import type { PermissionRequirement } from "./authorization/operation-permissions.js";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { PluginAccessRequirement, PluginCallOrigin } from "@getpaseo/plugin/server";
@@ -790,6 +792,7 @@ export interface SessionOptions {
   agentManager: AgentManager;
   agentProjector?: Pick<AgentProjector, "projectStored">;
   agentStorage: AgentStorage;
+  transcriptIndex?: TranscriptIndex;
   messageReceipts: Pick<MessageReceipts, "send" | "accept">;
   agentMessages: AgentMessageDelivery;
   agentQueue?: AgentQueueBackend;
@@ -1162,6 +1165,7 @@ export class Session {
 
   private agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
+  private readonly transcriptIndex?: TranscriptIndex;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
   private readonly agentDirectory: AgentDirectory;
@@ -1425,6 +1429,7 @@ export class Session {
     });
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    this.transcriptIndex = options.transcriptIndex;
     this.projectRegistry = projectRegistry;
     this.workspaceRegistry = workspaceRegistry;
     this.scopeResolver = this.createScopeResolver();
@@ -4365,6 +4370,13 @@ export class Session {
         return this.handleFetchAgentTimelineRequest(msg, source);
       case "agent.timeline.append.request":
         return this.handleAgentTimelineAppendRequest(msg);
+      case "search.transcripts.query.request":
+        return queryTranscripts(
+          this.transcriptIndex,
+          msg,
+          (id) => !this.authorization.hasScope() || this.scopeResolver.allowsAgentIdSync(id),
+          this.sessionLogger,
+        ).then((reply) => this.emitForSource(reply, source));
       case "agent.timeline.search.request":
         return this.handleAgentTimelineSearchRequest(msg, source);
       case "agent.timeline.list_prompts.request":
