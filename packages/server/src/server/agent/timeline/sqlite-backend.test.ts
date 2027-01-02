@@ -953,6 +953,11 @@ it("finds running tool calls without reading the finished ones, in a database th
     expect(plan.map((row) => row.detail)).toEqual([
       expect.stringContaining("timeline_rows_running_tool"),
     ]);
+
+    // The query names the index, so a lookup that scans the chat instead would still succeed here.
+    database.write((sql) => sql.exec("DROP INDEX timeline_rows_running_tool"));
+    expect(() => running()).toThrow("timeline_rows_running_tool");
+    expect(() => running("t2")).toThrow("timeline_rows_running_tool");
   } finally {
     database.close();
   }
