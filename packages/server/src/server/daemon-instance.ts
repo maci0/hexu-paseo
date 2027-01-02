@@ -54,6 +54,33 @@ export async function retryUnconfirmedTerminalCleanup(paseoHome: string): Promis
   await retry(paseoHome);
 }
 
+// COMPAT(supervisorTreeKill): added in v1.0.14, remove once supervisors through v1.0.13 are unsupported.
+// They kill the worker's whole process tree, kept agents included, 10 s after asking it to stop.
+const OVERDUE_WORKER_MS = 7_000;
+
+/**
+ * Identifies the worker `pid`. Call the result once that worker was asked to stop and keep its
+ * agents: it kills the worker alone if it is still there shortly before such a supervisor would
+ * kill its tree. The supervisor goes on with the stop or restart, and the agents survive as they
+ * do a worker crash. Waiting does not keep this process running.
+ */
+export async function guardAgentsOfOverdueWorker(pid: number): Promise<() => void> {
+  const { readProcessBirth } = await import("../utils/process-birth.js");
+  const birth = await readProcessBirth(pid);
+  const endIfOverdue = async () => {
+    if (birth === null || (await readProcessBirth(pid)) !== birth) return;
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (error) {
+      // It ended since it was read.
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  return () => {
+    setTimeout(() => void endIfOverdue(), OVERDUE_WORKER_MS).unref();
+  };
+}
+
 function notReady(home: string, instance: PidLockInfo): Promise<DaemonInstanceError> {
   return createDaemonNotReadyError(home, instance);
 }

@@ -4,7 +4,11 @@ import {
   requireTerminalKeepCapability,
   type DaemonClientCore as DaemonClient,
 } from "@getpaseo/client/internal/daemon-client-core";
-import { stopDaemonInstance, type DaemonInstance } from "@getpaseo/server/daemon-control";
+import {
+  guardAgentsOfOverdueWorker,
+  stopDaemonInstance,
+  type DaemonInstance,
+} from "@getpaseo/server/daemon-control";
 import { connectToDaemon, type ConnectOptions } from "../../utils/client.js";
 import { withOutput, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
@@ -31,7 +35,7 @@ export function daemonStopCommand(): Command {
 // The daemon connection stop needs; stop.test.ts passes an in-memory adapter.
 export type StopDaemonConnection = Pick<
   DaemonClient,
-  "hostFeatures" | "getLastServerInfoMessage" | "shutdownServer" | "close"
+  "hostFeatures" | "getLastServerInfoMessage" | "getDaemonStatus" | "shutdownServer" | "close"
 >;
 
 export interface StopCommandDeps {
@@ -58,7 +62,14 @@ async function runStop(options: CommandOptions, deps: StopCommandDeps) {
       // would close the terminals or agents it was asked to keep.
       if (keepTerminals) requireTerminalKeepCapability(client, describeDaemonTarget(target));
       if (keepAgents) requireAgentKeepCapability(client, describeDaemonTarget(target));
+      const guardAgents =
+        instance && keepAgents
+          ? await guardAgentsOfOverdueWorker(
+              (await client.getDaemonStatus({ timeout: remaining() })).pid,
+            )
+          : undefined;
       await client.shutdownServer({ timeout: remaining(), keepTerminals, keepAgents });
+      guardAgents?.();
     } finally {
       await client.close();
     }
