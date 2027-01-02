@@ -3443,6 +3443,36 @@ describe("timed-out plugin catalogue refresh", () => {
   });
 });
 
+test("aborting a stalled session listing rejects it and stops the ACP process", async () => {
+  const controlDir = createTempDirSync("paseo-acp-listing-abort-");
+  const fixture = fileURLToPath(
+    new URL("../daemon-e2e/antigravity-session-list-fixture.cjs", import.meta.url),
+  );
+  const registration = runAcpProvider({
+    id: "stalled-listing-acp",
+    label: "Stalled Listing ACP",
+    command: [process.execPath, fixture, "--stall-after-first-page", controlDir],
+  });
+  const plugins = new PluginAgentClientRegistry(createTestLogger());
+  plugins.replace([registration]);
+  try {
+    const client = plugins.clients()[registration.id]!;
+    const controller = new AbortController();
+    const reason = new Error("Listing timed out");
+    // The fixture records its PID on the first page request and never answers it.
+    const listing = client.listImportableSessions!({ signal: controller.signal });
+    const rejected = expect(listing).rejects.toBe(reason);
+    const pidFile = join(controlDir, "first-page");
+    await expect.poll(() => readIfPresent(pidFile), { timeout: 5_000 }).not.toBe("");
+    const pid = Number(await readIfPresent(pidFile));
+    controller.abort(reason);
+    await rejected;
+    await expect.poll(() => isRunning(pid), { timeout: 3_000 }).toBe(false);
+  } finally {
+    await plugins.shutdown();
+  }
+});
+
 /** A diagnostic context for a provider that does not report its installation. */
 const NO_INSTALLATION = { inspectInstallation: async () => undefined };
 
@@ -6377,6 +6407,11 @@ test("PluginAgentProcess does not block subsequent stdout RPC responses when a p
     provider: "test-acp",
     mcpToken: () => "tok",
   });
+  if (process.platform === "win32") {
+    // Without FIFOs no agent process outlives the daemon, so there is no host to send marks.
+    expect(host).toBeUndefined();
+    return;
+  }
   const hosted = new PluginAgentProcess(host, logger);
   const delivered: AgentStreamEvent[] = [];
   hosted.attach({

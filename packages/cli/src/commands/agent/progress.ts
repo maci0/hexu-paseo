@@ -45,6 +45,28 @@ function invalidUsage(message: string): CommandError {
   };
 }
 
+/** Returns null when `--clear` removes the progress. */
+function parsePercent(
+  percentArg: string | undefined,
+  statusArg: string | undefined,
+  options: AgentProgressOptions,
+): number | null {
+  if (options.clear) {
+    if (percentArg !== undefined || statusArg !== undefined) {
+      throw invalidUsage("--clear cannot be combined with a percent or status argument");
+    }
+    return null;
+  }
+  if (percentArg === undefined) {
+    throw invalidUsage("Specify a percentage (0-100) or --clear");
+  }
+  const parsed = Number(percentArg.trim().replace(/%$/, ""));
+  if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+    throw invalidUsage(`Invalid percentage "${percentArg}": expected a number from 0 to 100`);
+  }
+  return normalizeAgentProgressPercent(parsed);
+}
+
 export async function runProgressCommand(
   percentArg: string | undefined,
   statusArg: string | undefined,
@@ -57,21 +79,7 @@ export async function runProgressCommand(
     throw invalidUsage("Agent ID is required (pass --agent <id> or run with PASEO_AGENT_ID set)");
   }
 
-  let percent: number | null = null;
-  if (options.clear) {
-    if (percentArg !== undefined || statusArg !== undefined) {
-      throw invalidUsage("--clear cannot be combined with a percent or status argument");
-    }
-  } else {
-    if (percentArg === undefined) {
-      throw invalidUsage("Specify a percentage (0-100) or --clear");
-    }
-    const parsed = Number(percentArg.trim().replace(/%$/, ""));
-    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
-      throw invalidUsage(`Invalid percentage "${percentArg}": expected a number from 0 to 100`);
-    }
-    percent = normalizeAgentProgressPercent(parsed);
-  }
+  const percent = parsePercent(percentArg, statusArg, options);
 
   let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
   try {

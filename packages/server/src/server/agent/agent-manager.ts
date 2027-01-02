@@ -1711,7 +1711,7 @@ function persistenceWithHandoffMetadata(
   return {
     ...handle,
     metadata: {
-      ...(handle.metadata ?? {}),
+      ...handle.metadata,
       ...(handoffMetrics ? { handoffMetrics } : {}),
       ...(localGit ? { handoffLocalGit: localGit } : {}),
     },
@@ -4184,12 +4184,15 @@ export class AgentManager {
       }
     }
     // Cloud CLIs taking the first prompt on argv share Linux's 128 KiB per-argument limit.
-    const argvLimit =
-      targetSession.provider === "antigravity-cloud"
-        ? 120_000 - 4_096
-        : targetSession.provider === "claude-cloud" || targetSession.provider === "grok-cloud"
-          ? 120_000
-          : null;
+    let argvLimit: number | null = null;
+    if (targetSession.provider === "antigravity-cloud") {
+      argvLimit = 120_000 - 4_096;
+    } else if (
+      targetSession.provider === "claude-cloud" ||
+      targetSession.provider === "grok-cloud"
+    ) {
+      argvLimit = 120_000;
+    }
     if (argvLimit !== null) {
       const userPromptText =
         typeof prompt === "string"
@@ -9349,24 +9352,30 @@ export class AgentManager {
     this.trackBackgroundTask(this.timeline.settled({ agentId }).then(save, () => undefined));
   }
 
+  private async applyProviderSubagentEvent(
+    agentId: string,
+    event: Extract<AgentStreamEvent, { type: "provider_subagent" }>,
+  ): Promise<void> {
+    const write = this.providerSubagents.apply(agentId, event.provider, event.event);
+    const starting = event.event.type === "upsert" && event.event.status === "running";
+    if (starting) this.pendingProviderStarts.add(write);
+    let update;
+    try {
+      update = await write;
+      if (update && starting) this.markProviderSubagentRunning(agentId, event.event.id);
+    } finally {
+      if (starting) this.pendingProviderStarts.delete(write);
+    }
+    if (update) this.publishProviderSubagent(update);
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
     delivery?: TimelineDelivery,
   ): Promise<void> {
     if (event.type === "provider_subagent") {
-      const write = this.providerSubagents.apply(agent.id, event.provider, event.event);
-      const starting = event.event.type === "upsert" && event.event.status === "running";
-      if (starting) this.pendingProviderStarts.add(write);
-      let update;
-      try {
-        update = await write;
-        if (update && starting) this.markProviderSubagentRunning(agent.id, event.event.id);
-      } finally {
-        if (starting) this.pendingProviderStarts.delete(write);
-      }
-      if (!update) return;
-      this.publishProviderSubagent(update);
+      await this.applyProviderSubagentEvent(agent.id, event);
       return;
     }
     if (event.type === "process_output_handled") {
@@ -11141,6 +11150,11 @@ export class AgentManager {
     return this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
   }
 
+  private selectPaseoToolsDelivery(deliversViaNative: boolean): PaseoToolsDelivery {
+    if (deliversViaNative) return "native";
+    return this.mcpBaseUrl === null ? "none" : "http";
+  }
+
   private resolveSessionToolSupport(options: {
     clientCapabilities: AgentCapabilityFlags;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
@@ -11166,14 +11180,7 @@ export class AgentManager {
       supportsHttpMcpServers(clientCapabilities) && this.mcpBaseUrl !== null;
     const wantsPaseoTools =
       !isInternal && hasCustomPaseoMcpServer !== true && (generalEnabled || voiceActive);
-    let delivery: PaseoToolsDelivery = "none";
-    if (wantsPaseoTools) {
-      if (deliversViaNative) {
-        delivery = "native";
-      } else if (this.mcpBaseUrl !== null) {
-        delivery = "http";
-      }
-    }
+    const delivery = wantsPaseoTools ? this.selectPaseoToolsDelivery(deliversViaNative) : "none";
     const tools =
       isInteractive && !isInternal && generalEnabled && (deliversViaNative || deliversViaHttpMcp);
     const receivesCatalog = tools && delivery !== "none";

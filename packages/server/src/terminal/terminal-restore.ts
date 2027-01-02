@@ -67,7 +67,10 @@ export function createTerminalRestoreDelivery(input: {
   slot: number;
   chunked: boolean;
   send(frame: Uint8Array): void;
-  getStreamMetadata?: (revision: number, replayPreamble: string) => {
+  getStreamMetadata?: (
+    revision: number,
+    replayPreamble: string,
+  ) => {
     streamEpoch?: string;
     streamOffset?: number;
     preambleBytes?: number;

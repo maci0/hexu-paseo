@@ -160,16 +160,6 @@ function shouldAutoOpenAgent(input: {
 
 const visibilityMapKeys = new WeakMap<Map<string, Agent>, object>();
 
-function visibilityMapKey(agents: Map<string, Agent> | undefined): object | undefined {
-  if (!agents) return undefined;
-  let key = visibilityMapKeys.get(agents);
-  if (!key) {
-    key = {};
-    visibilityMapKeys.set(agents, key);
-  }
-  return key;
-}
-
 // The directory supplies the ID only when the rest of the map is unchanged.
 export function inheritWorkspaceAgentVisibility(
   before: Map<string, Agent>,

@@ -60,6 +60,11 @@ interface ActiveEventSubscription {
   readonly busHandle: EventBusSubscriptionHandle;
 }
 
+function resolveSubscribePatterns(msg: EventsSubscribeRequest) {
+  if (msg.patterns && msg.patterns.length > 0) return msg.patterns;
+  return msg.pattern ? [msg.pattern] : [">"];
+}
+
 /**
  * Headless daemon RPC surface for `events.bus` v1 / `events.subscriptions` v1:
  * - `events.catalog.request`
@@ -180,12 +185,7 @@ export class EventsSession {
   }
 
   private handleSubscribe(msg: EventsSubscribeRequest, source?: object): void {
-    const patterns =
-      msg.patterns && msg.patterns.length > 0
-        ? msg.patterns
-        : msg.pattern
-          ? [msg.pattern]
-          : [">"];
+    const patterns = resolveSubscribePatterns(msg);
 
     const bufferedBeforeResponse: SessionOutboundMessage[] = [];
     let responseSent = false;

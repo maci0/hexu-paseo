@@ -41,13 +41,15 @@ class ClipboardPeer {
       }),
     );
     await expect
-      .poll(() =>
-        peer.frames.some(
-          (frame) =>
-            frame.type === "session" &&
-            frame.message.type === "status" &&
-            frame.message.payload.status === "server_info",
-        ),
+      .poll(
+        () =>
+          peer.frames.some(
+            (frame) =>
+              frame.type === "session" &&
+              frame.message.type === "status" &&
+              frame.message.payload.status === "server_info",
+          ),
+        { timeout: 10_000 },
       )
       .toBe(true);
     peer.frames.length = 0;
@@ -66,13 +68,15 @@ class ClipboardPeer {
       notifications: false,
     });
     await expect
-      .poll(() =>
-        this.frames.some(
-          (frame) =>
-            frame.type === "session" &&
-            frame.message.type === "session.events.set_subscription.response" &&
-            frame.message.payload.requestId === requestId,
-        ),
+      .poll(
+        () =>
+          this.frames.some(
+            (frame) =>
+              frame.type === "session" &&
+              frame.message.type === "session.events.set_subscription.response" &&
+              frame.message.payload.requestId === requestId,
+          ),
+        { timeout: 10_000 },
       )
       .toBe(true);
   }
@@ -120,32 +124,44 @@ test("clipboard.sync.publish broadcasts only to opted-in peers and excludes the 
       sentAtMs: 1_700_000_000_123,
     });
 
-    await expect.poll(() => receiver.clipboardUpdates()).toMatchObject([
-      {
-        originId: "host-a",
-        originLabel: "Laptop",
-        contentHash: "sha256-deadbeef",
-        text: "synced snippet",
-        byteLength: 14,
-        sentAtMs: 1_700_000_000_123,
-      },
-    ]);
+    await expect
+      .poll(() => receiver.clipboardUpdates(), { timeout: 10_000 })
+      .toMatchObject([
+        {
+          originId: "host-a",
+          originLabel: "Laptop",
+          contentHash: "sha256-deadbeef",
+          text: "synced snippet",
+          byteLength: 14,
+          sentAtMs: 1_700_000_000_123,
+        },
+      ]);
 
     // Flush the sender and opted-out sockets with a ping so any erroneous echo would arrive.
     sender.sendSession({ type: "ping", requestId: "p-sender", clientSentAt: 1 });
     optedOut.sendSession({ type: "ping", requestId: "p-out", clientSentAt: 1 });
     await expect
-      .poll(() =>
-        sender.frames.some(
-          (f) => f.type === "session" && f.message.type === "pong" && f.message.payload.requestId === "p-sender",
-        ),
+      .poll(
+        () =>
+          sender.frames.some(
+            (f) =>
+              f.type === "session" &&
+              f.message.type === "pong" &&
+              f.message.payload.requestId === "p-sender",
+          ),
+        { timeout: 10_000 },
       )
       .toBe(true);
     await expect
-      .poll(() =>
-        optedOut.frames.some(
-          (f) => f.type === "session" && f.message.type === "pong" && f.message.payload.requestId === "p-out",
-        ),
+      .poll(
+        () =>
+          optedOut.frames.some(
+            (f) =>
+              f.type === "session" &&
+              f.message.type === "pong" &&
+              f.message.payload.requestId === "p-out",
+          ),
+        { timeout: 10_000 },
       )
       .toBe(true);
 

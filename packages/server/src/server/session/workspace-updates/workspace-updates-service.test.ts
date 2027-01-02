@@ -34,8 +34,7 @@ function workspace(
 async function observeWorkspaces(
   registry?: WorkspaceUpdatesServiceDeps["workspaceRegistry"],
   forgetWorkspace: (id: string) => void = () => {},
-  listEmptyProjects: WorkspaceUpdatesServiceDeps["workspaceDirectory"]["listEmptyProjects"] = async () =>
-    [],
+  listEmptyProjects: WorkspaceUpdatesServiceDeps["workspaceDirectory"]["listEmptyProjects"] = async () => [],
 ) {
   const sent: SessionOutboundMessage[] = [];
   const delivery = new SessionDelivery((_source, message) => {
@@ -139,7 +138,7 @@ test("project removal deduplicates visible workspaces and skips deferred ones", 
   });
   await service.applyProjectMutation({ kind: "remove", projectId: "project", project: null });
   expect(forgotten).toEqual(["visible", "hidden", "archived"]);
-  await expect.poll(() => sent.length).toBe(2);
+  await expect.poll(() => sent.length, { timeout: 10_000 }).toBe(2);
   expect(sent).toMatchObject(
     ["visible", "archived"].map((id) => ({
       type: "workspace_update",

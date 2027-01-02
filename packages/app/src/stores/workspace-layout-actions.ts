@@ -2775,12 +2775,12 @@ function retainPinnedAgentIds(
   // Explicit opens survive absent directory entries, but not known foreign ownership.
   // Once an agent joins this workspace's active directory, normal archive rules apply.
   const foreignSource = snapshot.foreignAgentIds;
-  const foreignPredicate =
-    foreignSource && "has" in foreignSource && typeof foreignSource.has === "function"
-      ? foreignSource
-      : foreignSource && Symbol.iterator in foreignSource
-        ? normalizeStringSet(foreignSource)
-        : null;
+  let foreignPredicate: { has(agentId: string): boolean } | null = null;
+  if (foreignSource && "has" in foreignSource && typeof foreignSource.has === "function") {
+    foreignPredicate = foreignSource;
+  } else if (foreignSource && Symbol.iterator in foreignSource) {
+    foreignPredicate = normalizeStringSet(foreignSource);
+  }
   const retained = new Set<string>();
   for (const agentId of pinned) {
     if (

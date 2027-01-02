@@ -678,7 +678,7 @@ describe("turbopaseo TP3 protocol", () => {
       unlinkSync(sockPath);
     } catch {}
     const received: Array<string | Buffer> = [];
-    const server = createTp3UnixServer(sockPath, (ws) => {
+    const answerMessages = (ws: Tp3UnixSocketAdapter) => {
       ws.on("message", (data: string | Buffer) => {
         received.push(data);
         if (typeof data === "string") {
@@ -687,7 +687,8 @@ describe("turbopaseo TP3 protocol", () => {
           ws.send(new Uint8Array([TP_MAGIC, TP_FLAG_V3, TP_S2C.JOURNAL_SYNC, 42]));
         }
       });
-    });
+    };
+    const server = createTp3UnixServer(sockPath, answerMessages);
     await new Promise<void>((r) => server.once("listening", r));
 
     const rawClient = netConnect(sockPath);
@@ -727,7 +728,7 @@ describe("turbopaseo TP3 protocol", () => {
     } catch {}
     let serverReceived = "";
     let serverAdapter: Tp3UnixSocketAdapter | null = null;
-    const server = createTp3UnixServer(sockPath, (ws) => {
+    const echoText = (ws: Tp3UnixSocketAdapter) => {
       serverAdapter = ws;
       ws.on("message", (data: string | Buffer) => {
         if (typeof data === "string") {
@@ -735,7 +736,8 @@ describe("turbopaseo TP3 protocol", () => {
           ws.send(data);
         }
       });
-    });
+    };
+    const server = createTp3UnixServer(sockPath, echoText);
     await new Promise<void>((r) => server.once("listening", r));
 
     const rawClient = netConnect(sockPath);
@@ -1259,7 +1261,7 @@ describe("turbopaseo TP3 protocol", () => {
   });
 
   it("hydrates TurbopaseoResumeJournal across cold daemon restart from SQLite WAL", async () => {
-    const { existsSync, unlinkSync } = await import("node:fs");
+    const { existsSync } = await import("node:fs");
     const dbPath = `/tmp/tp3-wal-hydrate-test-${process.pid}-${Date.now()}.db`;
     const cleanup = () => {
       for (const suffix of ["", "-wal", "-shm"]) {

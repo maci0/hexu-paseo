@@ -427,6 +427,10 @@ function decodeUtf8(output: Buffer): string {
   return output.toString("utf8");
 }
 
+function resolveTraceLogger(logger: GitCommandOptions["logger"]): GitCommandOptions["logger"] {
+  return typeof logger?.trace === "function" ? logger : undefined;
+}
+
 interface GitCommandSubmission {
   provenance?: string;
   priority?: GitProcessPriority;
@@ -479,7 +483,7 @@ function executeGitCommand<Output>(
       );
       const startedAt = Date.now();
       beginGitCommandMetric(metricsState);
-      const logger = typeof options.logger?.trace === "function" ? options.logger : undefined;
+      const logger = resolveTraceLogger(options.logger);
       const traceContext = logger
         ? {
             command: getConfiguredGitExecutable(),

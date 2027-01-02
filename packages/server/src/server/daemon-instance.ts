@@ -63,6 +63,11 @@ function notReady(home: string, instance: PidLockInfo): Promise<DaemonInstanceEr
   return createDaemonNotReadyError(home, instance);
 }
 
+function describeKept(options: { keepTerminals?: boolean; keepAgents?: boolean }): string {
+  if (options.keepTerminals && options.keepAgents) return "terminals and agents";
+  return options.keepAgents ? "agents" : "terminals";
+}
+
 async function requestInstanceStop(
   home: string,
   instance: PidLockInfo,
@@ -86,12 +91,7 @@ async function requestInstanceStop(
   };
   if (options.keepTerminals || options.keepAgents) {
     // SIGTERM means "stop and close terminals/agents"; keeping them always goes over the RPC.
-    const kept =
-      options.keepTerminals && options.keepAgents
-        ? "terminals and agents"
-        : options.keepAgents
-          ? "agents"
-          : "terminals";
+    const kept = describeKept(options);
     if (!instance.listen || !options.requestShutdown) {
       throw new DaemonInstanceError(
         "STOP_NO_GRACEFUL_CHANNEL",
@@ -166,11 +166,7 @@ export async function stopDaemonInstance(
     );
   }
   if (!instance || !isPidLockOwnerRunning(instance)) {
-    if (instance)
-      await releasePidLock(home, { ownerPid: instance.pid, startedAt: instance.startedAt });
-    // Terminals a `stop --keep-terminals` left behind belong to no daemon now; a plain stop
-    // closes them.
-    await closeLeftoverTerminals(home, { keepTerminals: options.keepTerminals, forced: false });
+    await releaseStoppedInstance(home, instance, options);
     return {
       action: "not_running",
       pid: instance?.pid ?? null,
@@ -215,6 +211,18 @@ export async function stopDaemonInstance(
     await terminateAgentProcesses(home);
   }
   return { action: "stopped", pid: instance.pid, forced, usedLifecycleRpc };
+}
+
+async function releaseStoppedInstance(
+  home: string,
+  instance: PidLockInfo | null,
+  options: { keepTerminals?: boolean },
+): Promise<void> {
+  if (instance)
+    await releasePidLock(home, { ownerPid: instance.pid, startedAt: instance.startedAt });
+  // Terminals a `stop --keep-terminals` left behind belong to no daemon now; a plain stop
+  // closes them.
+  await closeLeftoverTerminals(home, { keepTerminals: options.keepTerminals, forced: false });
 }
 
 function assertStopOptions(options: {

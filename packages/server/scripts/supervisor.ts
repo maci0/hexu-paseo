@@ -111,6 +111,10 @@ function describeExit(code: number | null, signal: NodeJS.Signals | null): strin
   return signal ?? (typeof code === "number" ? `code ${code}` : "unknown");
 }
 
+function isCrashExit(code: number | null, signal: NodeJS.Signals | null): boolean {
+  return (code !== 0 && code !== null) || (signal !== null && signal !== "SIGTERM");
+}
+
 function nonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value : undefined;
 }
@@ -344,8 +348,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       exitOptions.keepTerminals === true
         ? Promise.resolve()
         : runTerminalCleanup("supervisor_exit");
-    const agentCleanup =
-      exitOptions.keepAgents === true ? Promise.resolve() : runAgentCleanup();
+    const agentCleanup = exitOptions.keepAgents === true ? Promise.resolve() : runAgentCleanup();
     Promise.all([terminalCleanup, agentCleanup])
       .then(() => options.onSupervisorExit?.())
       .catch((error) => {
@@ -588,9 +591,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
           return;
         }
 
-        const crashed =
-          restartOnCrash &&
-          ((code !== 0 && code !== null) || (signal !== null && signal !== "SIGTERM"));
+        const crashed = restartOnCrash && isCrashExit(code, signal);
 
         if (restarting || crashed) {
           const closeTerminals = restarting && !pendingKeepTerminals;

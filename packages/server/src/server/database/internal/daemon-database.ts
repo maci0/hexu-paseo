@@ -1,4 +1,4 @@
-import { statSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import type { Logger } from "pino";
 import { createPrivateFileIfMissing, ensurePrivateFile } from "../../private-files.js";
@@ -73,9 +73,9 @@ export interface DaemonDatabase {
   flush(): void;
   /**
    * Runs safe SQLite maintenance: bounded incremental vacuum (or full `VACUUM`), `PRAGMA optimize`,
-   * and `PRAGMA wal_checkpoint(TRUNCATE)`.
+   * and `PRAGMA wal_checkpoint(TRUNCATE)`. Throws at once inside a transaction or after close.
    */
-  compact?(options?: CompactDatabaseOptions): CompactDatabaseResult;
+  compact?(options?: CompactDatabaseOptions): Promise<CompactDatabaseResult>;
   /** Checkpoints the WAL and closes the file. Later calls throw `DatabaseClosedError`. */
   close(): void;
 }
@@ -426,12 +426,18 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
     if (result?.busy) throw new Error("Database WAL checkpoint was blocked; nothing was flushed");
   }
 
-  compact(options?: CompactDatabaseOptions): CompactDatabaseResult {
+  compact(options?: CompactDatabaseOptions): Promise<CompactDatabaseResult> {
     this.assertOpen();
     if (this.state !== "none") throw new Error("Cannot compact the database inside a transaction");
+    return this.runCompaction(options);
+  }
+
+  private async runCompaction(options?: CompactDatabaseOptions): Promise<CompactDatabaseResult> {
     const mode: DaemonDatabaseCompactMode = options?.mode === "vacuum" ? "vacuum" : "checkpoint";
     const startedAt = Date.now();
-    const before = this.measureFootprint();
+    const before = await this.measureFootprint();
+    // The database can close while its files are measured.
+    this.assertOpen();
 
     if (mode === "vacuum") {
       this.statements.clear();
@@ -449,7 +455,7 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
       ensurePrivateDatabaseFiles(this.filePath);
     }
 
-    const after = this.measureFootprint();
+    const after = await this.measureFootprint();
     const durationMs = Math.max(0, Date.now() - startedAt);
     return {
       mode,
@@ -465,13 +471,13 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
     };
   }
 
-  private measureFootprint(): {
+  private async measureFootprint(): Promise<{
     totalBytes: number;
     walBytes: number;
     freeBytes: number;
     freelistCount: number;
     autoVacuum: number;
-  } {
+  }> {
     const pageSize = Math.max(
       0,
       Number(
@@ -497,11 +503,8 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
       ),
     );
     const autoVacuum = Number(
-      (
-        this.connection.prepare("PRAGMA auto_vacuum").get() as
-          | { auto_vacuum?: number }
-          | undefined
-      )?.auto_vacuum ?? 0,
+      (this.connection.prepare("PRAGMA auto_vacuum").get() as { auto_vacuum?: number } | undefined)
+        ?.auto_vacuum ?? 0,
     );
     const freeBytes = freelistCount * pageSize;
     if (!this.filePath) {
@@ -513,9 +516,11 @@ export class SqliteDaemonDatabase implements DaemonDatabase {
         autoVacuum,
       };
     }
-    const mainBytes = fileSizeOrZero(this.filePath);
-    const walBytes = fileSizeOrZero(`${this.filePath}-wal`);
-    const shmBytes = fileSizeOrZero(`${this.filePath}-shm`);
+    const [mainBytes, walBytes, shmBytes] = await Promise.all([
+      fileSizeOrZero(this.filePath),
+      fileSizeOrZero(`${this.filePath}-wal`),
+      fileSizeOrZero(`${this.filePath}-shm`),
+    ]);
     return {
       totalBytes: mainBytes + walBytes + shmBytes,
       walBytes,
@@ -821,9 +826,9 @@ function isThenable(value: unknown): boolean {
   );
 }
 
-function fileSizeOrZero(filePath: string): number {
+async function fileSizeOrZero(filePath: string): Promise<number> {
   try {
-    return Math.max(0, statSync(filePath).size);
+    return Math.max(0, (await stat(filePath)).size);
   } catch {
     return 0;
   }

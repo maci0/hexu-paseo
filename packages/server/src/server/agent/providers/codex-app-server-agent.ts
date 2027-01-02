@@ -2187,11 +2187,8 @@ interface HistoricalCodexSubAgent {
 }
 
 function readCollabReceiverThreadIds(record: Record<string, unknown>): string[] {
-  const list = Array.isArray(record.receiverThreadIds)
-    ? record.receiverThreadIds
-    : Array.isArray(record.receiver_thread_ids)
-      ? record.receiver_thread_ids
-      : [];
+  const list: unknown[] =
+    [record.receiverThreadIds, record.receiver_thread_ids].find((ids) => Array.isArray(ids)) ?? [];
   const ids = list.filter((id): id is string => typeof id === "string" && id.length > 0);
   for (const key of ["newThreadId", "new_thread_id", "threadId", "thread_id"]) {
     const value = record[key];
@@ -7271,6 +7268,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (cancelTurn) this.settleInterruptedTurn();
   }
 
+  /** The app-server is gone, so no later event can end the turn. */
+  private async settleTurnAfterClientExit(
+    client: CodexAppServerClient,
+    stillOwnsTurn: () => boolean,
+  ): Promise<void> {
+    await this.pendingNotifications;
+    if (stillOwnsTurn()) await this.retireClientAndSettleInterruptedTurn(client);
+  }
+
   private async requestForegroundInterrupt({
     client,
     threadId,
@@ -7289,8 +7295,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     for (;;) {
       if (!stillOwnsTurn()) return;
       if (client.isDisposed()) {
-        await this.pendingNotifications;
-        if (stillOwnsTurn()) await this.retireClientAndSettleInterruptedTurn(client);
+        await this.settleTurnAfterClientExit(client, stillOwnsTurn);
         return;
       }
 
@@ -7298,13 +7303,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       const sawTurnStartedAtSend = overrideTurnId !== null || this.currentTurnId !== null;
       try {
         await this.sendTurnInterruptRequest({ client, threadId, turnId });
-        let settledInTime = false;
-        await Promise.race([
-          settled.then(() => {
-            settledInTime = true;
-          }),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, INTERRUPT_TIMEOUT_MS);
+        const settledInTime = await Promise.race([
+          settled.then(() => true),
+          new Promise<boolean>((resolve) => {
+            const timer = setTimeout(() => resolve(false), INTERRUPT_TIMEOUT_MS);
             timer.unref?.();
           }),
         ]);
@@ -7319,8 +7321,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       } catch (error) {
         if (!stillOwnsTurn()) return;
         if (client.isDisposed() || isCodexProcessExitError(error)) {
-          await this.pendingNotifications;
-          if (stillOwnsTurn()) await this.retireClientAndSettleInterruptedTurn(client);
+          await this.settleTurnAfterClientExit(client, stillOwnsTurn);
           return;
         }
         const actualTurnId = !mismatchRetried ? parseCodexTurnIdMismatchError(error) : null;

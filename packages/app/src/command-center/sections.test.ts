@@ -655,9 +655,7 @@ describe("Manager chat search", () => {
     expect(workspaceAgents.map(({ id }) => id)).toEqual(["ordinary", "same-name"]);
     expect(listed("all", "tally", options)).toContain("manager:server:legacy-manager");
     expect(listed("all", "tally project chat", options)).toContain("workspace:server:legacy-main");
-    expect(listed("all", "hexu manager", options)).not.toContain(
-      "workspace:server:legacy-main",
-    );
+    expect(listed("all", "hexu manager", options)).not.toContain("workspace:server:legacy-main");
     expect(directory.managers[0].presentation).toMatchObject({
       title: "Tally",
       subtitle: "hexu Manager",

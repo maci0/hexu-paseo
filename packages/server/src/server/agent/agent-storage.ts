@@ -674,126 +674,111 @@ function assignAgentScalarOptionalFields(
   return true;
 }
 
+/** Assigns an optional field; a key that is present but undefined stays present. */
+function assignOptionalValidated<K extends keyof StoredAgentRecord>(
+  out: Record<string, unknown>,
+  value: Record<string, unknown>,
+  key: K,
+  validate: (field: unknown) => StoredAgentRecord[K] | typeof INVALID,
+): boolean {
+  if (value[key] !== undefined) {
+    const validated = validate(value[key]);
+    if (validated === INVALID) return false;
+    out[key] = validated;
+  } else if (key in value) {
+    out[key] = undefined;
+  }
+  return true;
+}
+
+function validateArchivedQueueIds(value: unknown): string[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const queueIds: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const id = value[i];
+    if (typeof id !== "string" || id.length === 0) return INVALID;
+    queueIds.push(id);
+  }
+  return queueIds;
+}
+
+function validateCapabilities(caps: unknown): AgentCapabilityFlags | typeof INVALID {
+  if (
+    !isPlainRecord(caps) ||
+    typeof caps.supportsStreaming !== "boolean" ||
+    typeof caps.supportsSessionPersistence !== "boolean" ||
+    typeof caps.supportsDynamicModes !== "boolean" ||
+    typeof caps.supportsMcpServers !== "boolean" ||
+    typeof caps.supportsReasoningStream !== "boolean" ||
+    typeof caps.supportsToolInvocations !== "boolean"
+  ) {
+    return INVALID;
+  }
+  const capsOut: Record<string, boolean | undefined> = {};
+  for (const key of Object.keys(caps)) {
+    const v = caps[key];
+    if (v !== undefined && typeof v !== "boolean") return INVALID;
+    capsOut[key] = v;
+  }
+  return capsOut as AgentCapabilityFlags;
+}
+
+function validateAvailableModes(value: unknown): AgentMode[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const modes: AgentMode[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const parsed = STORED_AGENT_MODE_SCHEMA.safeParse(value[i]);
+    if (!parsed.success) return INVALID;
+    modes.push(parsed.data);
+  }
+  return modes;
+}
+
+function validateSlashCommands(value: unknown): AgentSlashCommand[] | typeof INVALID {
+  if (!Array.isArray(value)) return INVALID;
+  const commands: AgentSlashCommand[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (
+      !isPlainRecord(c) ||
+      typeof c.name !== "string" ||
+      typeof c.description !== "string" ||
+      typeof c.argumentHint !== "string"
+    ) {
+      return INVALID;
+    }
+    if (c.kind !== undefined && c.kind !== "command" && c.kind !== "skill") return INVALID;
+    const cmd: AgentSlashCommand = {
+      name: c.name,
+      description: c.description,
+      argumentHint: c.argumentHint,
+    };
+    if (c.kind !== undefined) cmd.kind = c.kind;
+    else if ("kind" in c) cmd.kind = undefined;
+    commands.push(cmd);
+  }
+  return commands;
+}
+
 function assignAgentNestedOptionalFields(
   out: StoredAgentRecord,
   value: Record<string, unknown>,
 ): boolean {
-  if (value.launchEnv !== undefined) {
-    const validated = validateStringRecord(value.launchEnv);
-    if (validated === INVALID) return false;
-    out.launchEnv = validated;
-  } else if ("launchEnv" in value) {
-    out.launchEnv = undefined;
-  }
-  if (value.runtimeInfo !== undefined) {
-    const validated = validateRuntimeInfo(value.runtimeInfo);
-    if (validated === INVALID) return false;
-    out.runtimeInfo = validated;
-  } else if ("runtimeInfo" in value) {
-    out.runtimeInfo = undefined;
-  }
-  if (value.persistence === null) {
-    out.persistence = null;
-  } else if (value.persistence !== undefined) {
-    const validated = validatePersistenceHandleObject(value.persistence);
-    if (validated === INVALID) return false;
-    out.persistence = validated;
-  } else if ("persistence" in value) {
-    out.persistence = undefined;
-  }
-  if (value.previousSessions !== undefined) {
-    const validated = validatePersistenceHandleArray(value.previousSessions);
-    if (validated === INVALID) return false;
-    out.previousSessions = validated;
-  } else if ("previousSessions" in value) {
-    out.previousSessions = undefined;
-  }
-  if (value.sessionMetrics !== undefined) {
-    const validated = validateSessionMetrics(value.sessionMetrics);
-    if (validated === INVALID) return false;
-    out.sessionMetrics = validated;
-  } else if ("sessionMetrics" in value) {
-    out.sessionMetrics = undefined;
-  }
-  if (value.archivedQueueIds !== undefined) {
-    if (!Array.isArray(value.archivedQueueIds)) return false;
-    const queueIds: string[] = [];
-    for (let i = 0; i < value.archivedQueueIds.length; i++) {
-      const id = value.archivedQueueIds[i];
-      if (typeof id !== "string" || id.length === 0) return false;
-      queueIds.push(id);
-    }
-    out.archivedQueueIds = queueIds;
-  } else if ("archivedQueueIds" in value) {
-    out.archivedQueueIds = undefined;
-  }
-  if (value.lastCapabilities !== undefined) {
-    const caps = value.lastCapabilities;
-    if (
-      !isPlainRecord(caps) ||
-      typeof caps.supportsStreaming !== "boolean" ||
-      typeof caps.supportsSessionPersistence !== "boolean" ||
-      typeof caps.supportsDynamicModes !== "boolean" ||
-      typeof caps.supportsMcpServers !== "boolean" ||
-      typeof caps.supportsReasoningStream !== "boolean" ||
-      typeof caps.supportsToolInvocations !== "boolean"
-    ) {
-      return false;
-    }
-    const capsOut: Record<string, boolean | undefined> = {};
-    for (const key of Object.keys(caps)) {
-      const v = caps[key];
-      if (v !== undefined && typeof v !== "boolean") return false;
-      capsOut[key] = v;
-    }
-    out.lastCapabilities = capsOut as AgentCapabilityFlags;
-  } else if ("lastCapabilities" in value) {
-    out.lastCapabilities = undefined;
-  }
-  if (value.lastAvailableModes !== undefined) {
-    if (!Array.isArray(value.lastAvailableModes)) return false;
-    const modes: AgentMode[] = [];
-    for (let i = 0; i < value.lastAvailableModes.length; i++) {
-      const parsed = STORED_AGENT_MODE_SCHEMA.safeParse(value.lastAvailableModes[i]);
-      if (!parsed.success) return false;
-      modes.push(parsed.data);
-    }
-    out.lastAvailableModes = modes;
-  } else if ("lastAvailableModes" in value) {
-    out.lastAvailableModes = undefined;
-  }
-  if (value.lastCommands !== undefined) {
-    if (value.lastCommands === null) {
-      out.lastCommands = null;
-    } else {
-      if (!Array.isArray(value.lastCommands)) return false;
-      const commands: AgentSlashCommand[] = [];
-      for (let i = 0; i < value.lastCommands.length; i++) {
-        const c = value.lastCommands[i];
-        if (
-          !isPlainRecord(c) ||
-          typeof c.name !== "string" ||
-          typeof c.description !== "string" ||
-          typeof c.argumentHint !== "string"
-        ) {
-          return false;
-        }
-        if (c.kind !== undefined && c.kind !== "command" && c.kind !== "skill") return false;
-        const cmd: AgentSlashCommand = {
-          name: c.name,
-          description: c.description,
-          argumentHint: c.argumentHint,
-        };
-        if (c.kind !== undefined) cmd.kind = c.kind;
-        else if ("kind" in c) cmd.kind = undefined;
-        commands.push(cmd);
-      }
-      out.lastCommands = commands;
-    }
-  } else if ("lastCommands" in value) {
-    out.lastCommands = undefined;
-  }
-  return true;
+  return (
+    assignOptionalValidated(out, value, "launchEnv", validateStringRecord) &&
+    assignOptionalValidated(out, value, "runtimeInfo", validateRuntimeInfo) &&
+    assignOptionalValidated(out, value, "persistence", (handle) =>
+      handle === null ? null : validatePersistenceHandleObject(handle),
+    ) &&
+    assignOptionalValidated(out, value, "previousSessions", validatePersistenceHandleArray) &&
+    assignOptionalValidated(out, value, "sessionMetrics", validateSessionMetrics) &&
+    assignOptionalValidated(out, value, "archivedQueueIds", validateArchivedQueueIds) &&
+    assignOptionalValidated(out, value, "lastCapabilities", validateCapabilities) &&
+    assignOptionalValidated(out, value, "lastAvailableModes", validateAvailableModes) &&
+    assignOptionalValidated(out, value, "lastCommands", (commands) =>
+      commands === null ? null : validateSlashCommands(commands),
+    )
+  );
 }
 
 function assignAgentConfigAndControls(

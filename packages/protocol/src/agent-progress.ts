@@ -19,7 +19,9 @@ export function normalizeAgentProgressPercent(percent: number): number {
   return Math.round(Math.min(100, Math.max(0, percent)));
 }
 
-export function normalizeAgentProgressStatus(status: string | null | undefined): string | undefined {
+export function normalizeAgentProgressStatus(
+  status: string | null | undefined,
+): string | undefined {
   if (typeof status !== "string") return undefined;
   const trimmed = status.trim().replace(/\s+/g, " ");
   if (trimmed.length === 0) return undefined;

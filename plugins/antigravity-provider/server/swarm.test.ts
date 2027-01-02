@@ -45,6 +45,13 @@ async function writeSwarmJson(
   await writeFile(path.join(dir, fileName), JSON.stringify(payload), "utf8");
 }
 
+function countEvents(
+  events: readonly AcpSessionObserverEvent[],
+  type: AcpSessionObserverEvent["type"],
+): number {
+  return events.filter((event) => event.type === type).length;
+}
+
 function createObserverHarness(params: {
   homeDir: string;
   sessionId?: string;
@@ -167,9 +174,10 @@ describe("antigravity swarm transcript parsers and tool details", () => {
         '{"status":"switched","name":"parser","model":"model-b","model_display_name":"Model B (Low)"}',
       ),
     ).toEqual({ names: ["parser"], model: "Model B (Low)" });
-    expect(
-      parseSwarmKilled('{"status":"killed","names":["worker-1","worker-2"]}'),
-    ).toEqual(["worker-1", "worker-2"]);
+    expect(parseSwarmKilled('{"status":"killed","names":["worker-1","worker-2"]}')).toEqual([
+      "worker-1",
+      "worker-2",
+    ]);
     expect(
       parseSwarmStatusSnapshot(
         JSON.stringify({
@@ -411,15 +419,15 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       ]);
 
       observer.onTurnEnd?.({ turnId: "t1", state: "completed" });
-      await expect
-        .poll(() => events.filter((e) => e.type === "session.opened").length, { timeout: 2_000 })
-        .toBe(2);
+      await expect.poll(() => countEvents(events, "session.opened"), { timeout: 2_000 }).toBe(2);
 
       const opened = events.filter(
         (e): e is Extract<AcpSessionObserverEvent, { type: "session.opened" }> =>
           e.type === "session.opened",
       );
-      expect(opened.map((e) => ({ id: e.sessionId, title: e.title, toolCallId: e.toolCallId }))).toEqual([
+      expect(
+        opened.map((e) => ({ id: e.sessionId, title: e.title, toolCallId: e.toolCallId })),
+      ).toEqual([
         { id: "conv-w1", title: "worker-1", toolCallId: "call-add-batch" },
         { id: "conv-w2", title: "worker-2", toolCallId: "call-add-batch" },
       ]);
@@ -428,17 +436,10 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       expect(opened[0]!.subtitle).toBe("Swarm: Shard audit · working · Model Alpha (High)");
 
       // Both workers settle to waiting after swarm_wait completes.
-      await expect
-        .poll(
-          () =>
-            events.filter(
-              (e) =>
-                e.type === "session.updated" &&
-                e.subtitle === "Swarm: Shard audit · waiting · Model Alpha (High)",
-            ).length,
-          { timeout: 2_000 },
-        )
-        .toBe(2);
+      const isWaitingUpdate = (e: AcpSessionObserverEvent) =>
+        e.type === "session.updated" &&
+        e.subtitle === "Swarm: Shard audit · waiting · Model Alpha (High)";
+      await expect.poll(() => events.filter(isWaitingUpdate).length, { timeout: 2_000 }).toBe(2);
 
       // Coordinator switches worker-1's model and wakes it up.
       await writeTranscript(
@@ -467,35 +468,22 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         title: "Swarm",
         status: "completed",
         input: { action: "model", name: "worker-1", model: "Model Beta (Medium)" },
-        output: '{"status":"switched","name":"worker-1","model_display_name":"Model Beta (Medium)"}',
+        output:
+          '{"status":"switched","name":"worker-1","model_display_name":"Model Beta (Medium)"}',
         locations: [],
       });
 
-      await expect
-        .poll(
-          () =>
-            events.some(
-              (e) =>
-                e.type === "session.updated" &&
-                e.sessionId === "conv-w1" &&
-                e.subtitle?.includes("Model Beta (Medium)"),
-            ),
-          { timeout: 2_000 },
-        )
-        .toBe(true);
-      await expect
-        .poll(
-          () =>
-            events.some(
-              (e) =>
-                e.type === "timeline.item" &&
-                e.sessionId === "conv-w1" &&
-                e.item.type === "assistant_message" &&
-                e.item.text === "Resumed on model-beta",
-            ),
-          { timeout: 2_000 },
-        )
-        .toBe(true);
+      const isModelSwitchUpdate = (e: AcpSessionObserverEvent) =>
+        e.type === "session.updated" &&
+        e.sessionId === "conv-w1" &&
+        e.subtitle?.includes("Model Beta (Medium)");
+      await expect.poll(() => events.some(isModelSwitchUpdate), { timeout: 2_000 }).toBe(true);
+      const isResumedMessage = (e: AcpSessionObserverEvent) =>
+        e.type === "timeline.item" &&
+        e.sessionId === "conv-w1" &&
+        e.item.type === "assistant_message" &&
+        e.item.text === "Resumed on model-beta";
+      await expect.poll(() => events.some(isResumedMessage), { timeout: 2_000 }).toBe(true);
 
       // Group kill by base name ("worker") closes both worker-1 and worker-2 with killed subtitle.
       observer.onToolCall?.({
@@ -508,9 +496,7 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         locations: [],
       });
 
-      await expect
-        .poll(() => events.filter((e) => e.type === "session.closed").length, { timeout: 2_000 })
-        .toBe(2);
+      await expect.poll(() => countEvents(events, "session.closed"), { timeout: 2_000 }).toBe(2);
       expect(
         events.some(
           (e) =>
@@ -582,7 +568,12 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Helper running checks" },
     ]);
     await writeTranscript(appDataDir, "conv-retired", [
-      { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Final report before kill" },
+      {
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        status: "DONE",
+        content: "Final report before kill",
+      },
     ]);
 
     // 1. Replay recovers all members (including killed) with parent nesting and transcripts.
@@ -630,7 +621,9 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
           subtitle: "Swarm: Refactor pipeline · killed · model-alpha",
         },
       ]);
-      expect(replay.events.some((e) => e.type === "session.closed" && e.sessionId === "conv-retired")).toBe(true);
+      expect(
+        replay.events.some((e) => e.type === "session.closed" && e.sessionId === "conv-retired"),
+      ).toBe(true);
       expect(
         replay.events.some(
           (e) =>
@@ -680,14 +673,20 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       },
     });
     await writeTranscript(appDataDir, "coord-1", [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>Run swarm</USER_REQUEST>" },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "<USER_REQUEST>Run swarm</USER_REQUEST>",
+      },
     ]);
     await writeTranscript(appDataDir, "worker-transcript-id", [
       {
         step_index: 0,
         type: "SYSTEM_MESSAGE",
         status: "DONE",
-        content: "<SYSTEM_MESSAGE>\n[Message] sender=coord-1 content=<swarm_worker>Do task</swarm_worker>\n</SYSTEM_MESSAGE>",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] sender=coord-1 content=<swarm_worker>Do task</swarm_worker>\n</SYSTEM_MESSAGE>",
       },
     ]);
     await writeTranscript(appDataDir, "subagent-transcript-id", [
@@ -695,11 +694,17 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         step_index: 0,
         type: "SYSTEM_MESSAGE",
         status: "DONE",
-        content: "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:00Z sender=coord-1 content=Investigate\n</SYSTEM_MESSAGE>",
+        content:
+          "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-04T05:00:00Z sender=coord-1 content=Investigate\n</SYSTEM_MESSAGE>",
       },
     ]);
     await writeTranscript(appDataDir, "regular-user-session", [
-      { step_index: 0, type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>Hello</USER_REQUEST>" },
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        status: "DONE",
+        content: "<USER_REQUEST>Hello</USER_REQUEST>",
+      },
     ]);
 
     const internal = await findInternalAntigravitySessionIds(appDataDir, [

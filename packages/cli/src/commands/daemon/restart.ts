@@ -25,7 +25,10 @@ export function daemonRestartCommand(): Command {
     .allowExcessArguments(false)
     .option("--timeout <seconds>", "Replacement readiness deadline (default: 600)")
     .option("--kill-terminals", "Close every terminal instead of keeping them across the restart")
-    .option("--kill-agents", "Stop running agent processes instead of keeping them across the restart")
+    .option(
+      "--kill-agents",
+      "Stop running agent processes instead of keeping them across the restart",
+    )
     .action(withOutput(runRestartCommand));
 }
 

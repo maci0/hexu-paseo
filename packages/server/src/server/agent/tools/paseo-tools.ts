@@ -768,6 +768,13 @@ export function createPaseoAgentToolManifest(
   return { tools: createToolCatalog(options, "agent").tools };
 }
 
+function readCallerContext({
+  callerAgentId,
+  resolveCallerContext,
+}: PaseoToolHostDependencies): VoiceCallerContext | null {
+  return callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
+}
+
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
@@ -782,12 +789,11 @@ function createToolCatalog(
     daemonConfigStore,
     callerAgentId,
     resolveSpeakHandler,
-    resolveCallerContext,
     logger,
   } = options;
   const childLogger = logger.child({ module: "agent", component: "paseo-tool-catalog" });
   const agentProjector = new AgentProjector({ agentManager, providerSnapshotManager });
-  const callerContext = callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
+  const callerContext = readCallerContext(options);
   const callerPolicy = createAgentCallerPolicy({
     callerAgentId,
     serverId: options.serverId,

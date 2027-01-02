@@ -90,7 +90,9 @@ const esbuildPackage = createRequire(path.join(packageRoot, "package.json")).res
 );
 const esbuildSubpath = isWin ? "esbuild.exe" : "bin/esbuild";
 await copyFile(
-  createRequire(esbuildPackage).resolve(`@esbuild/${process.platform}-${process.arch}/${esbuildSubpath}`),
+  createRequire(esbuildPackage).resolve(
+    `@esbuild/${process.platform}-${process.arch}/${esbuildSubpath}`,
+  ),
   path.join(outDir, isWin ? "esbuild.exe" : "esbuild"),
 );
 await cp(path.resolve(values["porffor-deps"]), path.join(outDir, "porffor-deps"), {

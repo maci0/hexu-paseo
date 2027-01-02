@@ -1443,15 +1443,7 @@ export class Session {
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.ownsArchiveHeads = !options.archiveHeads;
-    this.archiveHeads =
-      options.archiveHeads ??
-      createArchiveHeads({
-        workspaceRegistry: options.workspaceRegistry,
-        projectRegistry: options.projectRegistry,
-        agentStorage: options.agentStorage,
-        onError: (error, resource) =>
-          this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
-      });
+    this.archiveHeads = this.resolveArchiveHeads(options);
     this.liveHeartbeats = options.liveHeartbeats;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
@@ -1505,14 +1497,8 @@ export class Session {
     this.renameCurrentBranch = renameCurrentBranch ?? renameCurrentBranchDefault;
     this.workspaceGitService = workspaceGitService;
     this.workspaceRuntimeStore = workspaceRuntimeStore;
-    this.workspaceBaseBranch =
-      options.workspaceBaseBranch ??
-      createWorkspaceBaseBranchService({
-        paseoHome: this.paseoHome,
-        worktreesRoot: this.worktreesRoot,
-        workspaceRegistry: this.workspaceRegistry,
-        workspaceGitService: this.workspaceGitService,
-      });
+    const workspaceBaseBranch = this.resolveWorkspaceBaseBranch(options);
+    this.workspaceBaseBranch = workspaceBaseBranch;
 
     this.gitMutation = createGitMutationService({
       workspaceGitService: this.workspaceGitService,
@@ -1533,7 +1519,7 @@ export class Session {
           unarchiveAgent: (id) => unarchiveAgentState(this.agentStorage, this.agentManager, id),
           sessionLogger: this.sessionLogger,
         }),
-      withCheckoutLock: this.workspaceBaseBranch.withCheckoutLock,
+      withCheckoutLock: workspaceBaseBranch.withCheckoutLock,
       lifecycle: this.pluginRuntime,
       serverId,
       workspaceRegistry: this.workspaceRegistry,
@@ -3281,7 +3267,7 @@ export class Session {
       const isolation = this.agentIsolation?.getAgentIsolationStatus(payload.id);
       if (isolation) {
         payload.metadata = {
-          ...(payload.metadata ?? {}),
+          ...payload.metadata,
           [AGENT_ISOLATION_METADATA_KEY]: {
             mode: isolation.mode,
             backend: isolation.backend,
@@ -3710,16 +3696,24 @@ export class Session {
       }
     } finally {
       this.inflightRequests--;
-      if (this.eventBridge) {
-        this.eventBridge.onRpcCompleted({
-          method: msg.type,
-          durationMs: performance.now() - rpcStartedAt,
-          ok: rpcOk,
-          ...(rpcErrorCode ? { errorCode: rpcErrorCode } : {}),
-          callerKind: this.pluginId ? "plugin" : "client",
-        });
-      }
+      this.reportRpcCompleted(msg.type, rpcStartedAt, rpcOk, rpcErrorCode);
     }
+  }
+
+  private reportRpcCompleted(
+    method: string,
+    startedAt: number,
+    ok: boolean,
+    errorCode: string | undefined,
+  ): void {
+    if (!this.eventBridge) return;
+    this.eventBridge.onRpcCompleted({
+      method,
+      durationMs: performance.now() - startedAt,
+      ok,
+      ...(errorCode ? { errorCode } : {}),
+      callerKind: this.pluginId ? "plugin" : "client",
+    });
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {
@@ -4884,6 +4878,14 @@ export class Session {
     });
   }
 
+  private resolveSourceLocalEndpoint(source: object | undefined): string | undefined {
+    return source && this.getSourceLocalEndpoint?.(source);
+  }
+
+  private sourceUsesRelay(source: object | undefined): boolean {
+    return this.isSourceOnRelay?.(source) === true;
+  }
+
   private dispatchDaemonMessage(
     msg: SessionInboundMessage,
     source?: object,
@@ -4891,17 +4893,17 @@ export class Session {
     switch (msg.type) {
       case "daemon.get_status.request":
         return this.daemonSession.handleGetStatusRequest(msg, {
-          localEndpoint: source && this.getSourceLocalEndpoint?.(source),
-          usesRelay: this.isSourceOnRelay?.(source) === true,
+          localEndpoint: this.resolveSourceLocalEndpoint(source),
+          usesRelay: this.sourceUsesRelay(source),
         });
       case "daemon.relay.set.request":
         return this.daemonSession.handleSetRelayRequest(msg, {
-          usesRelay: this.isSourceOnRelay?.(source) === true,
+          usesRelay: this.sourceUsesRelay(source),
         });
       case "daemon.tailscale.set.request":
         return this.daemonSession.handleSetTailscaleRequest(
           msg,
-          source && this.getSourceLocalEndpoint?.(source),
+          this.resolveSourceLocalEndpoint(source),
         );
       case "daemon.clients.list.request":
         return this.daemonSession.handleListClientsRequest(msg, this.delivery);
@@ -11211,6 +11213,27 @@ export class Session {
     });
   }
 
+  private resolveArchiveHeads(options: SessionOptions): ArchiveHeads {
+    if (options.archiveHeads) return options.archiveHeads;
+    return createArchiveHeads({
+      workspaceRegistry: options.workspaceRegistry,
+      projectRegistry: options.projectRegistry,
+      agentStorage: options.agentStorage,
+      onError: (error, resource) =>
+        this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
+    });
+  }
+
+  private resolveWorkspaceBaseBranch(options: SessionOptions): WorkspaceBaseBranchService {
+    if (options.workspaceBaseBranch) return options.workspaceBaseBranch;
+    return createWorkspaceBaseBranchService({
+      paseoHome: this.paseoHome,
+      worktreesRoot: this.worktreesRoot,
+      workspaceRegistry: this.workspaceRegistry,
+      workspaceGitService: this.workspaceGitService,
+    });
+  }
+
   private handleAgentQueueSyncRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
     source?: object,
@@ -12614,8 +12637,7 @@ export class Session {
 
     if (!(bucket instanceof Set)) {
       if (
-        (!onlySource || bucket.owner.source === onlySource) &&
-        (!excludeSource || bucket.owner.source !== excludeSource) &&
+        isSelectedSource(bucket.owner.source, onlySource, excludeSource) &&
         this.shouldDeliverSubscribedEventToSource(event, bucket.owner.source, isProjectlessAgent)
       ) {
         this.emitEventToOwner(bucket, message, null);
@@ -12646,8 +12668,7 @@ export class Session {
     const notified = new Set<object>();
     for (const subscription of bucket) {
       if (
-        (onlySource && subscription.owner.source !== onlySource) ||
-        (excludeSource && subscription.owner.source === excludeSource) ||
+        !isSelectedSource(subscription.owner.source, onlySource, excludeSource) ||
         !this.shouldDeliverSubscribedEventToSource(
           event,
           subscription.owner.source,
@@ -12970,6 +12991,10 @@ function statusEventCategory(
     default:
       return null;
   }
+}
+
+function isSelectedSource(source: object, onlySource?: object, excludeSource?: object): boolean {
+  return (!onlySource || source === onlySource) && (!excludeSource || source !== excludeSource);
 }
 
 function subscribedAgentId(message: SessionOutboundMessage): string | null {

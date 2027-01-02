@@ -381,9 +381,15 @@ export class JsonlRpcProcess {
     }
     const err = error instanceof Error ? error : new Error(String(error));
     this.options.logger.warn({ err }, `${this.diagnosticName} stdin write failed`);
-    void this.close(err).finally(() => {
-      this.notifyExit({ code: null, signal: null, error: err, stopTimedOut: this.stopTimedOut });
-    });
+    void this.closeAndNotifyExit(err);
+  }
+
+  private async closeAndNotifyExit(error: Error): Promise<void> {
+    try {
+      await this.close(error);
+    } finally {
+      this.notifyExit({ code: null, signal: null, error, stopTimedOut: this.stopTimedOut });
+    }
   }
 
   private failAll(error: Error): void {

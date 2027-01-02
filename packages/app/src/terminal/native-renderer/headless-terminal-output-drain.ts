@@ -247,6 +247,16 @@ export function createNativeTerminalOutputDrain(
     });
   }
 
+  function applySizeOperation(operation: Exclude<DrainOperation, { type: "write" }>): void {
+    if (operation.type === "reset") {
+      options.reset(operation.size);
+      return;
+    }
+    options.restoreSize();
+    replaying = false;
+    if (operation.onSettled) replayCommitWaiters.push(operation.onSettled);
+  }
+
   async function drainPending(): Promise<void> {
     if (disposed || draining) {
       return;
@@ -262,13 +272,7 @@ export function createNativeTerminalOutputDrain(
         const operation = operations[operationHead]!;
         if (operation.type !== "write") {
           shiftOperation();
-          if (operation.type === "reset") {
-            options.reset(operation.size);
-          } else {
-            options.restoreSize();
-            replaying = false;
-            if (operation.onSettled) replayCommitWaiters.push(operation.onSettled);
-          }
+          applySizeOperation(operation);
           requestPaint();
           continue;
         }

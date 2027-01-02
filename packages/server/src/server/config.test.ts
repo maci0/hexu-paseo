@@ -47,23 +47,20 @@ describe("server config", () => {
     ["off", "off"],
     ["prompt", "prompt"],
     ["auto", "auto"],
-  ] as const)(
-    "restart recovery normalizes %s to %s",
-    async (configured, expected) => {
-      const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-recovery-"));
-      roots.push(paseoHome);
-      await writeFile(
-        path.join(paseoHome, "config.json"),
-        JSON.stringify({
-          version: 1,
-          agents: { resumeOnStartup: configured, resumePrompt: "Continue exactly.\n" },
-        }),
-      );
-      const config = loadConfig(paseoHome, { env: {} });
-      expect(config.resumeOnStartup).toBe(expected);
-      expect(config.resumePrompt).toBe("Continue exactly.\n");
-    },
-  );
+  ] as const)("restart recovery normalizes %s to %s", async (configured, expected) => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-recovery-"));
+    roots.push(paseoHome);
+    await writeFile(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: { resumeOnStartup: configured, resumePrompt: "Continue exactly.\n" },
+      }),
+    );
+    const config = loadConfig(paseoHome, { env: {} });
+    expect(config.resumeOnStartup).toBe(expected);
+    expect(config.resumePrompt).toBe("Continue exactly.\n");
+  });
 
   test("records when the daemon is managed by Paseo Desktop", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-desktop-managed-"));
