@@ -21,6 +21,7 @@ import {
   AgentManagerShuttingDownError,
   commandMayHaveChangedExternalState,
   type AgentManagerEvent,
+  type AgentManagerOptions,
   type ManagedAgent,
 } from "./agent-manager.js";
 import { agentStorageSchema, parseStoredAgentRecord } from "./agent-storage.js";
@@ -3225,9 +3226,16 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
+  let catalogReads = 0;
+  const client = new (class extends TestAgentClient {
+    override async fetchCatalog() {
+      catalogReads += 1;
+      return super.fetchCatalog();
+    }
+  })();
   const manager = new AgentManager({
     clients: {
-      codex: new TestAgentClient(),
+      codex: client,
     },
     registry: storage,
     logger,
@@ -3246,6 +3254,71 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
 
   expect(snapshot.config.model).toBe("gpt-5.4");
   expect(snapshot.config.modeId).toBeUndefined();
+  expect(catalogReads).toBe(1);
+});
+
+test("createAgent keeps an explicit default model the provider's catalog lists", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-router-model-"));
+  const client = new (class extends TestAgentClient {
+    override async fetchCatalog() {
+      return {
+        models: [
+          { provider: this.provider, id: "default", label: "Auto" },
+          { provider: this.provider, id: "gpt-5.4", label: "GPT-5.4", isDefault: true },
+        ],
+        modes: [],
+      };
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    idFactory: () => "00000000-0000-4000-8000-000000000103",
+  });
+
+  try {
+    const snapshot = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    expect(snapshot.config.model).toBe("default");
+    expect(client.createdConfigs.map((config) => config.model)).toEqual(["default"]);
+  } finally {
+    await manager.closeAgent("00000000-0000-4000-8000-000000000103").catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("createAgent drops the default model placeholder when the catalog cannot be read", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-unreadable-catalog-"));
+  const client = new (class extends TestAgentClient {
+    override async fetchCatalog(): Promise<never> {
+      throw new Error("catalog refresh failed");
+    }
+  })();
+  const agentId = "00000000-0000-4000-8000-000000000104";
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    idFactory: () => agentId,
+  });
+
+  try {
+    const snapshot = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "default" },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    expect(snapshot.config.model).toBeUndefined();
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("listDraftCommands returns no commands without guessing a missing model", async () => {
@@ -20352,7 +20425,10 @@ function launchWrapPluginSessions(wrap: () => TestLaunchWrap | undefined) {
   return { sessions, failedLaunches };
 }
 
-function createLaunchWrapManager(client: LaunchWrapRecordingClient) {
+function createLaunchWrapManager(
+  client: LaunchWrapRecordingClient,
+  workspaceSandbox?: AgentManagerOptions["workspaceSandbox"],
+) {
   const workdir = mkdtempSync(join(tmpdir(), "agent-launch-wrap-"));
   onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -20363,9 +20439,31 @@ function createLaunchWrapManager(client: LaunchWrapRecordingClient) {
     registry: storage,
     logger,
     pluginSessions: sessions,
+    workspaceSandbox,
   });
   return { manager, storage, workdir, failedLaunches, hook };
 }
+
+test("workspace shadows require a wrap-capable provider only in the matching workspace", async () => {
+  const client = new LaunchWrapRecordingClient(false);
+  const { manager, workdir } = createLaunchWrapManager(client, {
+    hasShadows: (id) => id === "wks_private",
+    prepareLaunch: async () => ({ env: {}, backend: "none", wrap: ["/usr/bin/bwrap"] }),
+  });
+  const config = { provider: "codex", cwd: workdir } as const;
+  await expect(
+    manager.createAgent(config, undefined, { workspaceId: "wks_private" }),
+  ).rejects.toMatchObject({ code: "launch_wrap_unsupported" });
+  expect(client.calls.create).toBe(0);
+  const other = await manager.createAgent(config, undefined, { workspaceId: "wks_other" });
+  expect(client.launchContexts[0]?.wrap).toBeUndefined();
+  await manager.closeAgent(other.id);
+
+  client.supportsLaunchWrap = true;
+  const scoped = await manager.createAgent(config, undefined, { workspaceId: "wks_private" });
+  expect(client.launchContexts[1]?.wrap).toEqual(["/usr/bin/bwrap"]);
+  await manager.closeAgent(scoped.id);
+});
 
 test("a wrapped open rejects on every path for a provider that does not apply wraps", async () => {
   const client = new LaunchWrapRecordingClient(false);

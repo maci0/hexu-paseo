@@ -221,11 +221,7 @@ function isVisibleProviderSubagent(
   params: SelectSubagentsParams,
   nestingSupported: boolean,
 ): boolean {
-  if (
-    subagent.archivedAt != null ||
-    state.pendingArchivedIds.has(key) ||
-    hiddenBucket?.has(key)
-  ) {
+  if (subagent.archivedAt != null || state.pendingArchivedIds.has(key) || hiddenBucket?.has(key)) {
     return false;
   }
   if (

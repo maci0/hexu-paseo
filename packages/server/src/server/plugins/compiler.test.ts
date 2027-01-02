@@ -1381,6 +1381,49 @@ process.on("message", (message) => {
     expect(await results).toEqual([compiled, compiled, compiled]);
   }, 30_000);
 
+  it("isolates native client and server bundles in separate workers", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "paseo-native-targets-"));
+    temporaryDirectories.push(directory);
+    const modulePath = path.join(directory, "worker.mjs");
+    await writeFile(
+      modulePath,
+      `
+process.on("message", (task) => {
+  if (task.kind === "native") {
+    process.send({ kind: "result", value: task.bundle });
+    return;
+  }
+  const value = task.kind === "resolve"
+    ? { manifest: { id: "sample" }, entries: { client: "a", server: "b" } }
+    : {
+        clientBundle: task.entries?.client ? "client-" + process.pid : null,
+        serverBundle: task.entries?.server ? "server-" + process.pid : null,
+      };
+  process.send({ kind: "result", value });
+});
+`,
+    );
+    await writeFile(path.join(directory, "revision"), "test");
+    const compiler = new PluginCompiler({
+      native: true,
+      nativePaths: { runtime: directory, cache: path.join(directory, "cache") },
+      forkWorker: (_modulePath, args, options) =>
+        fork(modulePath, args, { ...options, execArgv: [] }),
+    });
+    try {
+      const direct = await compiler.run({ kind: "entries", entries: { client: "a", server: "b" } });
+      const plugin = await compiler.run({ kind: "directory", directory, version: "1.0.0" });
+      for (const result of [direct, plugin]) {
+        expect(result.clientBundle).toMatch(/^client-/);
+        expect(result.serverBundle).toMatch(/^server-/);
+        expect(result.clientBundle?.split("-")[1]).not.toBe(result.serverBundle?.split("-")[1]);
+      }
+      expect(plugin.manifest.id).toBe("sample");
+    } finally {
+      await compiler.close();
+    }
+  });
+
   it("resolves prebuilt and cached executables while a native compile is blocked", async () => {
     const runtime = await mkdtemp(path.join(tmpdir(), "paseo-native-compiler-"));
     temporaryDirectories.push(runtime);

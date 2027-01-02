@@ -256,10 +256,23 @@ describe("DaemonEventBus ring buffer, restart-safe cursors, ordering & ack fenci
     });
 
     // Publish seq 1 (matches workspace.*) then seq 2..4 (daemon.*, NOT delivered to sub).
-    bus.publish({ topic: "workspace.updated", source: { kind: "daemon" }, workspaceId: "w1", payload: {} });
+    bus.publish({
+      topic: "workspace.updated",
+      source: { kind: "daemon" },
+      workspaceId: "w1",
+      payload: {},
+    });
     bus.publish({ topic: "plugin.loaded", source: { kind: "daemon" }, payload: { pluginId: "x" } });
-    bus.publish({ topic: "plugin.draining", source: { kind: "daemon" }, payload: { pluginId: "x" } });
-    bus.publish({ topic: "plugin.unloaded", source: { kind: "daemon" }, payload: { pluginId: "x" } });
+    bus.publish({
+      topic: "plugin.draining",
+      source: { kind: "daemon" },
+      payload: { pluginId: "x" },
+    });
+    bus.publish({
+      topic: "plugin.unloaded",
+      source: { kind: "daemon" },
+      payload: { pluginId: "x" },
+    });
 
     expect(bus.getRingStats().latestSeq).toBe(4);
     expect(sub.getDeliveredSeq()).toBe(1);
@@ -428,8 +441,18 @@ describe("DaemonEventBus ring buffer, restart-safe cursors, ordering & ack fenci
       onEvent: (f) => setSeen.push(`${f.envelope.topic}:${f.envelope.workspaceId ?? ""}`),
     });
 
-    bus.publish({ topic: "workspace.updated", source: { kind: "daemon" }, workspaceId: "ws-1", payload: {} });
-    bus.publish({ topic: "workspace.updated", source: { kind: "daemon" }, workspaceId: "ws-2", payload: {} });
+    bus.publish({
+      topic: "workspace.updated",
+      source: { kind: "daemon" },
+      workspaceId: "ws-1",
+      payload: {},
+    });
+    bus.publish({
+      topic: "workspace.updated",
+      source: { kind: "daemon" },
+      workspaceId: "ws-2",
+      payload: {},
+    });
     bus.publish({ topic: "plugin.loaded", source: { kind: "daemon" }, payload: { pluginId: "p" } });
 
     // Scope None sees daemon events without workspaceId, NEVER workspace-scoped events!
@@ -688,9 +711,9 @@ describe("UnicastRpcRouter isolation, deadlines, byte budget & metadata-only rpc
     expect(shouldEmitRpcCompleted("events.catalog.request")).toBe(false);
 
     // Retained payload byte budget rejected BEFORE dispatch.
-    await expect(
-      rpc.call("demo", "compute", { blob: "x".repeat(600) }),
-    ).rejects.toMatchObject({ code: "overloaded" });
+    await expect(rpc.call("demo", "compute", { blob: "x".repeat(600) })).rejects.toMatchObject({
+      code: "overloaded",
+    });
 
     // Real deadline timer fires on silent responder and marks outcome_unknown if side effect started.
     let secondTryStartResult = true;
@@ -701,9 +724,7 @@ describe("UnicastRpcRouter isolation, deadlines, byte budget & metadata-only rpc
       secondTryStartResult = ctx.tryStartEffect();
       return new Promise(() => {});
     });
-    const silentErr = await rpc
-      .call("demo", "silent", {}, { timeoutMs: 25 })
-      .catch((err) => err);
+    const silentErr = await rpc.call("demo", "silent", {}, { timeoutMs: 25 }).catch((err) => err);
     expect(secondTryStartResult).toBe(false);
     expect(silentErr).toBeInstanceOf(UnicastRpcError);
     expect((silentErr as UnicastRpcError).code).toBe("outcome_unknown");

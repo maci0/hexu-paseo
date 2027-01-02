@@ -1,94 +1,41 @@
-import { existsSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { access } from "node:fs/promises";
+import { join, dirname, resolve as resolvePath } from "node:path";
 
-// Where the Paseo CLI lives, for the PATH entry and PASEO_HOOK_CLI every terminal gets. Kept
-// apart from terminal.ts so the daemon can resolve it without loading node-pty.
-
-const require = createRequire(import.meta.url);
-const PASEO_CLI_BIN_ENTRY = "@getpaseo/cli/bin/paseo";
+// Where the Paseo CLI lives, for the PATH entry every terminal gets. Kept apart from terminal.ts
+// so the daemon can resolve it without loading node-pty.
+// Launchers that ship the CLI (@getpaseo/cli, @getpaseo/desktop, Nix) pass PASEO_CLI;
+// @getpaseo/server does not depend on @getpaseo/cli.
 
 export function resolveExternalProcessPath(filePath: string): string {
   return filePath.replace(/\.asar(?=[/\\]|$)/, ".asar.unpacked");
 }
 
-export function resolvePaseoCliBinDir(): string | null {
-  const cliExecutable = resolvePaseoCliExecutablePath();
-  return cliExecutable ? dirname(cliExecutable) : null;
+export function configuredPaseoCli(): string | undefined {
+  const cli = process.env.PASEO_CLI?.trim();
+  return cli ? resolvePath(cli) : undefined;
 }
 
-export function resolvePaseoCliExecutablePath(): string | null {
-  const configuredCli = process.env.PASEO_CLI?.trim();
-  if (configuredCli) {
-    return resolvePath(configuredCli);
-  }
-
-  if (process.versions.v8 === "0.0.0") {
-    for (const name of process.platform === "win32"
-      ? ["hexud.exe", "paseo.exe"]
-      : ["hexud", "paseo"]) {
-      const sibling = join(dirname(process.execPath), name);
-      if (existsSync(sibling)) {
-        return sibling;
-      }
-    }
-    return null;
-  }
-  const cliEntrypoint = resolvePaseoCliBinEntrypoint();
-  if (!cliEntrypoint) {
-    return null;
-  }
-
-  const externalCliEntrypoint = resolveExternalProcessPath(cliEntrypoint);
-  const npmBinDir = findNpmBinDir(dirname(externalCliEntrypoint));
-  if (npmBinDir) {
-    const shim = resolvePaseoCliShim(npmBinDir);
-    if (shim) {
-      return shim;
-    }
-  }
-
-  return externalCliEntrypoint;
+export function nativeCliCandidates(): string[] {
+  if (process.versions.v8 !== "0.0.0") return [];
+  const ext = process.platform === "win32" ? ".exe" : "";
+  return ["hexud", "paseo"].map((name) => join(dirname(process.execPath), name + ext));
 }
 
-function resolvePaseoCliBinEntrypoint(): string | null {
-  try {
-    return require.resolve(PASEO_CLI_BIN_ENTRY);
-  } catch {
-    return null;
-  }
-}
-
-function findNpmBinDir(startPath: string): string | null {
-  let current = startPath;
-  while (true) {
-    const candidate = join(current, "node_modules", ".bin");
-    if (hasPaseoCliShim(candidate)) {
-      return candidate;
-    }
-
-    const parent = dirname(current);
-    if (parent === current) {
-      return null;
-    }
-    current = parent;
-  }
-}
-
-function hasPaseoCliShim(binDir: string): boolean {
-  return resolvePaseoCliShim(binDir) !== null;
-}
-
-function resolvePaseoCliShim(binDir: string): string | null {
-  for (const name of paseoCliShimNames()) {
-    const candidate = join(binDir, name);
-    if (existsSync(candidate)) {
-      return candidate;
+export async function resolvePaseoCliExecutablePath(): Promise<string | null> {
+  const configured = configuredPaseoCli();
+  if (configured) return configured;
+  for (const sibling of nativeCliCandidates()) {
+    try {
+      await access(sibling);
+      return sibling;
+    } catch {
+      // Older releases only shipped the legacy executable.
     }
   }
   return null;
 }
 
-function paseoCliShimNames(): string[] {
-  return process.platform === "win32" ? ["paseo.cmd", "paseo.exe", "paseo"] : ["paseo"];
+export async function resolvePaseoCliBinDir(): Promise<string | null> {
+  const cli = await resolvePaseoCliExecutablePath();
+  return cli ? dirname(cli) : null;
 }

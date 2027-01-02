@@ -467,10 +467,15 @@ class ProviderRuntime {
       cwd?: string;
       limit?: number;
     } = {},
+    signal?: AbortSignal,
   ): Promise<Extract<ProviderEvent, { type: "sessions" }>["sessions"]> {
+    signal?.throwIfAborted();
     const connection = await this.ensureConnectionForListing();
     if (!connection || !connection.capabilities.includes("session.list")) return [];
-    const event = await this.complete({ type: "sessions", requestId: randomUUID(), ...input });
+    const event = await this.complete(
+      { type: "sessions", requestId: randomUUID(), ...input },
+      signal,
+    );
     if (event.type !== "sessions")
       throw new Error("Provider returned an invalid sessions response");
     return event.sessions;
@@ -532,9 +537,7 @@ class ProviderRuntime {
       if (session.hasPendingOpen()) {
         session.cancelOpen(error instanceof Error ? error : new Error(String(error)));
         if (connection.capabilities.includes("request.cancel")) {
-          void connection
-            .send({ type: "request.cancel", requestId })
-            .catch(() => undefined);
+          void connection.send({ type: "request.cancel", requestId }).catch(() => undefined);
         }
         await session.process?.close().catch(() => undefined);
       }
@@ -1023,6 +1026,7 @@ class ProviderRuntimeSession {
       if (signal.aborted) {
         throw new Error(
           `Plugin provider '${this.runtime.providerId}' timed out configuring session after ${timeoutMs}ms`,
+          { cause: error },
         );
       }
       throw error;
@@ -1065,6 +1069,7 @@ class ProviderRuntimeSession {
       if (signal.aborted) {
         throw new Error(
           `Plugin provider '${this.runtime.providerId}' timed out interrupting session after ${timeoutMs}ms`,
+          { cause: error },
         );
       }
       throw error;
@@ -1189,12 +1194,12 @@ class ProviderRuntimeSession {
     return this.openRequest !== null;
   }
 
-  cancelOpen(error: Error): void {
+  cancelOpen(reason: Error): void {
     const openRequest = this.openRequest;
     this.openRequest = null;
     if (openRequest) {
       openRequest.deferred.promise.catch(() => undefined);
-      openRequest.deferred.reject(error);
+      openRequest.deferred.reject(reason);
     }
     this.terminal = true;
     this.runtime.discardPendingOpenDescendants(this);
@@ -1548,11 +1553,10 @@ class PluginAgentClient implements AgentClient {
   async listImportableSessions(
     options: ListImportableSessionsOptions = {},
   ): Promise<ImportableProviderSession[]> {
-    const sessions = await this.runtime.listSessions({
-      query: options.query,
-      cwd: options.cwd,
-      limit: options.limit,
-    });
+    const sessions = await this.runtime.listSessions(
+      { query: options.query, cwd: options.cwd, limit: options.limit },
+      options.signal,
+    );
     return sessions.map((session) => ({
       providerHandleId: encodePersistence(session.persistence),
       cwd: session.cwd,

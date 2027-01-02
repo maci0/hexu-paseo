@@ -31,10 +31,12 @@ type BundleTask =
 
 export type CompilerTask =
   | BundleTask
+  | { kind: "resolve"; directory: string; version: string; builtinId?: string }
   | { kind: "native"; bundle: string; runtime: string; cache: string };
 
 interface TaskResult {
   entries: Awaited<ReturnType<typeof build.compilePlugin>>;
+  resolve: Awaited<ReturnType<typeof build.resolveDirectoryPlugin>>;
   directory: Awaited<ReturnType<typeof build.compileDirectoryPlugin>>;
   prepare: void;
   native: string;
@@ -137,6 +139,25 @@ class CompilerSlot {
   ) {}
 
   async run<T extends CompilerTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
+    if (this.native && task.kind === "directory") {
+      const { manifest, entries } = await this.run({ ...task, kind: "resolve" }, onLog);
+      const bundles = await this.run({ kind: "entries", entries }, onLog);
+      return { manifest, ...bundles } as TaskResult[T["kind"]];
+    }
+    // Overlapping esbuild callbacks can crash the native worker on large dual-entry plugins.
+    // Keep both builds in this slot, each with a fresh process.
+    if (this.native && task.kind === "entries" && task.entries.client && task.entries.server) {
+      const { client, server } = task.entries;
+      const { clientBundle } = await this.run(
+        { kind: "entries", entries: { client, server: null } },
+        onLog,
+      );
+      const { serverBundle } = await this.run(
+        { kind: "entries", entries: { client: null, server } },
+        onLog,
+      );
+      return { clientBundle, serverBundle } as TaskResult[T["kind"]];
+    }
     try {
       return await this.runOnce(task, onLog);
     } catch (error) {

@@ -640,16 +640,17 @@ describe("panel-store persistence", () => {
     const reloaded = createPanelStore(backing.storage);
     await reloaded.persist.rehydrate();
 
-    expect(reloaded.getState()).toMatchObject({
+    const restored = reloaded.getState();
+    expect(restored).toMatchObject({
       desktop: store.getState().desktop,
-      expandedPathsByWorkspace: { [workspace.key]: [".", "src"] },
-      diffCollapsedFoldersByWorkspace: { [workspace.key]: ["src/generated"] },
-      collapsedFilePathsByWorkspace: { [workspace.key]: ["src/large.ts"] },
       sidebarWidth: 420,
       explorerSortOption: "modified",
       explorerShowHiddenFiles: false,
       treeRailWidth: 310,
       fileTreeVisible: false,
     });
+    expect(restored.expandedPathsByWorkspace.get(workspace.key)).toEqual([".", "src"]);
+    expect(restored.diffCollapsedFoldersByWorkspace.get(workspace.key)).toEqual(["src/generated"]);
+    expect(restored.collapsedFilePathsByWorkspace.get(workspace.key)).toEqual(["src/large.ts"]);
   });
 });

@@ -2991,8 +2991,10 @@ describe("Codex app-server provider", () => {
     const injected = await reload();
 
     expect(injected).toHaveLength(1);
-    expect(JSON.stringify(injected[0]?.params)).toContain(
-      buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false }),
+    const { items } = injected[0]!.params as { items: { content: { text: string }[] }[] };
+    // The snapshot holds the prompt as a JSON string.
+    expect(items[0]?.content[0]?.text).toContain(
+      JSON.stringify(buildDefaultPaseoSystemPrompt({ orchestration: false, browser: false })),
     );
     expect(await reload()).toEqual([]);
     await manager.closeAgent(agent.id);
@@ -4344,6 +4346,140 @@ describe("Codex app-server provider", () => {
       }
 
       expect(threadRequests).toEqual(["thread/resume", "turn/start", "turn/start"]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each(["completion", "delta"])(
+    "preserves a %s received during active thread read",
+    async (notification) => {
+      const threadId = "thread-active";
+      const itemId = "message";
+      const appServer = createFakeCodexAppServer({
+        "thread/loaded/list": () => ({ data: [threadId] }),
+        "thread/resume": () => ({ thread: { id: threadId, status: { type: "active" } } }),
+        "thread/read": () => {
+          if (notification === "completion") appServer.completeTurn({ threadId });
+          else appServer.streamsText({ threadId, itemId, delta: "Hello" });
+          return { thread: { id: threadId, turns: [{ id: "turn", status: "inProgress" }] } };
+        },
+      });
+      const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+        ...archivedThreadHandle(),
+        sessionId: threadId,
+      });
+      try {
+        const events: AgentStreamEvent[] = [];
+        session.subscribe((event) => events.push(event));
+        if (notification === "completion") {
+          expect(events.map((event) => event.type)).not.toContain("turn_started");
+        } else {
+          const done = waitForNextEvent(session, "turn_completed");
+          appServer.says({ threadId, itemId, text: "Hello world", chunks: [] });
+          appServer.completeTurn({ threadId });
+          await done;
+          expect(
+            events
+              .flatMap((event) =>
+                event.type === "timeline" && event.item.type === "assistant_message"
+                  ? [event.item.text]
+                  : [],
+              )
+              .join(""),
+          ).toBe("Hello world");
+        }
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("restores an in-progress turn when resuming an active thread and allows interrupting it", async () => {
+    const readParams: unknown[] = [];
+    const interruptParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-active"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-active",
+          status: { type: "active", activeFlags: [] },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return {
+          thread: {
+            id: "thread-active",
+            status: { type: "active", activeFlags: [] },
+            turns: [{ id: "turn-active-1", status: "inProgress" }],
+          },
+        };
+      },
+      "turn/interrupt": (params) => {
+        interruptParams.push(params);
+        setTimeout(() => {
+          appServer.completeTurn({ threadId: "thread-active", status: "interrupted" });
+        }, 0);
+        return {};
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-active",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      expect(events).toContain("turn_started");
+      expect(readParams).toEqual([{ threadId: "thread-active", includeTurns: true }]);
+
+      const canceled = waitForNextEvent(session, "turn_canceled");
+      await session.interrupt();
+      await canceled;
+      unsubscribe();
+      expect(interruptParams).toEqual([{ threadId: "thread-active", turnId: "turn-active-1" }]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("does not call thread/read when resuming an idle thread", async () => {
+    const readParams: unknown[] = [];
+    const events: string[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/loaded/list": () => ({ data: ["thread-idle"] }),
+      "thread/resume": () => ({
+        thread: {
+          id: "thread-idle",
+          status: { type: "idle" },
+          turns: [],
+        },
+      }),
+      "thread/read": (params) => {
+        readParams.push(params);
+        return { thread: { id: "thread-idle", turns: [] } };
+      },
+    });
+    const session = await createProviderWithFakeAppServer(appServer).resumeSession({
+      ...archivedThreadHandle(),
+      sessionId: "thread-idle",
+    });
+
+    try {
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event.type);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      unsubscribe();
+      expect(readParams).toEqual([]);
+      expect(events).not.toContain("turn_started");
       appServer.assertNoErrors();
     } finally {
       await session.close();

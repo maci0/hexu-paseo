@@ -190,8 +190,7 @@ export class TunnelSession {
     this.logger = options.logger.child({ module: "network-tunnel-session" });
     this.maxConcurrentStreams =
       options.maxConcurrentStreams ?? NETWORK_TUNNEL_MAX_CONCURRENT_STREAMS;
-    this.maxReverseListeners =
-      options.maxReverseListeners ?? NETWORK_TUNNEL_MAX_REVERSE_LISTENERS;
+    this.maxReverseListeners = options.maxReverseListeners ?? NETWORK_TUNNEL_MAX_REVERSE_LISTENERS;
     this.maxFramePayloadBytes =
       options.maxFramePayloadBytes ?? NETWORK_TUNNEL_MAX_DATA_PAYLOAD_BYTES;
     this.initialStreamWindowBytes =

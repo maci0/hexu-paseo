@@ -64,9 +64,7 @@ const fullAccessMode = {
   permissionTier: "dangerous",
 } as const;
 
-function extractPersistenceSessionId(
-  persistence: { data?: unknown } | undefined,
-): string | null {
+function extractPersistenceSessionId(persistence: { data?: unknown } | undefined): string | null {
   const data = persistence?.data;
   if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
   const record = data as Record<string, unknown>;
@@ -251,9 +249,7 @@ export function applyAntigravityQueuedMessagesArgs(
     : [...args.slice(0, acpIndex), ...flag, ...args.slice(acpIndex)];
 }
 
-function stripInternalEnv(
-  env: Readonly<Record<string, string>>,
-): Record<string, string> {
+function stripInternalEnv(env: Readonly<Record<string, string>>): Record<string, string> {
   if (!Object.hasOwn(env, QUEUED_MESSAGES_ENV)) return { ...env };
   const { [QUEUED_MESSAGES_ENV]: _removed, ...rest } = env;
   return rest;

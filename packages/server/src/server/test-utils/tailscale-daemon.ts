@@ -17,7 +17,14 @@ const daemon = await createTestPaseoDaemon({
 try {
   await writeFile(
     path.join(daemon.paseoHome, "config.json"),
-    JSON.stringify({ version: 1, daemon: { listen: `127.0.0.1:${daemon.port}` } }),
+    JSON.stringify({
+      version: 1,
+      daemon: {
+        listen: `127.0.0.1:${daemon.port}`,
+        cors: { allowedOrigins: [origin] },
+        relay: { enabled: false },
+      },
+    }),
   );
   process.on("message", (message: unknown) => {
     if (

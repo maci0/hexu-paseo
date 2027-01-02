@@ -88,34 +88,74 @@ export interface DaemonEventBridge {
   onRpcCompleted(input: RpcCompletedBridgeInput): void;
 }
 
+interface AgentLifecycleState {
+  status: string;
+  lifecycle: string;
+  workspaceId?: string;
+}
+
 /**
  * Single canonical lifecycle bridge into `DaemonEventBus`.
  * Translates daemon-internal state changes into redacted canonical topics once without altering
  * any existing Paseo hooks or legacy client broadcasts.
  */
 export function createDaemonEventBridge(bus: DaemonEventBus): DaemonEventBridge {
-  const lastAgentState = new Map<
-    string,
-    { status: string; lifecycle: string; workspaceId?: string }
-  >();
+  const lastAgentState = new Map<string, AgentLifecycleState>();
+
+  const publishAgentRemoved = (agentId: string): void => {
+    const prev = lastAgentState.get(agentId);
+    lastAgentState.delete(agentId);
+    bus.publish({
+      topic: "agent.status.changed",
+      source: { kind: "daemon" },
+      agentId,
+      workspaceId: prev?.workspaceId,
+      redaction: "metadata_only",
+      payload: {
+        previousStatus: prev?.status ?? "unknown",
+        status: "removed",
+        lifecycle: "removed",
+      },
+    });
+  };
+
+  const publishAgentTurnChange = (
+    agent: NonNullable<AgentLifecycleBridgeEvent["agent"]>,
+    previousLifecycle: string | undefined,
+    { status, lifecycle, workspaceId }: AgentLifecycleState,
+  ): void => {
+    if (lifecycle === "running" && previousLifecycle !== "running") {
+      bus.publish({
+        topic: "agent.turn.started",
+        source: { kind: "daemon" },
+        agentId: agent.id,
+        workspaceId,
+        redaction: "metadata_only",
+        payload: {
+          status,
+          ...(agent.provider ? { provider: agent.provider } : {}),
+        },
+      });
+    } else if (previousLifecycle === "running" && lifecycle !== "running") {
+      bus.publish({
+        topic: "agent.turn.finished",
+        source: { kind: "daemon" },
+        agentId: agent.id,
+        workspaceId,
+        redaction: "metadata_only",
+        payload: {
+          status,
+          lifecycle,
+          ...(agent.provider ? { provider: agent.provider } : {}),
+        },
+      });
+    }
+  };
 
   return {
     onAgentEvent(event) {
       if (event.type === "agent_removed" && event.agentId) {
-        const prev = lastAgentState.get(event.agentId);
-        lastAgentState.delete(event.agentId);
-        bus.publish({
-          topic: "agent.status.changed",
-          source: { kind: "daemon" },
-          agentId: event.agentId,
-          workspaceId: prev?.workspaceId,
-          redaction: "metadata_only",
-          payload: {
-            previousStatus: prev?.status ?? "unknown",
-            status: "removed",
-            lifecycle: "removed",
-          },
-        });
+        publishAgentRemoved(event.agentId);
         return;
       }
 
@@ -147,32 +187,7 @@ export function createDaemonEventBridge(bus: DaemonEventBus): DaemonEventBridge 
         });
       }
 
-      if (lifecycle === "running" && prev?.lifecycle !== "running") {
-        bus.publish({
-          topic: "agent.turn.started",
-          source: { kind: "daemon" },
-          agentId: agent.id,
-          workspaceId,
-          redaction: "metadata_only",
-          payload: {
-            status,
-            ...(agent.provider ? { provider: agent.provider } : {}),
-          },
-        });
-      } else if (prev?.lifecycle === "running" && lifecycle !== "running") {
-        bus.publish({
-          topic: "agent.turn.finished",
-          source: { kind: "daemon" },
-          agentId: agent.id,
-          workspaceId,
-          redaction: "metadata_only",
-          payload: {
-            status,
-            lifecycle,
-            ...(agent.provider ? { provider: agent.provider } : {}),
-          },
-        });
-      }
+      publishAgentTurnChange(agent, prev?.lifecycle, { status, lifecycle, workspaceId });
     },
 
     onAgentArchived(agentId, workspaceId) {

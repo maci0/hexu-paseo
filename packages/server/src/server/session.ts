@@ -1,3 +1,4 @@
+import { McpImportSession } from "../mcp/session.js";
 // New session subsystems live under `session/<domain>/`, not in this file.
 import {
   workspaceScopeFromIds,
@@ -89,6 +90,7 @@ import {
   type OwnedSubscription,
   type RequestTrafficSource,
 } from "./session/owned-subscriptions/index.js";
+import { handleSteerQueueRequest } from "./session/steer-queue.js";
 import {
   createAgentQueueBackend,
   toQueuedAgentMessagePayload,
@@ -276,6 +278,8 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import { LiveSessions } from "./live-cli/discovery.js";
+import { handoff } from "./live-cli/handoff.js";
 import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import { DaemonStateGuard } from "./daemon-state-guard.js";
@@ -1143,6 +1147,7 @@ const pendingAgentRefreshes = new WeakMap<
 >();
 
 export class Session {
+  private readonly mcpImport = new McpImportSession();
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly lanPairingSession: LanPairingSession;
   private readonly tunnelSession: TunnelSession | null;
@@ -1438,15 +1443,7 @@ export class Session {
     this.ownsAgentQueue = !options.agentQueue;
     this.agentQueue = this.resolveAgentQueue(options);
     this.ownsArchiveHeads = !options.archiveHeads;
-    this.archiveHeads =
-      options.archiveHeads ??
-      createArchiveHeads({
-        workspaceRegistry: options.workspaceRegistry,
-        projectRegistry: options.projectRegistry,
-        agentStorage: options.agentStorage,
-        onError: (error, resource) =>
-          this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
-      });
+    this.archiveHeads = this.resolveArchiveHeads(options);
     this.liveHeartbeats = options.liveHeartbeats;
     this.creationService = options.creationService;
     this.worktreesRoot = worktreesRoot;
@@ -1500,14 +1497,8 @@ export class Session {
     this.renameCurrentBranch = renameCurrentBranch ?? renameCurrentBranchDefault;
     this.workspaceGitService = workspaceGitService;
     this.workspaceRuntimeStore = workspaceRuntimeStore;
-    this.workspaceBaseBranch =
-      options.workspaceBaseBranch ??
-      createWorkspaceBaseBranchService({
-        paseoHome: this.paseoHome,
-        worktreesRoot: this.worktreesRoot,
-        workspaceRegistry: this.workspaceRegistry,
-        workspaceGitService: this.workspaceGitService,
-      });
+    const workspaceBaseBranch = this.resolveWorkspaceBaseBranch(options);
+    this.workspaceBaseBranch = workspaceBaseBranch;
 
     this.gitMutation = createGitMutationService({
       workspaceGitService: this.workspaceGitService,
@@ -1528,7 +1519,7 @@ export class Session {
           unarchiveAgent: (id) => unarchiveAgentState(this.agentStorage, this.agentManager, id),
           sessionLogger: this.sessionLogger,
         }),
-      withCheckoutLock: this.workspaceBaseBranch.withCheckoutLock,
+      withCheckoutLock: workspaceBaseBranch.withCheckoutLock,
       lifecycle: this.pluginRuntime,
       serverId,
       workspaceRegistry: this.workspaceRegistry,
@@ -1989,11 +1980,8 @@ export class Session {
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,
       listAgentPayloads: (workspaceIds) =>
-        this.listAgentPayloads({
-          workspaceIds,
-          includeBackground: true,
-          includeAncestors: true,
-        }),
+        this.listAgentPayloads({ workspaceIds, includeBackground: true, includeAncestors: true }),
+      archivedAgentUpdates: (ids) => this.agentStorage.archivedAgentUpdates(ids),
       workspaceLastUserMessageTimes: (workspaceIds) =>
         this.agentDirectory.workspaceLastUserMessageTimes(workspaceIds),
       listProviderSubagentActivity: (parentIds) =>
@@ -3279,7 +3267,7 @@ export class Session {
       const isolation = this.agentIsolation?.getAgentIsolationStatus(payload.id);
       if (isolation) {
         payload.metadata = {
-          ...(payload.metadata ?? {}),
+          ...payload.metadata,
           [AGENT_ISOLATION_METADATA_KEY]: {
             mode: isolation.mode,
             backend: isolation.backend,
@@ -3708,16 +3696,24 @@ export class Session {
       }
     } finally {
       this.inflightRequests--;
-      if (this.eventBridge) {
-        this.eventBridge.onRpcCompleted({
-          method: msg.type,
-          durationMs: performance.now() - rpcStartedAt,
-          ok: rpcOk,
-          ...(rpcErrorCode ? { errorCode: rpcErrorCode } : {}),
-          callerKind: this.pluginId ? "plugin" : "client",
-        });
-      }
+      this.reportRpcCompleted(msg.type, rpcStartedAt, rpcOk, rpcErrorCode);
     }
+  }
+
+  private reportRpcCompleted(
+    method: string,
+    startedAt: number,
+    ok: boolean,
+    errorCode: string | undefined,
+  ): void {
+    if (!this.eventBridge) return;
+    this.eventBridge.onRpcCompleted({
+      method,
+      durationMs: performance.now() - startedAt,
+      ok,
+      ...(errorCode ? { errorCode } : {}),
+      callerKind: this.pluginId ? "plugin" : "client",
+    });
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {
@@ -4659,6 +4655,16 @@ export class Session {
         return this.handleAgentTimelineSearchRequest(msg, source);
       case "agent.timeline.list_prompts.request":
         return this.handleAgentTimelineListPromptsRequest(msg, source);
+      default:
+        return this.dispatchAgentWorkMessage(msg, source);
+    }
+  }
+
+  private dispatchAgentWorkMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
       case "agent.provider_subagents.list.request":
         return this.handleProviderSubagentListRequest(msg);
       case "agent.provider_subagents.archive.request":
@@ -4675,6 +4681,19 @@ export class Session {
         return this.handleArchivedWorkspaceHeadSyncRequest(msg, source);
       case "heartbeat.live.sync.request":
         return this.handleLiveHeartbeatsSyncRequest(msg, source);
+      case "queue.list.request":
+      case "queue.edit.request":
+      case "queue.delete.request":
+        return handleSteerQueueRequest(msg, {
+          resolveVisibleAgent: (agentId) => this.resolveVisibleAgent(agentId),
+          actor: {
+            accountId: this.getAccessCallerContext?.().accountId,
+            permissions: this.getPermissions(),
+          },
+          delivery: this.agentMessages,
+          flush: (agentId) => this.agentQueue.flush({ agentId }),
+          emit: (message) => this.emit(message),
+        });
       case "agent.queue.withdraw.request":
         return this.handleAgentQueueWithdrawRequest(msg);
       case "agent.queue.promote.request":
@@ -4869,6 +4888,14 @@ export class Session {
     });
   }
 
+  private resolveSourceLocalEndpoint(source: object | undefined): string | undefined {
+    return source && this.getSourceLocalEndpoint?.(source);
+  }
+
+  private sourceUsesRelay(source: object | undefined): boolean {
+    return this.isSourceOnRelay?.(source) === true;
+  }
+
   private dispatchDaemonMessage(
     msg: SessionInboundMessage,
     source?: object,
@@ -4876,17 +4903,17 @@ export class Session {
     switch (msg.type) {
       case "daemon.get_status.request":
         return this.daemonSession.handleGetStatusRequest(msg, {
-          localEndpoint: source && this.getSourceLocalEndpoint?.(source),
-          usesRelay: this.isSourceOnRelay?.(source) === true,
+          localEndpoint: this.resolveSourceLocalEndpoint(source),
+          usesRelay: this.sourceUsesRelay(source),
         });
       case "daemon.relay.set.request":
         return this.daemonSession.handleSetRelayRequest(msg, {
-          usesRelay: this.isSourceOnRelay?.(source) === true,
+          usesRelay: this.sourceUsesRelay(source),
         });
       case "daemon.tailscale.set.request":
         return this.daemonSession.handleSetTailscaleRequest(
           msg,
-          source && this.getSourceLocalEndpoint?.(source),
+          this.resolveSourceLocalEndpoint(source),
         );
       case "daemon.clients.list.request":
         return this.daemonSession.handleListClientsRequest(msg, this.delivery);
@@ -4903,8 +4930,21 @@ export class Session {
       case "hub.management.daemon.disconnect.request":
       case "hub.management.daemon.permissions.update.request":
         return this.daemonSession.handleHubRelationshipRequest(msg);
+      default:
+        return this.dispatchDaemonUtilityMessage(msg, source);
+    }
+  }
+
+  private dispatchDaemonUtilityMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
       case "diagnostics.request":
         return this.daemonSession.handleDiagnosticsRequest(msg);
+      case "sessions.live.discover.request":
+      case "sessions.live.handoff.request":
+        return this.handleLiveSessions(msg);
       case "resources.snapshot.request":
         return this.daemonSession.handleResourcesSnapshotRequest(msg);
       case "gateway.traffic.stats.request":
@@ -5206,6 +5246,20 @@ export class Session {
         return this.providerCatalogSession.handleGetProvidersSnapshotRequest(msg);
       case "refresh_providers_snapshot_request":
         return this.providerCatalogSession.handleRefreshProvidersSnapshotRequest(msg);
+      case "mcp.client.preview.request":
+        return this.mcpImport.preview(msg.source).then((result) => {
+          return this.emit({
+            type: "mcp.client.preview.response",
+            payload: { requestId: msg.requestId, ...result },
+          });
+        });
+      case "mcp.client.probe.request":
+        return this.mcpImport.probe(msg.previewId, msg.index).then((result) => {
+          return this.emit({
+            type: "mcp.client.probe.response",
+            payload: { requestId: msg.requestId, ...result },
+          });
+        });
       case "provider_diagnostic_request":
         return this.providerCatalogSession.handleProviderDiagnosticRequest(msg);
       case "provider.installation.inspect.request":
@@ -7239,6 +7293,57 @@ export class Session {
     }
   }
 
+  private readonly liveSessions = new LiveSessions();
+
+  private async handleLiveSessions(
+    msg: Extract<
+      SessionInboundMessage,
+      {
+        type: "sessions.live.discover.request" | "sessions.live.handoff.request";
+      }
+    >,
+  ): Promise<void> {
+    const { requestId } = msg;
+    const context = { agentManager: this.agentManager, agentStorage: this.agentStorage };
+    try {
+      if (msg.type === "sessions.live.discover.request") {
+        const result = await this.liveSessions.discover(context);
+        this.emit({ type: "sessions.live.discover.response", payload: { requestId, ...result } });
+        return;
+      }
+      const stop = msg.stopExternal ?? true;
+      const result = await handoff(this.liveSessions.take(msg.token), stop, requestId, {
+        ...context,
+        workspaceProvisioning: this.workspaceProvisioning,
+        logger: this.sessionLogger,
+        home: this.paseoHome,
+        signal: this.delivery.requestSignal,
+      });
+      if (result.createdWorkspace)
+        await this.registerWorkspaceForImportedAgent(result.createdWorkspace);
+      const agent = await this.buildAgentPayload(result.snapshot);
+      this.emit({
+        type: "sessions.live.handoff.response",
+        payload: {
+          requestId,
+          agent,
+          externalClosed: stop,
+          ...(!stop ? { warning: "Terminal still open. Concurrent changes may diverge." } : {}),
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: msg.type,
+          code: "live_session_failed",
+          error: toWireError(error).message,
+        },
+      });
+    }
+  }
+
   private async handleImportAgentRequest(
     msg: Extract<SessionInboundMessage, { type: "import_agent_request" }>,
   ): Promise<void> {
@@ -8869,6 +8974,9 @@ export class Session {
         payload: {
           requestId: request.requestId,
           entries: result.entries,
+          // An older client keeps requesting up to 200 ordinary rows. Only a host
+          // without a workspace scope may offer a machine-wide history review.
+          ...(!this.authorization.hasScope() ? { reviewLimit: 5000 } : {}),
           ...(result.filteredAlreadyImportedCount > 0
             ? { filteredAlreadyImportedCount: result.filteredAlreadyImportedCount }
             : {}),
@@ -11125,6 +11233,27 @@ export class Session {
     });
   }
 
+  private resolveArchiveHeads(options: SessionOptions): ArchiveHeads {
+    if (options.archiveHeads) return options.archiveHeads;
+    return createArchiveHeads({
+      workspaceRegistry: options.workspaceRegistry,
+      projectRegistry: options.projectRegistry,
+      agentStorage: options.agentStorage,
+      onError: (error, resource) =>
+        this.sessionLogger.error({ err: error, resource }, "Failed to emit archive head update"),
+    });
+  }
+
+  private resolveWorkspaceBaseBranch(options: SessionOptions): WorkspaceBaseBranchService {
+    if (options.workspaceBaseBranch) return options.workspaceBaseBranch;
+    return createWorkspaceBaseBranchService({
+      paseoHome: this.paseoHome,
+      worktreesRoot: this.worktreesRoot,
+      workspaceRegistry: this.workspaceRegistry,
+      workspaceGitService: this.workspaceGitService,
+    });
+  }
+
   private handleAgentQueueSyncRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.queue.sync.request" }>,
     source?: object,
@@ -12528,8 +12657,7 @@ export class Session {
 
     if (!(bucket instanceof Set)) {
       if (
-        (!onlySource || bucket.owner.source === onlySource) &&
-        (!excludeSource || bucket.owner.source !== excludeSource) &&
+        isSelectedSource(bucket.owner.source, onlySource, excludeSource) &&
         this.shouldDeliverSubscribedEventToSource(event, bucket.owner.source, isProjectlessAgent)
       ) {
         this.emitEventToOwner(bucket, message, null);
@@ -12560,8 +12688,7 @@ export class Session {
     const notified = new Set<object>();
     for (const subscription of bucket) {
       if (
-        (onlySource && subscription.owner.source !== onlySource) ||
-        (excludeSource && subscription.owner.source === excludeSource) ||
+        !isSelectedSource(subscription.owner.source, onlySource, excludeSource) ||
         !this.shouldDeliverSubscribedEventToSource(
           event,
           subscription.owner.source,
@@ -12886,6 +13013,10 @@ function statusEventCategory(
   }
 }
 
+function isSelectedSource(source: object, onlySource?: object, excludeSource?: object): boolean {
+  return (!onlySource || source === onlySource) && (!excludeSource || source !== excludeSource);
+}
+
 function subscribedAgentId(message: SessionOutboundMessage): string | null {
   switch (message.type) {
     case "agent_attention_required":
@@ -12988,9 +13119,7 @@ function daemonConfigResumeModeForClient(
     const rawConfig = message.payload
       .config as import("@getpaseo/protocol/messages").MutableDaemonConfig;
     const config = downgrade(rawConfig);
-    return config === rawConfig
-      ? message
-      : { ...message, payload: { ...message.payload, config } };
+    return config === rawConfig ? message : { ...message, payload: { ...message.payload, config } };
   }
   return message;
 }

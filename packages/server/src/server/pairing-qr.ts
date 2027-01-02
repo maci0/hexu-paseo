@@ -16,8 +16,8 @@ export async function renderPairingQr(url: string): Promise<string> {
     margin: 4,
   };
 
-  const qrCode = await loadQrCode();
-  const qr = await qrCode.toString(url, utf8Options);
+  const QRCode = await loadQrCode();
+  const qr = await QRCode.toString(url, utf8Options);
   return qr
     .split("\n")
     .map((line) => `${BLACK_ON_WHITE}${line}${RESET_COLORS}`)

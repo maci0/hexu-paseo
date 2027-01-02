@@ -21,7 +21,8 @@ const MAX_DETAIL_KEYS = 16;
 const MAX_DETAIL_VALUE_LEN = 256;
 const MAX_CAUSE_DEPTH = 3;
 
-const REDACTED_KEY_PATTERN = /(?:password|secret|token|authorization|cookie|apikey|api_key|privatekey|private_key)/i;
+const REDACTED_KEY_PATTERN =
+  /(?:password|secret|token|authorization|cookie|apikey|api_key|privatekey|private_key)/i;
 const HANDLED_KEYS = new Set([
   "name",
   "message",
@@ -93,63 +94,38 @@ function resolveTypeName(value: object, nameProp: unknown): string {
   return value instanceof Error ? "Error" : "Object";
 }
 
-/**
- * Serializes any thrown error or rejection reason into a plain JSON-safe object.
- * Preserves structured diagnostic fields even under runtimes (such as Porffor)
- * where Error properties may be non-enumerable or `err.message` / `err.stack` are empty.
- */
-export function serializeCrashError(
-  err: unknown,
-  depth = 0,
-  seen = new Set<object>(),
-): SerializedCrashError {
+function serializePrimitive(err: unknown): SerializedCrashError {
   if (err === null) {
     return { type: "Null", message: "null", stringValue: "null" };
   }
   if (err === undefined) {
     return { type: "Undefined", message: "undefined", stringValue: "undefined" };
   }
-  if (typeof err !== "object") {
-    const text = safeStringValue(err) ?? typeof err;
-    return {
-      type: typeof err,
-      message: text,
-      stringValue: text,
-    };
-  }
-  if (seen.has(err)) {
-    return { type: "CircularError", message: "[Circular]" };
-  }
-  seen.add(err);
-
-  const record = err as Record<string, unknown>;
-  const nameProp = safeReadProp(record, "name");
-  const messageProp = safeReadProp(record, "message");
-  const stackProp = safeReadProp(record, "stack");
-
-  const type = resolveTypeName(err, nameProp);
-  const message =
-    typeof messageProp === "string"
-      ? truncate(messageProp, MAX_STRING_LEN)
-      : messageProp !== undefined && messageProp !== null
-        ? (safeStringValue(messageProp) ?? "")
-        : "";
-  const stack =
-    typeof stackProp === "string" && stackProp.length > 0
-      ? truncate(stackProp, MAX_STRING_LEN * 2)
-      : undefined;
-
-  const out: SerializedCrashError = {
-    type,
-    message,
+  const text = safeStringValue(err) ?? typeof err;
+  return {
+    type: typeof err,
+    message: text,
+    stringValue: text,
   };
-  if (typeof nameProp === "string" && nameProp.length > 0 && nameProp !== type) {
-    out.name = truncate(nameProp, 128);
-  }
-  if (stack !== undefined) {
-    out.stack = stack;
-  }
+}
 
+function serializeCause(
+  causeProp: unknown,
+  depth: number,
+  seen: Set<object>,
+): SerializedCrashError | string | undefined {
+  if (causeProp === undefined || causeProp === null) return undefined;
+  if (depth < MAX_CAUSE_DEPTH) return serializeCrashError(causeProp, depth + 1, seen);
+  return safeStringValue(causeProp) ?? "[Cause depth limit]";
+}
+
+function resolveMessage(messageProp: unknown): string {
+  if (typeof messageProp === "string") return truncate(messageProp, MAX_STRING_LEN);
+  if (messageProp === undefined || messageProp === null) return "";
+  return safeStringValue(messageProp) ?? "";
+}
+
+function assignSystemFields(out: SerializedCrashError, record: Record<string, unknown>): void {
   const codeProp = safeReadProp(record, "code");
   if (typeof codeProp === "string" || typeof codeProp === "number") {
     out.code = typeof codeProp === "string" ? truncate(codeProp, 128) : codeProp;
@@ -178,14 +154,78 @@ export function serializeCrashError(
   if (typeof statusProp === "number" && Number.isFinite(statusProp)) {
     out.statusCode = statusProp;
   }
+}
 
-  const causeProp = safeReadProp(record, "cause");
-  if (causeProp !== undefined && causeProp !== null) {
-    if (depth < MAX_CAUSE_DEPTH) {
-      out.cause = serializeCrashError(causeProp, depth + 1, seen);
-    } else {
-      out.cause = safeStringValue(causeProp) ?? "[Cause depth limit]";
+function collectDetails(
+  record: Record<string, unknown>,
+  ownKeys: string[],
+): Record<string, string | number | boolean> | undefined {
+  const details: Record<string, string | number | boolean> = {};
+  let detailCount = 0;
+  for (const key of ownKeys) {
+    if (HANDLED_KEYS.has(key) || REDACTED_KEY_PATTERN.test(key)) continue;
+    if (detailCount >= MAX_DETAIL_KEYS) break;
+    const val = safeReadProp(record, key);
+    if (typeof val === "string") {
+      details[key] = truncate(val, MAX_DETAIL_VALUE_LEN);
+      detailCount += 1;
+    } else if (typeof val === "number" && Number.isFinite(val)) {
+      details[key] = val;
+      detailCount += 1;
+    } else if (typeof val === "boolean") {
+      details[key] = val;
+      detailCount += 1;
     }
+  }
+  return detailCount > 0 ? details : undefined;
+}
+
+/**
+ * Serializes any thrown error or rejection reason into a plain JSON-safe object.
+ * Preserves structured diagnostic fields even under runtimes (such as Porffor)
+ * where Error properties may be non-enumerable or `err.message` / `err.stack` are empty.
+ */
+export function serializeCrashError(
+  err: unknown,
+  depth = 0,
+  seen = new Set<object>(),
+): SerializedCrashError {
+  if (typeof err !== "object" || err === null) {
+    return serializePrimitive(err);
+  }
+  if (seen.has(err)) {
+    return { type: "CircularError", message: "[Circular]" };
+  }
+  seen.add(err);
+
+  const record = err as Record<string, unknown>;
+  const nameProp = safeReadProp(record, "name");
+  const messageProp = safeReadProp(record, "message");
+  const stackProp = safeReadProp(record, "stack");
+
+  const type = resolveTypeName(err, nameProp);
+  const message = resolveMessage(messageProp);
+  const stack =
+    typeof stackProp === "string" && stackProp.length > 0
+      ? truncate(stackProp, MAX_STRING_LEN * 2)
+      : undefined;
+
+  const out: SerializedCrashError = {
+    type,
+    message,
+  };
+  if (typeof nameProp === "string" && nameProp.length > 0 && nameProp !== type) {
+    out.name = truncate(nameProp, 128);
+  }
+  if (stack !== undefined) {
+    out.stack = stack;
+  }
+
+  assignSystemFields(out, record);
+
+  const cause = serializeCause(safeReadProp(record, "cause"), depth, seen);
+  if (cause !== undefined) {
+    out.cause = cause;
   }
 
   const stringValue = safeStringValue(err);
@@ -198,24 +238,8 @@ export function serializeCrashError(
 
   const ownKeys = safeOwnKeys(err);
   if (ownKeys.length > 0) {
-    const details: Record<string, string | number | boolean> = {};
-    let detailCount = 0;
-    for (const key of ownKeys) {
-      if (HANDLED_KEYS.has(key) || REDACTED_KEY_PATTERN.test(key)) continue;
-      if (detailCount >= MAX_DETAIL_KEYS) break;
-      const val = safeReadProp(record, key);
-      if (typeof val === "string") {
-        details[key] = truncate(val, MAX_DETAIL_VALUE_LEN);
-        detailCount += 1;
-      } else if (typeof val === "number" && Number.isFinite(val)) {
-        details[key] = val;
-        detailCount += 1;
-      } else if (typeof val === "boolean") {
-        details[key] = val;
-        detailCount += 1;
-      }
-    }
-    if (detailCount > 0) {
+    const details = collectDetails(record, ownKeys);
+    if (details) {
       out.details = details;
     }
     if (message.length === 0) {

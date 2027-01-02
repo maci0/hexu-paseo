@@ -137,7 +137,6 @@ describe("terminal-session-controller restore", () => {
       getTerminals: vi.fn(),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(() => terminal),
       replayTerminal: replayFixture(() => snapshot.promise),
       setTerminalTitle: vi.fn(),
@@ -251,7 +250,6 @@ describe("terminal-session-controller legacy terminal creation", () => {
       getTerminals: vi.fn(),
       createTerminal,
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -326,7 +324,6 @@ describe("terminal-session-controller legacy terminal creation", () => {
       getTerminals: vi.fn(),
       createTerminal,
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -469,7 +466,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       getTerminals: vi.fn(async (cwd: string) => (cwd === rootCwd ? aggregatedRootTerminals : [])),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -551,7 +547,6 @@ describe("terminal-session-controller subdirectory aggregation", () => {
       ),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -647,7 +642,6 @@ describe("terminal-session-controller workspace-scoped subscriptions", () => {
       ),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -743,7 +737,6 @@ describe("terminal-session-controller script ownership", () => {
       getTerminals: vi.fn(async () => [terminal]),
       createTerminal: vi.fn(),
       registerCwdEnv: vi.fn(),
-      validateTerminalActivityToken: vi.fn(() => "unknown"),
       getTerminal: vi.fn(),
       replayTerminal: async () => null,
       setTerminalTitle: vi.fn(),
@@ -854,7 +847,6 @@ describe("terminal-session-controller backpressure snapshot fallback", () => {
       listDirectories: vi.fn(() => []),
       killAll: vi.fn(),
       subscribeTerminalsChanged: vi.fn(() => vi.fn()),
-      validateTerminalActivityToken: () => "unknown",
       setTerminalActivity: async () => true,
       clearTerminalAttention: async () => false,
       subscribeTerminalActivity: () => () => {},
@@ -1105,7 +1097,6 @@ function exitFixture(readReplay: () => Promise<ReplayFixture | null>, backedUp =
     getTerminals: async () => [terminal],
     createTerminal: async () => terminal,
     registerCwdEnv() {},
-    validateTerminalActivityToken: () => "unknown",
     setTerminalTitle: async () => true,
     setTerminalActivity: async () => true,
     clearTerminalAttention: async () => false,
@@ -1667,7 +1658,9 @@ describe("TerminalSessionController byte-offset stream resume", () => {
       });
       await waitForCoalescerFlush();
 
-      const beginFrame = f.frames.find((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin);
+      const beginFrame = f.frames.find(
+        (frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin,
+      );
       expect(beginFrame).toBeTruthy();
       const beginMeta = JSON.parse(Buffer.from(beginFrame!.payload).toString("utf8"));
       expect(beginMeta.streamEpoch).toBe("epoch-test");
@@ -1708,8 +1701,12 @@ describe("TerminalSessionController byte-offset stream resume", () => {
       expect((subResp!.payload as Record<string, unknown>).streamOffset).toBe(ackOffset);
 
       // Must NOT send a full ReplayBegin/ReplayEnd snapshot
-      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(false);
-      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayEnd)).toBe(false);
+      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(
+        false,
+      );
+      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayEnd)).toBe(
+        false,
+      );
 
       // Concatenated Output frames must match missed + live bytes with zero drops or duplicates
       const outputText = Buffer.concat(
@@ -1741,7 +1738,9 @@ describe("TerminalSessionController byte-offset stream resume", () => {
 
       const subResp = f.messages.find((m) => m.type === "subscribe_terminal_response");
       expect((subResp!.payload as Record<string, unknown>).resumed).toBe(false);
-      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(true);
+      expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayBegin)).toBe(
+        true,
+      );
       expect(f.frames.some((frame) => frame?.opcode === TerminalStreamOpcode.ReplayEnd)).toBe(true);
     } finally {
       await f.delivery.close();

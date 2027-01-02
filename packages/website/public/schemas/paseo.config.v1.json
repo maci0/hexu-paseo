@@ -137,6 +137,7 @@
           "type": "boolean"
         },
         "enableTerminalAgentHooks": {
+          "description": "Deprecated and ignored. Terminal agent status is now reported natively via OSC 7501.",
           "type": "boolean"
         },
         "appendSystemPrompt": {
@@ -820,11 +821,7 @@
             },
             {
               "type": "string",
-              "enum": [
-                "off",
-                "prompt",
-                "auto"
-              ]
+              "enum": ["off", "prompt", "auto"]
             }
           ]
         },

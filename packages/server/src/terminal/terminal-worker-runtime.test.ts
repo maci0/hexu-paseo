@@ -139,6 +139,37 @@ describe("terminal worker runtime copy", () => {
     ).toBe(true);
   });
 
+  it("copies nested native subdirectories such as Windows conpty/ into the runtime copy", () => {
+    const home = makeDir("tw-runtime-home-");
+    const sources = makeSources();
+    const conptyDir = path.join(
+      sources.nodePtyDirectory,
+      "prebuilds",
+      `${process.platform}-${process.arch}`,
+      "conpty",
+    );
+    mkdirSync(conptyDir, { recursive: true });
+    writeFileSync(path.join(conptyDir, "conpty.dll"), "dll");
+    writeFileSync(path.join(conptyDir, "OpenConsole.exe"), "exe");
+
+    const entry = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...sources,
+    });
+
+    const copiedConptyDir = path.join(
+      path.dirname(entry.scriptPath),
+      "node_modules",
+      "node-pty",
+      "prebuilds",
+      `${process.platform}-${process.arch}`,
+      "conpty",
+    );
+    expect(readFileSync(path.join(copiedConptyDir, "conpty.dll"), "utf8")).toBe("dll");
+    expect(readFileSync(path.join(copiedConptyDir, "OpenConsole.exe"), "utf8")).toBe("exe");
+  });
+
   it("prefers hexu-paseo-terminal-worker and libhexu-paseo-pty over legacy paseo names", () => {
     const paseoHome = makeDir("tw-porffor-hexu-home-");
     const { bundleDirectory } = makeSources();

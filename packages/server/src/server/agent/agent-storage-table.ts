@@ -22,6 +22,7 @@ export interface HeldProviderSession {
   handle: string;
   /** False for a handle that is only the session's native handle. */
   isSessionId: boolean;
+  visible?: boolean;
 }
 
 export interface ImportHoldings {
@@ -884,9 +885,10 @@ export class AgentStorageTable {
   readImportHoldings(agentIds: readonly string[]): ImportHoldings {
     // A current handle is filed under its agent's provider, a previous one under its own.
     const sessions = this.database.read((sql) =>
-      sql.all<{ provider: string; handle: string; isSessionId: number }>(
+      sql.all<{ provider: string; handle: string; isSessionId: number; visible: number }>(
         "SELECT CASE held.is_current WHEN 1 THEN agents.provider ELSE held.provider END " +
-          "AS provider, held.session_id AS handle, held.is_session_id AS isSessionId " +
+          "AS provider, held.session_id AS handle, held.is_session_id AS isSessionId, " +
+          "(agents.internal = 0 AND agents.background = 0) AS visible " +
           "FROM agents CROSS JOIN agent_provider_sessions AS held ON held.agent_id = agents.id " +
           `WHERE ${HOLDS_SESSIONS_SQL}`,
       ),
@@ -897,7 +899,8 @@ export class AgentStorageTable {
       JSON.stringify(agentIds),
     );
     return {
-      sessions: sessions.map(({ provider, handle, isSessionId }) => ({
+      sessions: sessions.map(({ provider, handle, isSessionId, visible }) => ({
+        visible: visible === 1,
         provider,
         handle,
         isSessionId: isSessionId === 1,
@@ -917,6 +920,19 @@ export class AgentStorageTable {
   }
 
   /** Each workspace's latest prompt, not counting internal or background agents. */
+  readArchivedAgentUpdates(workspaceIds: readonly string[]) {
+    return this.database.read((sql) =>
+      sql.all<{ workspaceId: string; provider: string; updatedAt: string }>(
+        `SELECT workspace_id AS workspaceId, provider, MAX(updated_at) AS updatedAt
+         FROM agents
+         WHERE workspace_id IN (SELECT value FROM json_each(?))
+           AND archived_at IS NOT NULL AND internal = 0 AND background = 0
+         GROUP BY workspace_id, provider`,
+        JSON.stringify(workspaceIds),
+      ),
+    );
+  }
+
   readLastUserMessageTimes(input: {
     workspaceIds: readonly string[] | undefined;
     excludeAgentIds: readonly string[];

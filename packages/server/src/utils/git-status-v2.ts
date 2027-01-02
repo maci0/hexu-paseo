@@ -97,18 +97,11 @@ function parsePorcelainV2HeadOid(rawOid: string | null): string | null {
   return rawOid;
 }
 
-/**
- * Parses `git status --porcelain=v2 --branch --ahead-behind --untracked-files=normal` output.
- * Returns `null` if the required `# branch.oid` header is missing (e.g., malformed output).
- */
-export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 | null {
-  const header: PorcelainV2HeaderState = {
-    rawOid: null,
-    rawHead: null,
-    upstreamName: null,
-    sawBranchAb: false,
-    upstreamAheadBehind: null,
-  };
+/** Applies the header lines to `header` and reports the state of the entries. */
+function scanPorcelainV2Output(
+  stdout: string,
+  header: PorcelainV2HeaderState,
+): Pick<GitWorktreeDirtyState, "isDirty" | "hasUntracked" | "conflictedCount"> {
   let isDirty = false;
   let hasUntracked = false;
   let conflictedCount = 0;
@@ -147,6 +140,23 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
     }
     cursor = nlIndex + 1;
   }
+
+  return { isDirty, hasUntracked, conflictedCount };
+}
+
+/**
+ * Parses `git status --porcelain=v2 --branch --ahead-behind --untracked-files=normal` output.
+ * Returns `null` if the required `# branch.oid` header is missing (e.g., malformed output).
+ */
+export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 | null {
+  const header: PorcelainV2HeaderState = {
+    rawOid: null,
+    rawHead: null,
+    upstreamName: null,
+    sawBranchAb: false,
+    upstreamAheadBehind: null,
+  };
+  const entries = scanPorcelainV2Output(stdout, header);
 
   if (header.rawOid === null || header.rawHead === null) {
     return null;
@@ -169,9 +179,7 @@ export function parseGitStatusPorcelainV2(stdout: string): GitStatusPorcelainV2 
     upstreamName: header.upstreamName,
     upstreamGone,
     upstreamAheadBehind: header.upstreamAheadBehind,
-    isDirty,
-    hasUntracked,
-    conflictedCount,
+    ...entries,
   };
 }
 
@@ -183,49 +191,10 @@ export function parseGitWorktreePorcelainV2(stdout: string): GitWorktreeDirtySta
     sawBranchAb: false,
     upstreamAheadBehind: null,
   };
-  let isDirty = false;
-  let hasUntracked = false;
-  let conflictedCount = 0;
-
-  const len = stdout.length;
-  let cursor = 0;
-  while (cursor <= len) {
-    const nlIndex = stdout.indexOf("\n", cursor);
-    const rawEnd = nlIndex === -1 ? len : nlIndex;
-    const end = rawEnd > cursor && stdout.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
-    if (end > cursor) {
-      if (
-        end - cursor >= 2 &&
-        stdout.charCodeAt(cursor) === 35 /* '#' */ &&
-        stdout.charCodeAt(cursor + 1) === 32 /* ' ' */
-      ) {
-        applyPorcelainV2HeaderLine(header, stdout.slice(cursor, end));
-      } else {
-        const kind = classifyPorcelainV2EntryPrefix(stdout, cursor, end);
-        if (kind === "untracked") {
-          isDirty = true;
-          hasUntracked = true;
-          // Git prints untracked entries last, so every conflict has been counted.
-          break;
-        }
-        if (kind === "conflicted") {
-          isDirty = true;
-          conflictedCount += 1;
-        } else if (kind === "dirty") {
-          isDirty = true;
-        }
-      }
-    }
-    if (nlIndex === -1) {
-      break;
-    }
-    cursor = nlIndex + 1;
-  }
+  const entries = scanPorcelainV2Output(stdout, header);
 
   return {
-    isDirty,
-    hasUntracked,
-    conflictedCount,
+    ...entries,
     headOid: parsePorcelainV2HeadOid(header.rawOid),
   };
 }

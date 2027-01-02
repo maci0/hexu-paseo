@@ -1,15 +1,28 @@
-import { Ajv } from "ajv";
+import { createRequire } from "node:module";
+import type { Ajv } from "ajv";
 import { z } from "zod";
 import type { SessionMessageInfo } from "@opencode/client";
-import { createJsonSchemaCompiler } from "../../../json-schema-validator.js";
+import { InterpretingCompiler } from "../../../json-schema-interpreter.js";
 
 export const STRUCTURED_OUTPUT_TOOL = "paseo_structured_output";
-const native = process.versions.v8 === "0.0.0";
-const schemas = native ? null : new Ajv({ strict: false, allErrors: true });
-const nativeSchemas = native ? createJsonSchemaCompiler() : null;
+const require = createRequire(import.meta.url);
+let schemaCompiler: Ajv | undefined;
+
+/** Ajv loads with the first structured turn, not with the daemon. */
+function loadSchemaCompiler(): Ajv {
+  if (!schemaCompiler) {
+    const ajv = require("ajv") as typeof import("ajv");
+    schemaCompiler = new ajv.Ajv({ strict: false, allErrors: true });
+  }
+  return schemaCompiler;
+}
+
+// A native build cannot run ajv.
+const nativeSchemas = process.versions.v8 === "0.0.0" ? new InterpretingCompiler() : null;
 
 export function structuredOutput(input: unknown) {
   const schema = z.union([z.boolean(), z.record(z.string(), z.json())]).parse(input);
+  const schemas = nativeSchemas ? null : loadSchemaCompiler();
   const compiled = nativeSchemas ? nativeSchemas.compile(schema) : null;
   const validate = schemas ? schemas.compile(schema) : null;
   return {

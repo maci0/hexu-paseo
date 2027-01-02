@@ -151,14 +151,12 @@ export class MspConnection {
     this.child.on("error", (error) => this.fail(new MuseError("spawn", error.message)));
     this.exited = new Promise((resolve) => {
       let settled = false;
-      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      const cancelGraceTimer = () => clearTimeout(graceTimer);
       const finish = (code: number | null, signal: NodeJS.Signals | null) => {
         if (settled) return;
         settled = true;
-        if (graceTimer) {
-          clearTimeout(graceTimer);
-          graceTimer = null;
-        }
+        cancelGraceTimer();
         lines.close();
         this.fail(classifyExit(code, signal, this.stderr));
         resolve();
@@ -168,7 +166,6 @@ export class MspConnection {
         // Allow buffered stdout/stderr to drain to "close", but don't hang forever
         // if a grandchild inherited stdio handles during an unexpected crash.
         graceTimer = setTimeout(() => {
-          graceTimer = null;
           if (this.closing || settled) return;
           this.child.stdin?.destroy();
           this.child.stdout?.destroy();

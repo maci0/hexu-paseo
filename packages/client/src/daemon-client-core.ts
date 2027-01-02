@@ -177,6 +177,9 @@ import type {
   ProviderDiagnosticResponseMessage,
   ProviderUsageListResponseMessage,
   ProviderInstallationInspectResponseMessage,
+  McpClientPreviewResponse,
+  McpClientProbeResponse,
+  McpImportSource,
   ProviderInstanceSecretsSetResponseMessage,
   ProviderInstallationCheckUpdatesResponseMessage,
   UsageReportEntry,
@@ -4141,6 +4144,43 @@ export class DaemonClientCore {
         }
         return msg.payload;
       },
+    });
+  }
+
+  async discoverLiveCliSessions() {
+    if (!this.hostFeatures()?.liveCliSessions)
+      throw new Error("Update the host to import running sessions.");
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: this.codec.parseInbound({ type: "sessions.live.discover.request", requestId }),
+      timeout: 120_000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "sessions.live.discover.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+  }
+
+  async handoffLiveCliSession(token: string, stopExternal = true) {
+    if (!this.hostFeatures()?.liveCliSessions)
+      throw new Error("Update the host to import running sessions.");
+    const requestId = this.createRequestId();
+    return this.sendRequest({
+      requestId,
+      message: this.codec.parseInbound({
+        type: "sessions.live.handoff.request",
+        requestId,
+        token,
+        stopExternal,
+      }),
+      timeout: 120_000,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "sessions.live.handoff.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
     });
   }
 
@@ -8931,6 +8971,28 @@ export class DaemonClientCore {
     });
   }
 
+  async previewMcpImport(source: McpImportSource): Promise<McpClientPreviewResponse["payload"]> {
+    if (this.hostFeatures()?.mcpLifecycle !== true) {
+      throw new Error("Host does not support MCP import previews");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"mcp.client.preview.response">({
+      message: { type: "mcp.client.preview.request", source },
+    });
+  }
+
+  async probeMcpImport(
+    previewId: string,
+    index: number,
+  ): Promise<McpClientProbeResponse["payload"]> {
+    if (this.hostFeatures()?.mcpLifecycle !== true) {
+      throw new Error("Host does not support MCP connection tests");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"mcp.client.probe.response">({
+      message: { type: "mcp.client.probe.request", previewId, index },
+      timeout: 15_000,
+    });
+  }
+
   /** Install and update links plus installed state. Requires `features.providerInstallation`. */
   async inspectProviderInstallation(
     provider: AgentProvider,
@@ -9874,6 +9936,24 @@ export class DaemonClientCore {
       responseType: "create_terminal_response",
       options: { skipQueue: true },
     });
+  }
+
+  async applyTerminalHandoff(
+    terminalId: string,
+    action: "agent" | "user" | "promote",
+  ): Promise<void> {
+    // COMPAT(terminalHandoff): keep legacy terminal operations available on older hosts.
+    if (this.hostFeatures()?.terminalHandoff !== true) {
+      throw new HostFeatureUnsupportedError(
+        "terminalHandoff",
+        "Update the host to transfer terminal control",
+      );
+    }
+    const response = await this.sendCorrelatedSessionRequest({
+      message: { type: "terminal.handoff.apply.request", terminalId, action },
+      responseType: "terminal.handoff.apply.response",
+    });
+    if (response.error) throw new Error(response.error);
   }
 
   async renameTerminal(input: RenameTerminalInput): Promise<RenameTerminalResult> {

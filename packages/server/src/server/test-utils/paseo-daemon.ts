@@ -202,9 +202,16 @@ async function createTrackedTempDir(prefix: string, createdDirs: string[]): Prom
   return dir;
 }
 
-/** The relay settings a test passes are saved ones, so a later relay change builds on them. */
-async function saveRelayOptions(paseoHome: string, options: TestPaseoDaemonOptions): Promise<void> {
-  if (options.relayEndpoint === undefined) return;
+/**
+ * The relay settings and allowed origins a test passes are saved ones. A later relay change builds
+ * on them, and the daemon reads the whole file again after any change to it.
+ */
+async function saveConfigOptions(
+  paseoHome: string,
+  options: TestPaseoDaemonOptions,
+): Promise<void> {
+  const { relayEndpoint, corsAllowedOrigins } = options;
+  if (relayEndpoint === undefined && corsAllowedOrigins === undefined) return;
   const configPath = path.join(paseoHome, "config.json");
   const alreadySaved = await access(configPath).then(
     () => true,
@@ -213,12 +220,13 @@ async function saveRelayOptions(paseoHome: string, options: TestPaseoDaemonOptio
   if (alreadySaved) return;
   const relay = {
     enabled: options.relayEnabled ?? false,
-    endpoint: options.relayEndpoint,
+    endpoint: relayEndpoint,
     useTls: options.relayUseTls,
     publicUseTls: options.relayPublicUseTls,
     requireProtectedSecurity: options.relayRequireProtectedSecurity,
   };
-  await writeFile(configPath, JSON.stringify({ version: 1, daemon: { relay } }));
+  const daemon = { relay, cors: { allowedOrigins: corsAllowedOrigins } };
+  await writeFile(configPath, JSON.stringify({ version: 1, daemon }));
 }
 
 function resolveRelayLaunch(
@@ -245,7 +253,7 @@ async function prepareTestDaemonConfig(
     options.paseoHomeRoot ?? (await createTrackedTempDir("paseo-home-", createdDirs));
   const paseoHome = path.join(paseoHomeRoot, ".paseo");
   await mkdir(paseoHome, { recursive: true });
-  await saveRelayOptions(paseoHome, options);
+  await saveConfigOptions(paseoHome, options);
   const workDir = options.workDir ?? (await createTrackedTempDir("paseo-work-", createdDirs));
   const listenHost = options.listen ?? "127.0.0.1";
   const listenPort = options.listenPort ?? 0;

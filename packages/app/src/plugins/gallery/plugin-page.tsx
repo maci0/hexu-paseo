@@ -417,7 +417,7 @@ function PluginTabPanel({
   listing: PluginListing;
   detail?: PluginListingDetail;
   reviewPolicyUrl?: string;
-  scorecardsSupported: boolean;
+  scorecardsSupported: boolean | undefined;
   overviewLoading: boolean;
   markdownReady: boolean;
   model: PluginPageModel;
@@ -430,6 +430,7 @@ function PluginTabPanel({
   if (activeTab === "scorecard" || activeTab === "updates") {
     // Until the listing's host is known, neither is what it supports.
     if (overviewLoading && !detail) return <OverviewSkeleton />;
+    if (scorecardsSupported === undefined) return null;
     if (!scorecardsSupported) {
       return (
         <Alert
@@ -723,7 +724,7 @@ function ListedPluginLayout({
   plugin?: PluginListItem;
   detail?: PluginListingDetail;
   reviewPolicyUrl?: string;
-  scorecardsSupported: boolean;
+  scorecardsSupported: boolean | undefined;
   overviewLoading: boolean;
   markdownReady: boolean;
   model: PluginPageModel;
@@ -959,7 +960,8 @@ function PluginPageContent({
   const multiHost = gallery.hosts.length > 1;
   const markdownReady = useMarkdownParserReady({ enabled: Boolean(listing) });
   // COMPAT(pluginRegistryScorecards): added in v0.18.2, remove gate after 2027-06-01.
-  const scorecardsSupported = useHostFeature(reader ?? "", "pluginRegistryScorecards");
+  const readerSupportsScorecards = useHostFeature(reader ?? "", "pluginRegistryScorecards");
+  const scorecardsSupported = reader ? readerSupportsScorecards : undefined;
   const activity = usePluginActivity(gallery, { listingId, pluginId: entry?.id }, entry);
   const model = usePluginPageModel({ gallery, subject, entry, listing, detail, activity });
   const { installTarget, install, closeInstall } = usePluginPageInstall(resolved);

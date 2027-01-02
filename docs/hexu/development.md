@@ -16,18 +16,18 @@ Back to [docs/hexu/README.md](README.md) · [docs/README.md](../README.md).
 
 ## Common commands
 
-| Task | Command |
-| --- | --- |
-| Install server-stack workspaces | `npm ci --include-workspace-root --workspace=@getpaseo/protocol --workspace=@getpaseo/relay --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins --workspace=@getpaseo/server --workspace=@getpaseo/cli` |
-| Build server, client, protocol, and CLI | `npm run build:server` |
-| Rebuild client/protocol declarations only | `npm run build:client` |
-| Typecheck server stack | `npm run typecheck:server` |
-| Start isolated dev daemon (`6768`) | `npm run dev:server` |
-| Run a targeted unit test file | `npx vitest run <path/to/file.test.ts> --bail=1` |
-| Run script contract tests | `node --test scripts/trace-daemon.test.mjs scripts/builtin-plugins-dist.test.mjs scripts/release-triggers.test.mjs` |
-| CLI smoke check | `node packages/cli/bin/paseo --version && node packages/cli/bin/paseo --help` |
-| Check formatting | `npm run format:check` |
-| Lint | `npm run lint` |
+| Task                                      | Command                                                                                                                                                                                                                                                                             |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Install server-stack workspaces           | `npm ci --include-workspace-root --workspace=@getpaseo/protocol --workspace=@getpaseo/relay --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins --workspace=@getpaseo/server --workspace=@getpaseo/cli` |
+| Build server, client, protocol, and CLI   | `npm run build:server`                                                                                                                                                                                                                                                              |
+| Rebuild client/protocol declarations only | `npm run build:client`                                                                                                                                                                                                                                                              |
+| Typecheck server stack                    | `npm run typecheck:server`                                                                                                                                                                                                                                                          |
+| Start isolated dev daemon (`6768`)        | `npm run dev:server`                                                                                                                                                                                                                                                                |
+| Run a targeted unit test file             | `npx vitest run <path/to/file.test.ts> --bail=1`                                                                                                                                                                                                                                    |
+| Run script contract tests                 | `node --test scripts/trace-daemon.test.mjs scripts/builtin-plugins-dist.test.mjs scripts/release-triggers.test.mjs`                                                                                                                                                                 |
+| CLI smoke check                           | `node packages/cli/bin/paseo --version && node packages/cli/bin/paseo --help`                                                                                                                                                                                                       |
+| Check formatting                          | `npm run format:check`                                                                                                                                                                                                                                                              |
+| Lint                                      | `npm run lint`                                                                                                                                                                                                                                                                      |
 
 If cross-package TypeScript errors appear after editing `packages/protocol`, `packages/relay`, or `packages/client`, run `npm run build:server` (or `npm run build:client`) first so emitted `.d.ts` files are fresh.
 
@@ -44,10 +44,10 @@ If cross-package TypeScript errors appear after editing `packages/protocol`, `pa
 
 Three Hexu-owned workflows govern `hexuai/hexu-paseo`:
 
-| Workflow | Trigger | What it verifies and publishes |
-| --- | --- | --- |
-| [.github/workflows/hexu-paseo-ci.yml](../../.github/workflows/hexu-paseo-ci.yml) | Push / PR to `0.23.3-hexu` or `main` | Server-scoped `npm ci`, `npm run build:server`, `npm run typecheck:server`, script contract tests, CLI smoke check, core workspace unit tests (`protocol`, `relay`, `highlight`, `client`, `plugin`, `builtin-plugins`), server/CLI unit tests, and `WasmServerHost` host and example guest tests |
-| [.github/workflows/stock-interop.yml](../../.github/workflows/stock-interop.yml) | Push to `0.23.3-hexu`, relevant PRs, or manual dispatch | Runs the [stock Paseo client and browser compatibility suite](testing.md) against the fork daemon |
-| [.github/workflows/hexu-paseo-release.yml](../../.github/workflows/hexu-paseo-release.yml) | Tag `hexu-paseo-v*` or `workflow_dispatch` | Validates tag against `packages/server/package.json` version, packs `hexu-paseo-js-<version>.tar.gz` + `.sha256`, optionally compiles native binaries via `hexuai/hexu` with `HEXU_PASEO_DIR`, verifies `SHA256SUMS`, and publishes the GitHub release |
+| Workflow                                                                                   | Trigger                                                 | What it verifies and publishes                                                                                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [.github/workflows/hexu-paseo-ci.yml](../../.github/workflows/hexu-paseo-ci.yml)           | Push / PR to `0.23.3-hexu` or `main`                    | Server-scoped `npm ci`, `npm run build:server`, `npm run typecheck:server`, script contract tests, CLI smoke check, core workspace unit tests (`protocol`, `relay`, `highlight`, `client`, `plugin`, `builtin-plugins`), server/CLI unit tests, and `WasmServerHost` host and example guest tests |
+| [.github/workflows/stock-interop.yml](../../.github/workflows/stock-interop.yml)           | Push to `0.23.3-hexu`, relevant PRs, or manual dispatch | Runs the [stock Paseo client and browser compatibility suite](testing.md) against the fork daemon                                                                                                                                                                                                 |
+| [.github/workflows/hexu-paseo-release.yml](../../.github/workflows/hexu-paseo-release.yml) | Tag `hexu-paseo-v*` or `workflow_dispatch`              | Validates tag against `packages/server/package.json` version, packs `hexu-paseo-js-<version>.tar.gz` + `.sha256`, optionally compiles native binaries via `hexuai/hexu` with `HEXU_PASEO_DIR`, verifies `SHA256SUMS`, and publishes the GitHub release                                            |
 
 For upstream test policies, ad-hoc daemon instructions, and coding conventions, see [../testing.md](../testing.md) and [../coding-standards.md](../coding-standards.md).

@@ -131,6 +131,7 @@ export function asAgentStorage(stub: AgentStorageStub): SessionOptions["agentSto
     getMany: async function (agentIds: readonly string[]) {
       return queryStubAgents(readRecords, (table) => table.getMany(agentIds));
     },
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     listIdsByPrefix: async () => [],
     listIdsByTitle: async () => [],

@@ -140,6 +140,14 @@ export async function traceRuntimeClosure({
   };
 }
 
+export async function listNativeFiles(rootDir) {
+  const entries = await readdir(rootDir, { withFileTypes: true, recursive: true });
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name))
+    .sort();
+}
+
 async function main() {
   const repoRoot = DEFAULT_REPO_ROOT;
   const { sherpaPlatformPackageName } = await import(
@@ -158,15 +166,22 @@ async function main() {
     "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-onnx-node-loader.js";
   const sherpaEnvModule =
     "packages/server/dist/server/server/speech/providers/local/sherpa/sherpa-runtime-env.js";
+  // Resolve sherpa-onnx-node's entrypoint so the optional platform package edge is traced
+  // from sherpa-onnx-node's own package directory (matching runtime anchored resolution).
+  const sherpaPackageEntry = path.relative(
+    repoRoot,
+    requireFrom(repoRoot, sherpaModule).resolve("sherpa-onnx-node"),
+  );
 
   // Resolve-only and computed requires need explicit graph edges, not installed
   // paths. Analyze them at their real importer so nft retains the package exports,
   // manifests and workspace symlinks used by Node's resolution.
   const runtimeDependencies = new Map([
-    ["packages/cli/dist/index.js", ["@getpaseo/server"]],
-    [terminalModule, ["@getpaseo/cli/bin/paseo", "node-pty/package.json"]],
+    ["packages/cli/dist/index.js", ["@getpaseo/server", "@getpaseo/cli/bin/paseo"]],
+    [terminalModule, ["node-pty/package.json"]],
     [sherpaModule, ["sherpa-onnx-node"]],
-    [sherpaEnvModule, [`${sherpaPlatformPackageName()}/package.json`]],
+    [sherpaEnvModule, ["sherpa-onnx-node/package.json"]],
+    [sherpaPackageEntry, [`${sherpaPlatformPackageName()}/package.json`]],
     ...(traceDesktop
       ? [
           ["packages/desktop/dist/daemon/runtime-paths.js", ["@getpaseo/server"]],
@@ -177,18 +192,14 @@ async function main() {
   ]);
 
   // Let node-pty select the native build it actually loads. npm hoisting and
-  // prebuild/build layout are owned by the package, not this trace. Its Darwin
-  // spawn-helper lives beside the selected addon; retain the files in that dir.
+  // prebuild/build layout are owned by the package, not this trace. Retain the
+  // full native directory recursively (e.g. Darwin's spawn-helper and Windows'
+  // conpty/conpty.dll + OpenConsole.exe).
   const terminalRequire = requireFrom(repoRoot, terminalModule);
   const ptyLoader = terminalRequire.resolve("node-pty/lib/utils");
-  const { dir: ptyNativeDir } = terminalRequire(ptyLoader).loadNativeModule(
-    process.platform === "win32" ? "conpty" : "pty",
-  );
-  const ptyLibrary = path.dirname(ptyLoader);
-  const ptyNativeRoot = path.resolve(ptyLibrary, ptyNativeDir);
-  const ptyNativeFiles = (await readdir(ptyNativeRoot, { withFileTypes: true })).map((entry) =>
-    path.join(ptyNativeRoot, entry.name, ...(entry.isDirectory() ? ["**"] : [])),
-  );
+  const { dir: ptyNativeDir } = terminalRequire(ptyLoader).loadNativeModule("pty");
+  const ptyNativeRoot = path.resolve(path.dirname(ptyLoader), ptyNativeDir);
+  const ptyNativeFiles = await listNativeFiles(ptyNativeRoot);
 
   // Daemon entry points. Workers forked into their own Node processes have
   // independent require trees; nft does not follow fork boundaries, so trace
@@ -239,7 +250,7 @@ async function main() {
       : []),
     // Resolve native speech packages from the same modules as the runtime.
     resolvedPackageFiles(repoRoot, sherpaModule, "sherpa-onnx-node"),
-    resolvedPackageFiles(repoRoot, sherpaEnvModule, sherpaPlatformPackageName()),
+    resolvedPackageFiles(repoRoot, sherpaPackageEntry, sherpaPlatformPackageName()),
     ...(traceDesktop
       ? [
           // The unpackaged Nix launcher resolves these beside desktop/dist.

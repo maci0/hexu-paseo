@@ -24,7 +24,7 @@ function writeKimiCredentials(
     JSON.stringify({
       access_token: accessToken,
       refresh_token: "rt_kimi",
-      expires_at: 4_102_444_800,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
       expires_in: 900,
       scope: "kimi-code",
       token_type: "Bearer",

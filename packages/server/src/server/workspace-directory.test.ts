@@ -145,6 +145,7 @@ class WorkspaceStatus {
           : undefined,
       },
       listAgentPayloads: async () => this.agents,
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async (workspaceIds) => {
         this.promptReads.push(workspaceIds === undefined ? undefined : [...workspaceIds]);
         const times = new Map<string, string>();
@@ -1068,6 +1069,7 @@ describe("WorkspaceDirectory empty projects", () => {
         get: async (id) => input.workspaces.find((w) => w.workspaceId === id) ?? null,
       },
       listAgentPayloads: async () => [],
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async () => new Map(),
       listProviderSubagentActivity: async () => [],
       listTerminalActivityContributions: async () => [],
@@ -1271,6 +1273,7 @@ describe("WorkspaceDirectory empty projects", () => {
         agentQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
         return [];
       },
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async (workspaceIds) => {
         promptQueryWorkspaceIds.push(workspaceIds ? Array.from(workspaceIds) : undefined);
         return new Map();
@@ -1455,6 +1458,7 @@ test("Git observation targets exclude archived records without hydrating app des
       ],
     },
     listAgentPayloads: unexpectedHydration,
+    archivedAgentUpdates: async () => [],
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
@@ -1580,6 +1584,7 @@ test("listObservationTargets orders non-background, pinned, and most recently up
       ],
     },
     listAgentPayloads: unexpectedHydration,
+    archivedAgentUpdates: async () => [],
     workspaceLastUserMessageTimes: unexpectedHydration,
     listProviderSubagentActivity: unexpectedHydration,
     listTerminalActivityContributions: unexpectedHydration,
@@ -1768,6 +1773,7 @@ test("scoped descriptor builds allocate independently of archived history", asyn
       ]),
       listAgentPayloads: (workspaceIds) =>
         agents.list({ workspaceIds, includeBackground: true, includeAncestors: true }),
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: (workspaceIds) =>
         agents.workspaceLastUserMessageTimes(workspaceIds),
       listProviderSubagentActivity: async () => [],
@@ -1853,6 +1859,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
           (agent) => !allowed || (agent.workspaceId != null && allowed.has(agent.workspaceId)),
         );
       },
+      archivedAgentUpdates: async () => [],
       workspaceLastUserMessageTimes: async (workspaceIds) => {
         const result = new Map<string, string>();
         const allowed = workspaceIds ? new Set(workspaceIds) : null;
@@ -2703,6 +2710,7 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
             : undefined,
         },
         listAgentPayloads: async () => [],
+        archivedAgentUpdates: async () => [],
         workspaceLastUserMessageTimes: async () => lastUserMessageTimes,
         listProviderSubagentActivity: async () => [],
         listTerminalActivityContributions: async () => [],

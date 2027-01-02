@@ -520,7 +520,7 @@ export async function collectTerminalCleanupCandidates(
   return { candidates: Array.from(candidates.values()), tableError: null };
 }
 
-// A terminal's programs inherit PASEO_TERMINAL_ID (terminal-manager.ts) from its PTY program.
+// A terminal's programs inherit PASEO_TERMINAL_ID (terminal.ts) from its PTY program.
 // A process in a later session that happens to reuse the session id does not carry it.
 async function proveTerminalMember(
   inspector: TerminalWorkerProcessInspector,
@@ -556,6 +556,7 @@ async function requestWorkerShutdown(
     connection = await connectTerminalWorker({
       socketPath: record.socketPath,
       secret: record.secret,
+      protocolVersion: record.protocolVersion,
       timeoutMs: Math.min(gracefulMs, 2_000),
     });
   } catch (error) {

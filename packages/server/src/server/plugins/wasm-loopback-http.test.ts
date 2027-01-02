@@ -1,8 +1,8 @@
 import http from "node:http";
-import { mkdir, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import { createTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import {
   WasmLoopbackHttpController,
   createLoopbackHttpCaller,
@@ -268,7 +268,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     let seenGuestInput: Record<string, unknown> | undefined;
 
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({ authSecretRef: "env:HEXU_TEST_LOOPBACK_TOKEN" }),
       async (method, input) => {
         if (method === "http.config") {
@@ -347,8 +351,9 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     expect(serialized).not.toContain("aws-must-never-leak-to-wasm");
     expect(serialized).not.toContain("client-secret");
     expect(serialized).not.toContain("session=secret");
-    expect((seenGuestInput?.headers as Record<string, string>)["authorization"]).toBeUndefined();
-    expect((seenGuestInput?.headers as Record<string, string>)["x-custom-trace"]).toBe("trace-123");
+    const seenHeaders = seenGuestInput?.headers as Record<string, string> | undefined;
+    expect(seenHeaders?.["authorization"]).toBeUndefined();
+    expect(seenHeaders?.["x-custom-trace"]).toBe("trace-123");
   });
 
   test("fails closed with 503 when requireAuth is enabled but no host secret is configured", async () => {
@@ -356,7 +361,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     let guestCalls = 0;
 
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({ authSecretRef: undefined }),
       async (method) => {
         if (method === "http.config") return { enabled: true, port, envKeys: [] };
@@ -422,7 +431,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
 
     let emittedHead = false;
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       grant,
       async (method, input) => {
         const obj = input as Record<string, unknown>;
@@ -446,7 +459,13 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
           emittedHead = false;
           return {
             chunks: [],
-            action: { kind: "provider_turn", provider: "alpha", model: "m1", prompt: "hello", stream: true },
+            action: {
+              kind: "provider_turn",
+              provider: "alpha",
+              model: "m1",
+              prompt: "hello",
+              stream: true,
+            },
           } satisfies LoopbackHttpStep;
         }
         if (method === "http.continue") {
@@ -460,7 +479,13 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
           if (obj.event === "error") {
             return {
               chunks: [],
-              action: { kind: "provider_turn", provider: "beta", model: "m2", prompt: "hello", stream: true },
+              action: {
+                kind: "provider_turn",
+                provider: "beta",
+                model: "m2",
+                prompt: "hello",
+                stream: true,
+              },
             } satisfies LoopbackHttpStep;
           }
           if (obj.event === "delta") {
@@ -545,7 +570,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     let callCount = 0;
     let turnCount = 0;
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({
         maxConcurrency: 1,
         maxRequestsPerMinute: 2,
@@ -648,7 +677,11 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
   test("rejects oversized request bodies with 413", async () => {
     const port = await pickFreePort();
     controller = new WasmLoopbackHttpController(
-      { configMethod: "http.config", requestMethod: "http.request", continueMethod: "http.continue" },
+      {
+        configMethod: "http.config",
+        requestMethod: "http.request",
+        continueMethod: "http.continue",
+      },
       makeGrant({ requireAuth: false }),
       async (method) => {
         if (method === "http.config") return { enabled: true, port, envKeys: [] };
@@ -732,7 +765,7 @@ test("warm standby starts its loopback plugin only after exact committed ownersh
     await expect(httpRequest({ port: pluginPort, method: "GET", path: "/" })).rejects.toMatchObject(
       { code: "ECONNREFUSED" },
     );
-    if (invalid === "directory") await rmdir(receiptPath);
+    if (invalid === "directory") await removeTempDir(receiptPath);
   }
   await writeFile(receiptPath, JSON.stringify(receipt));
   const response = await activate();

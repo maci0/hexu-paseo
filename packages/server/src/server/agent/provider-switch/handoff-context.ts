@@ -69,7 +69,7 @@ export async function readLocalGitHandoffSummary(
   };
 }
 
-export const HANDOFF_TAIL_LIMIT = 80;
+const HANDOFF_TAIL_LIMIT = 80;
 export const MAX_HANDOFF_CONTEXT_CHARS = MAX_FORK_CONTEXT_CHARS;
 const MAX_HANDOFF_METADATA_CHARS = 1_000;
 const HANDOFF_OMITTED_MARKER = "[Earlier chat history omitted]\n";
@@ -104,6 +104,23 @@ function findMetric(
   return trimMetadata(match?.value);
 }
 
+function describeLocalGitChanges(localGit: LocalGitHandoffSummary | null | undefined): string[] {
+  const details: string[] = [];
+  if (!localGit) return details;
+  if (localGit.dirtyCount > 0) {
+    const sample = localGit.sampleDirtyFiles.join(", ");
+    const more =
+      localGit.dirtyCount > localGit.sampleDirtyFiles.length
+        ? `, +${localGit.dirtyCount - localGit.sampleDirtyFiles.length} more`
+        : "";
+    details.push(`${localGit.dirtyCount} uncommitted file(s)${sample ? `: ${sample}${more}` : ""}`);
+  }
+  if (localGit.unpushedCommits && localGit.unpushedCommits > 0) {
+    details.push(`${localGit.unpushedCommits} unpushed commit(s)`);
+  }
+  return details;
+}
+
 function wrapHandoffContextText(input: {
   body: string;
   fromProvider: AgentProvider;
@@ -127,20 +144,7 @@ function wrapHandoffContextText(input: {
   if (!isCloudProvider(input.fromProvider) && isCloudProvider(input.toProvider)) {
     const localBranch = trimMetadata(input.localGit?.branch);
     if (localBranch) header.push(`Local branch: ${localBranch}`);
-    const details: string[] = [];
-    if (input.localGit && input.localGit.dirtyCount > 0) {
-      const sample = input.localGit.sampleDirtyFiles.join(", ");
-      const more =
-        input.localGit.dirtyCount > input.localGit.sampleDirtyFiles.length
-          ? `, +${input.localGit.dirtyCount - input.localGit.sampleDirtyFiles.length} more`
-          : "";
-      details.push(
-        `${input.localGit.dirtyCount} uncommitted file(s)${sample ? `: ${sample}${more}` : ""}`,
-      );
-    }
-    if (input.localGit && input.localGit.unpushedCommits && input.localGit.unpushedCommits > 0) {
-      details.push(`${input.localGit.unpushedCommits} unpushed commit(s)`);
-    }
+    const details = describeLocalGitChanges(input.localGit);
     if (details.length > 0) {
       header.push(
         `Environment: Migrated from a local checkout to a cloud sandbox (${details.join("; ")}). Those local changes are not in the remote repository.`,
@@ -208,9 +212,8 @@ function fitHandoffEntries(
   };
 }
 
-export function buildProviderSwitchHandoff(input: {
-  rows: readonly ProjectedTimelineRow[];
-  hasOlder: boolean;
+export async function buildProviderSwitchHandoff(input: {
+  newestFirst: AsyncIterable<ProjectedTimelineRow>;
   fromProvider: AgentProvider;
   toProvider: AgentProvider;
   agentTitle?: string | null;
@@ -218,11 +221,19 @@ export function buildProviderSwitchHandoff(input: {
   sourceMetrics?: readonly { label: string; value: string }[];
   localGit?: LocalGitHandoffSummary | null;
   budgetChars?: number;
-}): ProviderSwitchHandoffResult {
+}): Promise<ProviderSwitchHandoffResult> {
   const budgetChars = input.budgetChars ?? MAX_HANDOFF_CONTEXT_CHARS;
-  const tailWindowExceeded = input.rows.length > HANDOFF_TAIL_LIMIT;
-  const boundedRows = tailWindowExceeded ? input.rows.slice(-HANDOFF_TAIL_LIMIT) : input.rows;
-  const hasOlder = input.hasOlder || tailWindowExceeded;
+  const boundedRows: ProjectedTimelineRow[] = [];
+  let hasOlder = false;
+  for await (const row of input.newestFirst) {
+    if (!HANDOFF_CONTEXT_KINDS.includes(row.item.type)) continue;
+    if (boundedRows.length === HANDOFF_TAIL_LIMIT) {
+      hasOlder = true;
+      break;
+    }
+    boundedRows.push(row);
+  }
+  boundedRows.reverse();
   const entries = curateProjectedActivityEntries(
     boundedRows.map((row) => row.item),
     {

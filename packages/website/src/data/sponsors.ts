@@ -6,7 +6,7 @@
  * not deliver:
  *
  * 1. Add the entry below and drop both logo inks in `public/sponsors/`.
- * 2. In the sponsors table after the intro of `README.md`, `README.zh-CN.md`,
+ * 2. In the sponsors table after the intro of `README.upstream.md`, `README.zh-CN.md`,
  *    `README.ja.md` and `README.ko.md`, put the logo and its description in
  *    the "become a sponsor" cell, or in a new row when there is none, two cells
  *    to a row and in this same order. A "become a sponsor" cell fills a row left
@@ -104,7 +104,7 @@ export const SPONSOR_SPOT_COUNT = 8;
 export const SPONSOR_SPOT_PRICE = "$500";
 
 /** Stripe Payment Link for the monthly spot subscription. */
-export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00";
+export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/7sYcMYdU5f2H7e1gik0Fi00";
 
 export const SPONSOR_CONTACT_EMAIL = "mo@paseo.sh";
 export const SPONSOR_CONTACT_HREF = `mailto:${SPONSOR_CONTACT_EMAIL}?subject=Paseo%20sponsorship`;

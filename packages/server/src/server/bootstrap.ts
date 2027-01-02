@@ -1,3 +1,4 @@
+import { LAZY_TOOLS_HEADER } from "../mcp/lazy-tools.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { timingSafeEqual } from "node:crypto";
 import { createConnection } from "node:net";
@@ -52,12 +53,8 @@ import { getHostName } from "./host-name.js";
 import { applyWindowsNoDefaultCurrentDirectoryInExePath } from "./paseo-env.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  resolveHostSecretRef,
-  resolveLoopbackHttpGrant,
-} from "./plugins/wasm-loopback-http.js";
+import { resolveHostSecretRef, resolveLoopbackHttpGrant } from "./plugins/wasm-loopback-http.js";
 import type { Logger } from "pino";
-import { z } from "zod";
 
 import {
   createDaemonListeners,
@@ -70,7 +67,6 @@ import {
 export { parseListenString, formatListenTarget, type ListenTarget } from "./listeners.js";
 import {
   createLoopbackAgentEndpoint,
-  createTerminalActivityJsonParser,
   isLoopbackRemoteAddress,
   type LoopbackAgentEndpoint,
 } from "./loopback-agent-endpoint.js";
@@ -218,7 +214,7 @@ import {
   type DaemonTerminalManager,
 } from "../terminal/worker-terminal-manager.js";
 import { withTerminalCreateHook } from "../terminal/terminal-create-hook.js";
-import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
+import { cleanupLegacyTerminalAgentHooks } from "../terminal/agent-hooks/cleanup-legacy-hooks.js";
 import { daemonKeyFingerprint, loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
 import { startLanPairing, type LanSessionRuntime } from "./lan-discovery/index.js";
 import { createRelayControl } from "./relay-control.js";
@@ -228,7 +224,7 @@ import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
 import type { PushNotifications } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
-import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
+import type { AgentClient, AgentProvider, AgentTimelineItem } from "./agent/agent-sdk-types.js";
 import type {
   AgentProfile,
   AgentSkillSelection,
@@ -327,58 +323,6 @@ const MCP_DEBUG_SECRET = "[redacted]";
 const DOWNLOAD_OPEN_FLAGS =
   process.platform === "win32" ? constants.O_RDONLY : constants.O_RDONLY | constants.O_NOFOLLOW;
 
-const TerminalActivityReportSchema = z.object({
-  terminalId: z.string().min(1),
-  token: z.string().min(1),
-  state: z.enum(["running", "idle", "needs-input"]),
-});
-
-const TERMINAL_ACTIVITY_STATE_MAP = {
-  running: "working",
-  idle: "idle",
-  "needs-input": "attention",
-} as const;
-
-export function createTerminalActivityRouteHandler(
-  terminalManager: TerminalManager,
-): express.RequestHandler {
-  return async (req, res) => {
-    if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-
-    const parsed = TerminalActivityReportSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: "Invalid terminal activity report" });
-      return;
-    }
-
-    const validation = terminalManager.validateTerminalActivityToken(
-      parsed.data.terminalId,
-      parsed.data.token,
-    );
-    if (validation !== "valid") {
-      res.status(403).json({ error: "Forbidden" });
-      return;
-    }
-
-    try {
-      const updated = await terminalManager.setTerminalActivity(
-        parsed.data.terminalId,
-        TERMINAL_ACTIVITY_STATE_MAP[parsed.data.state],
-      );
-      if (!updated) {
-        res.status(403).json({ error: "Forbidden" });
-        return;
-      }
-      res.status(204).end();
-    } catch {
-      res.status(500).json({ error: "Failed to update terminal activity" });
-    }
-  };
-}
-
 function describeMcpRequest(value: unknown): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return { shape: value === null ? "null" : typeof value };
@@ -465,7 +409,6 @@ export interface PaseoDaemonConfig {
     useUgit?: boolean;
   };
   autoArchiveAfterMerge?: boolean;
-  enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   defaultSystemPrompt?: boolean;
   terminalProfiles?: TerminalProfile[];
@@ -771,7 +714,8 @@ function createInitialMutableDaemonConfig(
     providers,
     metadataGeneration: createInitialMetadataGenerationConfig(config),
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
-    enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
+    // COMPAT(terminalAgentHooksRemoved): keep on the wire as false for older clients; OSC 7501 is now native.
+    enableTerminalAgentHooks: false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
     resumeOnStartup: normalizeResumeOnStartup(config.resumeOnStartup, "prompt"),
     resumePrompt: config.resumePrompt ?? "Resume working.",
@@ -826,8 +770,7 @@ export async function createPaseoDaemon(
     for (const warning of config.deprecatedConfigWarnings ?? []) {
       logger.warn(warning);
     }
-    const isWarmStandbyBoot =
-      config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
+    const isWarmStandbyBoot = config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
     if (!isWarmStandbyBoot) {
       const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
       await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
@@ -896,6 +839,162 @@ interface PaseoDaemonAssembly {
   onTerminalManagerCreated: (manager: Pick<DaemonTerminalManager, "detach">) => void;
 }
 
+function describeAgentShells(
+  availableAgentShells: string[],
+  defaultAgentShell: string | null,
+): AgentShellHostMetadata {
+  return {
+    defaultAgentShell: defaultAgentShell ?? resolveInheritedAgentShell(),
+    availableAgentShells,
+  };
+}
+
+function resolveSpeechService(
+  config: PaseoDaemonConfig,
+  dependencies: PaseoDaemonDependencies,
+  logger: Logger,
+): SpeechService {
+  return (
+    dependencies.speechService ??
+    createSpeechService({
+      logger,
+      openaiConfig: config.openai,
+      speechConfig: config.speech,
+    })
+  );
+}
+
+/** An explicit config value wins over the launch environment; an empty variable counts as unset. */
+function resolveWarmBootSettings(config: PaseoDaemonConfig): {
+  warmStandby: boolean;
+  handoverToken: string | undefined;
+  warmReadyEndpoint: string | undefined;
+} {
+  return {
+    warmStandby: config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1",
+    handoverToken: config.handoverToken ?? (process.env.HEXU_HANDOVER_TOKEN || undefined),
+    warmReadyEndpoint:
+      config.warmReadyEndpoint ?? (process.env.HEXU_WARM_READY_ENDPOINT || undefined),
+  };
+}
+
+function resolveStartupWorkspaceSandboxConfig(config: PaseoDaemonConfig) {
+  return (
+    config.workspaceSandbox ??
+    resolveWorkspaceSandboxConfig({
+      persisted: config.configReload?.startupPersisted?.daemon?.workspaceSandbox,
+      env: resolveReloadEnv(config),
+    }).config
+  );
+}
+
+function resolveStartupAgentIsolationConfig(config: PaseoDaemonConfig) {
+  return (
+    config.agentIsolation ??
+    resolveAgentIsolationConfig({
+      persisted: config.configReload?.startupPersisted?.daemon?.agentIsolation,
+      env: resolveReloadEnv(config),
+    }).config
+  );
+}
+
+function logSandboxing(
+  logger: Logger,
+  input: {
+    agentIsolation: AgentIsolationManager;
+    agentIsolationConfig: ReturnType<typeof resolveStartupAgentIsolationConfig>;
+    workspaceSandbox: WorkspaceSandboxManager;
+    workspaceSandboxConfig: ReturnType<typeof resolveStartupWorkspaceSandboxConfig>;
+  },
+): void {
+  if (input.agentIsolation.enabled) {
+    logger.info(
+      {
+        mode: input.agentIsolationConfig.mode,
+        egressAudit: input.agentIsolationConfig.egressAudit,
+        capabilities: input.agentIsolation.getCapabilities(),
+      },
+      "Experimental agent isolation initialized",
+    );
+  }
+  if (input.workspaceSandbox.enabled) {
+    logger.info(
+      {
+        mode: input.workspaceSandboxConfig.mode,
+        activeBackend: input.workspaceSandbox.activeBackend,
+        cgroupRoot: input.workspaceSandbox.getStatus().cgroupRoot,
+      },
+      "Workspace sandbox initialized",
+    );
+  }
+}
+
+function resolveFixedAllowedOrigins(listenTarget: ListenTarget): string[] {
+  // Packaged desktop renderers use the custom paseo:// protocol scheme.
+  const origins = ["paseo://app"];
+  // For TCP, add localhost variants
+  if (listenTarget.type === "tcp") {
+    origins.push(
+      `http://${listenTarget.host}:${listenTarget.port}`,
+      `http://localhost:${listenTarget.port}`,
+      `http://127.0.0.1:${listenTarget.port}`,
+    );
+  }
+  return origins;
+}
+
+/** The header wins over the body field. Null and empty values count as absent. */
+function readHandoverField(req: express.Request, header: string, bodyField: string): unknown {
+  let value: unknown = req.header(header);
+  if (value === undefined && req.body && typeof req.body === "object") {
+    value = (req.body as Record<string, unknown>)[bodyField];
+  }
+  return value === null || value === "" ? undefined : value;
+}
+
+function subscribeAuthenticationSources(
+  pluginRuntime: PluginService,
+  onChange: (sourceId: string) => void,
+): () => void {
+  return pluginRuntime.authentication?.subscribe(onChange) ?? (() => {});
+}
+
+function summarizeTurnItem(item: AgentTimelineItem): string | null {
+  if (item.type === "user_message" || item.type === "assistant_message") {
+    return typeof item.text === "string" && item.text.trim().length > 0 ? item.text : null;
+  }
+  if (item.type === "tool_call" && typeof item.name === "string") return `Tool: ${item.name}`;
+  return null;
+}
+
+function summarizeRecentTurns(rows: readonly { item: AgentTimelineItem }[]): {
+  lastTurnSummary: string | null;
+  hadActiveGoal: boolean;
+} {
+  let lastTurnSummary: string | null = null;
+  let hadActiveGoal = false;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const item = rows[i]?.item;
+    if (!item) continue;
+    lastTurnSummary ||= summarizeTurnItem(item);
+    if (item.type === "assistant_message" || item.type === "user_message") {
+      const text = typeof item.text === "string" ? item.text : "";
+      if (
+        text.includes("/goal ") &&
+        !text.includes("/goal clear") &&
+        !text.includes("/goal pause")
+      ) {
+        hadActiveGoal = true;
+      }
+    }
+  }
+  return { lastTurnSummary, hadActiveGoal };
+}
+
+function formatRecordCount(count: number): string {
+  return `${count} record${count === 1 ? "" : "s"}`;
+}
+
 async function assemblePaseoDaemon({
   config,
   logger,
@@ -912,18 +1011,9 @@ async function assemblePaseoDaemon({
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
   const availableAgentShells = await discoverAvailableAgentShells();
   const defaultAgentShell = findDefaultAgentShell(availableAgentShells);
-  const agentShellMetadata: AgentShellHostMetadata = {
-    defaultAgentShell: defaultAgentShell ?? resolveInheritedAgentShell(),
-    availableAgentShells,
-  };
+  const agentShellMetadata = describeAgentShells(availableAgentShells, defaultAgentShell);
   const initialMutableConfig = createInitialMutableDaemonConfig(config, agentShellMetadata);
-  const speechService =
-    dependencies.speechService ??
-    createSpeechService({
-      logger,
-      openaiConfig: config.openai,
-      speechConfig: config.speech,
-    });
+  const speechService = resolveSpeechService(config, dependencies, logger);
   logger.info({ elapsed: elapsed() }, "Speech service created");
   const relayLocks = resolveRelayLocks(
     resolveRelayLaunchSources(resolveReloadEnv(config), config.configReload?.cli),
@@ -959,22 +1049,12 @@ async function assemblePaseoDaemon({
   const eventBus = new DaemonEventBus();
   const eventBridge = createDaemonEventBridge(eventBus);
   const tunnelManager = new TunnelManager({ logger });
-  const warmStandby = config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
+  const { warmStandby, handoverToken, warmReadyEndpoint } = resolveWarmBootSettings(config);
   if (!warmStandby) {
     void orchestrationSkills.autoUpdate().catch((error) => {
       logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
     });
   }
-  const handoverToken =
-    config.handoverToken ??
-    (process.env.HEXU_HANDOVER_TOKEN && process.env.HEXU_HANDOVER_TOKEN.length > 0
-      ? process.env.HEXU_HANDOVER_TOKEN
-      : undefined);
-  const warmReadyEndpoint =
-    config.warmReadyEndpoint ??
-    (process.env.HEXU_WARM_READY_ENDPOINT && process.env.HEXU_WARM_READY_ENDPOINT.length > 0
-      ? process.env.HEXU_WARM_READY_ENDPOINT
-      : undefined);
   delete process.env.HEXU_WARM_STANDBY;
   delete process.env.HEXU_HANDOVER_TOKEN;
   delete process.env.HEXU_WARM_READY_ENDPOINT;
@@ -1011,10 +1091,7 @@ async function assemblePaseoDaemon({
           .filter((entry) => entry.enabled)
           .map((entry) => ({
             provider: entry.provider,
-            models: (entry.models ?? []).map((model) => ({
-              id: model.id,
-              ...(model.label ? { label: model.label } : {}),
-            })),
+            models: (entry.models ?? []).map(({ id, label }) => (label ? { id, label } : { id })),
           }));
       },
       runProviderTurn: async (turnRequest, onEvent, signal, context) => {
@@ -1119,12 +1196,7 @@ async function assemblePaseoDaemon({
   pluginRuntime.bindEventBus(eventBus, (event) => eventBridge.onPluginLifecycle(event));
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
-  const workspaceSandboxConfig =
-    config.workspaceSandbox ??
-    resolveWorkspaceSandboxConfig({
-      persisted: config.configReload?.startupPersisted?.daemon?.workspaceSandbox,
-      env: resolveReloadEnv(config),
-    }).config;
+  const workspaceSandboxConfig = resolveStartupWorkspaceSandboxConfig(config);
   const workspaceSandbox = new WorkspaceSandboxManager({
     paseoHome: config.paseoHome,
     config: workspaceSandboxConfig,
@@ -1133,12 +1205,7 @@ async function assemblePaseoDaemon({
   });
   await workspaceSandbox.initialize();
   daemonConfigStore.attachWorkspaceSandboxOwner(workspaceSandbox);
-  const agentIsolationConfig =
-    config.agentIsolation ??
-    resolveAgentIsolationConfig({
-      persisted: config.configReload?.startupPersisted?.daemon?.agentIsolation,
-      env: resolveReloadEnv(config),
-    }).config;
+  const agentIsolationConfig = resolveStartupAgentIsolationConfig(config);
   const agentIsolation = new AgentIsolationManager({
     paseoHome: config.paseoHome,
     config: agentIsolationConfig,
@@ -1147,56 +1214,23 @@ async function assemblePaseoDaemon({
   });
   await agentIsolation.initialize();
   daemonConfigStore.attachAgentIsolationOwner(agentIsolation);
-  if (agentIsolation.enabled) {
-    logger.info(
-      {
-        mode: agentIsolationConfig.mode,
-        egressAudit: agentIsolationConfig.egressAudit,
-        capabilities: agentIsolation.getCapabilities(),
-      },
-      "Experimental agent isolation initialized",
-    );
-  }
-  if (workspaceSandbox.enabled) {
-    logger.info(
-      {
-        mode: workspaceSandboxConfig.mode,
-        activeBackend: workspaceSandbox.activeBackend,
-        cgroupRoot: workspaceSandbox.getStatus().cgroupRoot,
-      },
-      "Workspace sandbox initialized",
-    );
-  }
+  logSandboxing(logger, {
+    agentIsolation,
+    agentIsolationConfig,
+    workspaceSandbox,
+    workspaceSandboxConfig,
+  });
   let boundListenTarget: ListenTarget | null = null;
   let loopbackAgentEndpoint: LoopbackAgentEndpoint | null = null;
   let workspaceRegistry: SqliteWorkspaceRegistry | null = null;
-  let terminalWorkerReady: Promise<void> = Promise.resolve();
-  const terminalManagerPromise = startWorkerTerminalManager({
+  const terminalWorkers = await startWorkerTerminalManager({
     paseoHome: config.paseoHome,
     paseoVersion: daemonVersion,
     logger,
-    getTerminalActivityUrl: () => loopbackAgentEndpoint?.getTerminalActivityUrl() ?? null,
-    eagerLaunch: dependencies.lazyTerminalWorker ? false : "background",
-    onEagerLaunchPromise: (ready) => {
-      terminalWorkerReady = ready;
-    },
-  }).then((manager) => {
-    const hooked = withTerminalCreateHook(manager, pluginRuntime, workspaceSandbox);
-    onTerminalManagerCreated(hooked);
-    return hooked;
   });
-  const [keyPairResult, terminalManagerResult] = await Promise.allSettled([
-    loadOrCreateDaemonKeyPair(config.paseoHome, logger),
-    terminalManagerPromise,
-  ]);
-  if (keyPairResult.status === "rejected") {
-    throw keyPairResult.reason;
-  }
-  if (terminalManagerResult.status === "rejected") {
-    throw terminalManagerResult.reason;
-  }
-  const daemonKeyPair = keyPairResult.value;
-  const terminalManager = terminalManagerResult.value;
+  const terminalManager = withTerminalCreateHook(terminalWorkers, pluginRuntime, workspaceSandbox);
+  onTerminalManagerCreated(terminalManager);
+  const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
   const agentProcesses = new AgentProcessStore({ paseoHome: config.paseoHome, logger });
   const collectAndReconcileAgentProcesses = async () => {
@@ -1271,7 +1305,7 @@ async function assemblePaseoDaemon({
   daemonConfigStore.onFieldChange("trustedProxies", (value) => {
     app.set("trust proxy", value ?? ["loopback"]);
   });
-  applyTerminalAgentHookSetting({ store: daemonConfigStore, logger });
+  await cleanupLegacyTerminalAgentHooks({ logger });
 
   const scriptRuntimeStore = new WorkspaceScriptRuntimeStore();
   const workspaceFileObserver = new FileObserver();
@@ -1346,18 +1380,7 @@ async function assemblePaseoDaemon({
   });
 
   // CORS - allow same-origin + configured origins
-  const fixedAllowedOrigins = [
-    // Packaged desktop renderers use the custom paseo:// protocol scheme.
-    "paseo://app",
-    // For TCP, add localhost variants
-    ...(listenTarget.type === "tcp"
-      ? [
-          `http://${listenTarget.host}:${listenTarget.port}`,
-          `http://localhost:${listenTarget.port}`,
-          `http://127.0.0.1:${listenTarget.port}`,
-        ]
-      : []),
-  ];
+  const fixedAllowedOrigins = resolveFixedAllowedOrigins(listenTarget);
   const allowedOrigins = new Set([...config.corsAllowedOrigins, ...fixedAllowedOrigins]);
   daemonConfigStore.onFieldChange("cors.allowedOrigins", (value) => {
     allowedOrigins.clear();
@@ -1402,10 +1425,7 @@ async function assemblePaseoDaemon({
     const provided = req.header("x-hexu-handover-token") ?? "";
     const expectedBuf = Buffer.from(handoverToken, "utf8");
     const providedBuf = Buffer.from(provided, "utf8");
-    if (
-      expectedBuf.length !== providedBuf.length ||
-      !timingSafeEqual(expectedBuf, providedBuf)
-    ) {
+    if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
       res.status(401).json({ error: "Unauthorized" });
       return false;
     }
@@ -1445,13 +1465,9 @@ async function assemblePaseoDaemon({
         predecessorCasVersion: number | undefined;
       }
     | { ok: false; error: string } => {
-    const headerEpoch = req.header("x-hexu-handover-epoch");
-    let rawEpoch: unknown = headerEpoch;
-    if (rawEpoch === undefined && req.body && typeof req.body === "object") {
-      rawEpoch = (req.body as Record<string, unknown>).handoverEpoch;
-    }
+    const rawEpoch = readHandoverField(req, "x-hexu-handover-epoch", "handoverEpoch");
     let epoch: number | undefined;
-    if (rawEpoch !== undefined && rawEpoch !== null && rawEpoch !== "") {
+    if (rawEpoch !== undefined) {
       const parsed = typeof rawEpoch === "number" ? rawEpoch : Number(rawEpoch);
       if (!Number.isSafeInteger(parsed) || parsed <= 0) {
         return { ok: false, error: "Invalid handoverEpoch: expected a positive integer" };
@@ -1459,13 +1475,9 @@ async function assemblePaseoDaemon({
       epoch = parsed;
     }
 
-    const headerCandidate = req.header("x-hexu-handover-candidate");
-    let rawCandidate: unknown = headerCandidate;
-    if (rawCandidate === undefined && req.body && typeof req.body === "object") {
-      rawCandidate = (req.body as Record<string, unknown>).candidateId;
-    }
+    const rawCandidate = readHandoverField(req, "x-hexu-handover-candidate", "candidateId");
     let candidateId: string | undefined;
-    if (rawCandidate !== undefined && rawCandidate !== null && rawCandidate !== "") {
+    if (rawCandidate !== undefined) {
       if (
         typeof rawCandidate !== "string" ||
         rawCandidate.length > 128 ||
@@ -1476,13 +1488,13 @@ async function assemblePaseoDaemon({
       candidateId = rawCandidate;
     }
 
-    const headerPredCas = req.header("x-hexu-handover-predecessor-cas");
-    let rawPredCas: unknown = headerPredCas;
-    if (rawPredCas === undefined && req.body && typeof req.body === "object") {
-      rawPredCas = (req.body as Record<string, unknown>).predecessorCasVersion;
-    }
+    const rawPredCas = readHandoverField(
+      req,
+      "x-hexu-handover-predecessor-cas",
+      "predecessorCasVersion",
+    );
     let predecessorCasVersion: number | undefined;
-    if (rawPredCas !== undefined && rawPredCas !== null && rawPredCas !== "") {
+    if (rawPredCas !== undefined) {
       const parsed = typeof rawPredCas === "number" ? rawPredCas : Number(rawPredCas);
       if (!Number.isSafeInteger(parsed) || parsed < 0) {
         return {
@@ -1594,11 +1606,11 @@ async function assemblePaseoDaemon({
       : {}),
   });
 
-  type HandoverTuple = {
+  interface HandoverTuple {
     handoverEpoch: number;
     candidateId: string;
     predecessorCasVersion: number;
-  };
+  }
 
   async function activateLive(startLiveServices: () => Promise<void>) {
     await startLiveServices();
@@ -1688,9 +1700,7 @@ async function assemblePaseoDaemon({
     if (!verifyHandoverRequest(req, res)) return;
     const rawTimeout = Number(req.query.timeoutMs);
     const timeoutMs =
-      Number.isFinite(rawTimeout) && rawTimeout >= 0
-        ? Math.min(rawTimeout, 600_000)
-        : 60_000;
+      Number.isFinite(rawTimeout) && rawTimeout >= 0 ? Math.min(rawTimeout, 600_000) : 60_000;
     const controller = new AbortController();
     req.once("close", () => {
       if (!res.writableEnded) controller.abort();
@@ -1702,6 +1712,7 @@ async function assemblePaseoDaemon({
         if (status.fatal) code = 503;
         else if (status.ready) code = 200;
         res.status(code).json(status);
+        return;
       },
       (err: unknown) => {
         if (res.writableEnded) return;
@@ -1725,6 +1736,7 @@ async function assemblePaseoDaemon({
     }).then(
       (result) => {
         res.status(200).json(result);
+        return;
       },
       (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -1765,6 +1777,7 @@ async function assemblePaseoDaemon({
     }).then(
       (result) => {
         res.status(200).json(result);
+        return;
       },
       (err: unknown) => {
         const message = err instanceof Error ? err.message : String(err);
@@ -1773,15 +1786,6 @@ async function assemblePaseoDaemon({
       },
     );
   });
-
-  const handleTerminalActivityRequest = createTerminalActivityRouteHandler(terminalManager);
-
-  // Local, harmless, and token-gated; deliberately skips daemon auth.
-  app.post(
-    "/api/terminal-activity",
-    createTerminalActivityJsonParser(),
-    handleTerminalActivityRequest,
-  );
 
   // Serve the bundled browser web UI when enabled. Mounted after host/CORS
   // handling, but before daemon bearer auth, so static app files load without
@@ -2163,12 +2167,14 @@ async function assemblePaseoDaemon({
   const unsubscribeInstanceSecrets = providerSnapshotManager.onInstanceSecretsChanged(
     forgetWhatCredentialsProduced,
   );
-  const unsubscribeAuthenticationProviders =
-    pluginRuntime.authentication?.subscribe((sourceId) => {
+  const unsubscribeAuthenticationProviders = subscribeAuthenticationSources(
+    pluginRuntime,
+    (sourceId) => {
       forgetWhatCredentialsProduced(
         providerSnapshotManager.invalidateAuthenticationSource(sourceId),
       );
-    }) ?? (() => {});
+    },
+  );
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
   const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) =>
@@ -2190,28 +2196,7 @@ async function assemblePaseoDaemon({
       if (!timeline) return null;
       try {
         const fetched = await timeline.fetch({ agentId: record.id }, { limit: 6 });
-        let lastTurnSummary: string | null = null;
-        let hadActiveGoal = false;
-        for (let i = fetched.rows.length - 1; i >= 0; i -= 1) {
-          const item = fetched.rows[i]?.item;
-          if (!item) continue;
-          if (!lastTurnSummary) {
-            if (item.type === "user_message" || item.type === "assistant_message") {
-              if (typeof item.text === "string" && item.text.trim().length > 0) {
-                lastTurnSummary = item.text;
-              }
-            } else if (item.type === "tool_call" && typeof item.name === "string") {
-              lastTurnSummary = `Tool: ${item.name}`;
-            }
-          }
-          if (item.type === "assistant_message" || item.type === "user_message") {
-            const text = typeof item.text === "string" ? item.text : "";
-            if (text.includes("/goal ") && !text.includes("/goal clear") && !text.includes("/goal pause")) {
-              hadActiveGoal = true;
-            }
-          }
-        }
-        return { lastTurnSummary, hadActiveGoal };
+        return summarizeRecentTurns(fetched.rows);
       } catch {
         return null;
       }
@@ -2855,7 +2840,7 @@ async function assemblePaseoDaemon({
     const persistedRecordCount = await agentStorage.countAll();
     logger.info(
       { elapsed: elapsed() },
-      `Agent registry loaded (${persistedRecordCount} record${persistedRecordCount === 1 ? "" : "s"}); agents will initialize on demand`,
+      `Agent registry loaded (${formatRecordCount(persistedRecordCount)}); agents will initialize on demand`,
     );
   } else {
     logger.info(
@@ -3144,7 +3129,7 @@ async function assemblePaseoDaemon({
     // `sessionIdGenerator: undefined` transport.
     const createAgentMcpSession = async (
       callerAgentId?: string,
-      options?: { voiceOnly?: boolean },
+      options?: { voiceOnly?: boolean; lazyTools?: boolean },
     ) => {
       if (callerAgentId && !options?.voiceOnly) {
         await agentManager.refreshPluginTools(callerAgentId);
@@ -3161,6 +3146,7 @@ async function assemblePaseoDaemon({
             : undefined,
           voiceOnly: options?.voiceOnly,
         }),
+        { lazyTools: options?.lazyTools },
       );
 
       const handler = createMcpHandler(() => agentMcpServer, {
@@ -3255,6 +3241,7 @@ async function assemblePaseoDaemon({
         const voiceOnly = voiceActive && !generalPaseoToolsEnabled;
         const { handler, toNodeHandler } = await createAgentMcpSession(callerAgentId, {
           voiceOnly,
+          lazyTools: req.header(LAZY_TOOLS_HEADER) === "1",
         });
         try {
           // express.json() already consumed the stream, so hand the parsed body over.
@@ -3292,7 +3279,6 @@ async function assemblePaseoDaemon({
 
     loopbackAgentEndpoint = createLoopbackAgentEndpoint({
       handleAgentMcpRequest,
-      handleTerminalActivityRequest,
     });
   }
 
@@ -3300,6 +3286,13 @@ async function assemblePaseoDaemon({
 
   let stopping = false;
   let scheduledStartup: Promise<void> | undefined;
+
+  const stopLanServices = async () => {
+    if (!lanServices) return;
+    await lanServices.discovery.stop().catch(() => undefined);
+    await lanServices.pairing.stop().catch(() => undefined);
+    lanServices = null;
+  };
 
   const start = async () => {
     let mainStarted = false;
@@ -3428,6 +3421,10 @@ async function assemblePaseoDaemon({
             if (config.auth?.password) {
               logger.info("Daemon password authentication enabled");
             }
+            // Not awaited: boot does not wait for the worker, a terminal creation does.
+            if (!dependencies.lazyTerminalWorker) {
+              void terminalWorkers.launchWorker();
+            }
 
             wsServer = new VoiceAssistantWebSocketServer(
               httpServer,
@@ -3445,7 +3442,6 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
-                deferLocalListeners: warmStandby,
                 workspaceFileObserver,
                 projectConfigStore,
                 workspaceSandbox,
@@ -3512,15 +3508,12 @@ async function assemblePaseoDaemon({
               projectIconStore,
             );
             if (!warmStandby) {
+              await wsServer.startLocalListeners();
               await wsServer.initializeReceiptStores();
             }
             pluginRuntime.bindPaseoSessionHost(wsServer);
             const startPlugins = async () => {
-              const [result] = await Promise.allSettled([
-                pluginRuntime.start(),
-                terminalWorkerReady,
-              ]);
-              if (result.status === "rejected") throw result.reason;
+              await pluginRuntime.start();
             };
             if (!warmStandby) await startPlugins();
             // Scheduled runs recover after takeover so kept agents are preserved, then start.
@@ -3558,7 +3551,7 @@ async function assemblePaseoDaemon({
                 });
                 await startPlugins();
                 await bindOwnerListener();
-                wsServer?.startLocalListeners();
+                await wsServer?.startLocalListeners();
               }
               const pendingPluginStarts = pluginRuntime.pendingStarts;
               if (pendingPluginStarts) {
@@ -3666,11 +3659,7 @@ async function assemblePaseoDaemon({
       restartRecovery.close();
       await disposeWorkspaceReconciliation();
       await scheduleService.stop().catch(() => undefined);
-      if (lanServices) {
-        await lanServices.discovery.stop().catch(() => undefined);
-        await lanServices.pairing.stop().catch(() => undefined);
-        lanServices = null;
-      }
+      await stopLanServices();
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
@@ -3837,17 +3826,56 @@ async function assemblePaseoDaemon({
     return await warmQuiescePromise;
   };
 
+  const resolveKeptOnStop = (options?: { keepTerminals?: boolean; keepAgents?: boolean }) => {
+    const ownedElsewhere = warmQuiesced || !warmActivated;
+    return {
+      keepTerminals: options?.keepTerminals === true || ownedElsewhere,
+      keepAgents: (options?.keepAgents === true || ownedElsewhere) && process.platform !== "win32",
+    };
+  };
+
+  /** Returns the failure instead of throwing it, so the rest of the shutdown finishes first. */
+  const stopTerminals = async (keepTerminals: boolean): Promise<unknown> => {
+    try {
+      if (keepTerminals) {
+        await terminalManager.detach();
+        logger.info("Terminals left running for the next daemon");
+      } else {
+        await terminalManager.closeTerminals();
+      }
+      return null;
+    } catch (error) {
+      // The supervisor and `daemon stop` retry the cleanup from the record the reaper kept.
+      logger.error({ err: error }, "Terminal shutdown failed");
+      return error;
+    }
+  };
+
+  /** Detaches the agents the next daemon takes over. Undefined when there are none. */
+  const leaveAgentsRunning = async (): Promise<Set<number> | undefined> => {
+    const preservedAgentIds = agentProcesses.handoverEligibleAgentIds();
+    if (preservedAgentIds.size === 0) return undefined;
+    const preservedServerPids = agentProcesses.preservedServerPids(preservedAgentIds);
+    await agentManager.detachAgentsForHandover(preservedAgentIds);
+    await agentStorage.flush().catch(() => undefined);
+    await agentProcesses.detachForHandover(preservedAgentIds);
+    logger.info(
+      {
+        preservedAgents: preservedAgentIds.size,
+        preservedServers: preservedServerPids.size,
+      },
+      "Active agents left running for the next daemon",
+    );
+    return preservedServerPids;
+  };
+
   const stop = async (options?: { keepTerminals?: boolean; keepAgents?: boolean }) => {
     stopping = true;
     try {
       await daemonConfigStore.stopWatching();
       // First, so nothing below starts another resume or releases messages waiting for one.
       restartRecovery.close();
-      const keepTerminals = options?.keepTerminals === true || warmQuiesced || !warmActivated;
-      const keepAgents =
-        (options?.keepAgents === true || warmQuiesced || !warmActivated) &&
-        process.platform !== "win32";
-      let terminalShutdownError: unknown = null;
+      const { keepTerminals, keepAgents } = resolveKeptOnStop(options);
       agentMcpTokens.clear();
       // Stop tracking plugin provider registrations before anything tears plugins
       // down, so plugin shutdown cannot withdraw a provider from under an agent
@@ -3886,23 +3914,8 @@ async function assemblePaseoDaemon({
       if (warmActivated && !warmQuiesced) {
         await restartRecovery.captureRunningAgents();
       }
-      let preservedServerPids: Set<number> | undefined;
-      if (warmActivated && keepAgents) {
-        const preservedAgentIds = agentProcesses.handoverEligibleAgentIds();
-        if (preservedAgentIds.size > 0) {
-          preservedServerPids = agentProcesses.preservedServerPids(preservedAgentIds);
-          await agentManager.detachAgentsForHandover(preservedAgentIds);
-          await agentStorage.flush().catch(() => undefined);
-          await agentProcesses.detachForHandover(preservedAgentIds);
-          logger.info(
-            {
-              preservedAgents: preservedAgentIds.size,
-              preservedServers: preservedServerPids.size,
-            },
-            "Active agents left running for the next daemon",
-          );
-        }
-      }
+      const preservedServerPids =
+        warmActivated && keepAgents ? await leaveAgentsRunning() : undefined;
       await closeAllAgents(logger, agentManager);
       await withTimeout({
         promise: pluginRuntime.drainEvents(),
@@ -3947,27 +3960,11 @@ async function assemblePaseoDaemon({
         label: "close active tunnels",
       }).catch((error) => logger.warn({ err: error }, "Failed to close active tunnels"));
       await pluginRuntime.stopAllPlugins();
-      try {
-        if (keepTerminals) {
-          await terminalManager.detach();
-          logger.info("Terminals left running for the next daemon");
-        } else {
-          await terminalManager.closeTerminals();
-        }
-      } catch (error) {
-        // Finish the rest of the shutdown, then report it: the supervisor and `daemon stop`
-        // retry the cleanup from the record the reaper kept.
-        terminalShutdownError = error;
-        logger.error({ err: error }, "Terminal shutdown failed");
-      }
+      const terminalShutdownError = await stopTerminals(keepTerminals);
       await speechService.stop();
       await agentIsolation.shutdown().catch(() => undefined);
       await scheduleService.stop().catch(() => undefined);
-      if (lanServices) {
-        await lanServices.discovery.stop().catch(() => undefined);
-        await lanServices.pairing.stop().catch(() => undefined);
-        lanServices = null;
-      }
+      await stopLanServices();
       await relayRuntime.stop().catch(() => undefined);
       await listeners.stop();
       if (wsServer) {

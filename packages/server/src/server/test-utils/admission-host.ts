@@ -13,7 +13,7 @@ import {
 } from "../auth/password-attempt-limiter.js";
 import { loadConfig } from "../config.js";
 import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
-import { loadPersistedConfig, savePersistedConfig } from "../persisted-config.js";
+import { loadPersistedConfig, savePersistedConfigAsync } from "../persisted-config.js";
 import {
   connectClient,
   createDeviceKey,
@@ -162,18 +162,18 @@ export interface PasswordInputs {
 }
 
 /** Write a password hash into config.json, as an edit of the file by hand would. */
-function writeConfigPassword(paseoHome: string, hash: string | null): void {
+async function writeConfigPassword(paseoHome: string, hash: string | null): Promise<void> {
   const config = loadPersistedConfig(paseoHome);
-  savePersistedConfig(paseoHome, {
+  await savePersistedConfigAsync(paseoHome, {
     ...config,
     daemon: { ...config.daemon, auth: hash ? { password: hash } : {} },
   });
 }
 
 /** A reload applies the whole file, so it must name the relay this start of the host runs on. */
-function writeConfigRelay(paseoHome: string, port: number): void {
+async function writeConfigRelay(paseoHome: string, port: number): Promise<void> {
   const config = loadPersistedConfig(paseoHome);
-  savePersistedConfig(paseoHome, {
+  await savePersistedConfigAsync(paseoHome, {
     ...config,
     daemon: {
       ...config.daemon,
@@ -228,13 +228,13 @@ export function createAdmissionHosts() {
 
   async function startSeeded(
     stored: StoredAccess,
-    resolveAuth: (paseoHome: string) => DaemonAuthConfig | undefined,
+    resolveAuth: (paseoHome: string) => Promise<DaemonAuthConfig | undefined>,
   ): Promise<SeededHost> {
     const home = await seed(stored);
     const homeRoot = await createHome();
     const paseoHome = path.join(homeRoot, ".paseo");
     await cp(path.join(home.homeRoot, ".paseo"), paseoHome, { recursive: true });
-    const host = await boot(homeRoot, resolveAuth(paseoHome));
+    const host = await boot(homeRoot, await resolveAuth(paseoHome));
     return Object.assign(host, { seed: home });
   }
 
@@ -248,7 +248,7 @@ export function createAdmissionHosts() {
     },
     /** A host over a fresh copy of the home seeded with `stored`. */
     start(stored: StoredAccess, password: PasswordSource): Promise<SeededHost> {
-      return startSeeded(stored, () => passwordAuth(password));
+      return startSeeded(stored, async () => passwordAuth(password));
     },
     /** Like `start`, but the daemon's own config loading decides which password applies. */
     async startFromPasswordInputs(
@@ -256,8 +256,8 @@ export function createAdmissionHosts() {
       inputs: PasswordInputs,
     ): Promise<{ host: SeededHost; managedByEnv: boolean | undefined }> {
       let managedByEnv: boolean | undefined;
-      const host = await startSeeded(stored, (paseoHome) => {
-        writeConfigPassword(paseoHome, inputs.configFileHash);
+      const host = await startSeeded(stored, async (paseoHome) => {
+        await writeConfigPassword(paseoHome, inputs.configFileHash);
         const env = { PASEO_PASSWORD: inputs.environmentPassword };
         const { auth } = loadConfig(paseoHome, { env });
         managedByEnv = auth?.managedByEnv;
@@ -372,8 +372,8 @@ async function startHost(
         });
       },
       async reloadConfigPassword(hash) {
-        writeConfigRelay(paseoHome, relay.port);
-        writeConfigPassword(paseoHome, hash);
+        await writeConfigRelay(paseoHome, relay.port);
+        await writeConfigPassword(paseoHome, hash);
         await (await connectOperator()).reloadDaemonConfig();
       },
       stop,

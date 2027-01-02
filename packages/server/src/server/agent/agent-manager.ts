@@ -36,7 +36,11 @@ import type {
   PluginSessionOpenRequest,
 } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
-import { basename, resolve } from "node:path";
+import { resolve } from "node:path";
+import {
+  matchesSessionQuery,
+  normalizeImportSessionQuery,
+} from "@getpaseo/plugin/internal/session-search";
 import { stat } from "node:fs/promises";
 import {
   AGENT_LIFECYCLE_STATUSES,
@@ -72,6 +76,7 @@ import {
   type AgentLaunchContext,
   type AgentSlashCommand,
   type AgentMode,
+  type AgentModelDefinition,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
@@ -136,7 +141,6 @@ import {
 } from "./agent-storage.js";
 import {
   buildProviderSwitchHandoff,
-  HANDOFF_TAIL_LIMIT,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
   readLocalGitHandoffSummary,
@@ -679,7 +683,13 @@ export type ImportablePersistedAgentQueryOptions = Omit<ListImportableSessionsOp
   providerFilter?: Set<string>;
 };
 
+export type BeforeImportPublish = (
+  agent: ManagedAgent,
+  history: readonly TimelineEntry[],
+) => Promise<void>;
+
 interface ImportAgentSessionInput {
+  beforePublish?: BeforeImportPublish;
   provider: AgentProvider;
   providerHandleId: string;
   cwd: string;
@@ -689,6 +699,7 @@ interface ImportAgentSessionInput {
 }
 
 interface ProviderImportRegistration {
+  beforePublish?: BeforeImportPublish;
   history: readonly TimelineEntry[];
   assertWorkspaceActive: ImportAgentSessionInput["assertWorkspaceActive"];
 }
@@ -849,7 +860,7 @@ export interface AgentManagerOptions {
   agentProcesses?: AgentProcessStore;
   pluginSessions?: PluginSessionsRuntime;
   /** Per-workspace process containment. */
-  workspaceSandbox?: Pick<WorkspaceSandboxManager, "prepareLaunch">;
+  workspaceSandbox?: Pick<WorkspaceSandboxManager, "prepareLaunch" | "hasShadows">;
   /** Experimental per-agent OS isolation and egress audit proxy. */
   agentIsolation?: Pick<AgentIsolationManager, "enabled" | "prepareLaunch" | "releaseAgent">;
   paseoToolsEnabled?: boolean;
@@ -1700,7 +1711,7 @@ function persistenceWithHandoffMetadata(
   return {
     ...handle,
     metadata: {
-      ...(handle.metadata ?? {}),
+      ...handle.metadata,
       ...(handoffMetrics ? { handoffMetrics } : {}),
       ...(localGit ? { handoffLocalGit: localGit } : {}),
     },
@@ -1902,7 +1913,7 @@ export class AgentManager {
   private readonly unsavedPositions = new Map<string, () => void>();
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
-  private readonly workspaceSandbox: Pick<WorkspaceSandboxManager, "prepareLaunch"> | undefined;
+  private readonly workspaceSandbox: AgentManagerOptions["workspaceSandbox"];
   private readonly agentIsolation:
     | Pick<AgentIsolationManager, "enabled" | "prepareLaunch" | "releaseAgent">
     | undefined;
@@ -2647,6 +2658,7 @@ export class AgentManager {
   async listImportableSessions(
     options?: ImportablePersistedAgentQueryOptions,
   ): Promise<ManagedImportableSessionsResult> {
+    const query = normalizeImportSessionQuery(options?.query);
     const providerEntries = Array.from(this.clients.entries()).filter(
       ([provider, client]) =>
         client.capabilities.supportsSessionListing &&
@@ -2660,6 +2672,7 @@ export class AgentManager {
           const sessions = await withTimeout(
             client.listImportableSessions!({
               signal: cancellation.signal,
+              ...(options?.review ? { review: true } : {}),
               limit: options?.limit,
               query: options?.query,
               scanLimit: options?.scanLimit,
@@ -2670,7 +2683,15 @@ export class AgentManager {
           );
           return {
             sessions: sessions
-              .filter((session) => matchesImportableSessionQuery(session, options?.query))
+              .filter(
+                (session) =>
+                  session &&
+                  typeof session.cwd === "string" &&
+                  typeof session.providerHandleId === "string" &&
+                  session.lastActivityAt instanceof Date &&
+                  Number.isFinite(session.lastActivityAt.getTime()) &&
+                  matchesImportableSessionQuery(session, query),
+              )
               .map((session) => Object.assign(session, { provider })),
             error: null,
           };
@@ -3774,6 +3795,7 @@ export class AgentManager {
         workspaceId: input.workspaceId,
         providerImport: {
           history: importedEntries,
+          beforePublish: input.beforePublish,
           assertWorkspaceActive: input.assertWorkspaceActive,
         },
         sessionMetrics: imported.sessionMetrics,
@@ -4082,11 +4104,6 @@ export class AgentManager {
     cwd: string,
     previousSessions?: StoredAgentRecord["previousSessions"],
   ) {
-    const beforePage = await this.timeline.fetch(scope, {
-      direction: "before",
-      cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq },
-      limit: HANDOFF_TAIL_LIMIT,
-    });
     const markerPage = await this.timeline.fetch(scope, {
       direction: "before",
       cursor: { epoch: head.epoch, seq: head.activeSegmentStartSeq + 1 },
@@ -4106,8 +4123,7 @@ export class AgentManager {
         ? await readLocalGitHandoffSummary(cwd)
         : null);
     return buildProviderSwitchHandoff({
-      rows: beforePage.rows,
-      hasOlder: beforePage.hasOlder,
+      newestFirst: this.timeline.walkBack(scope, { beforeSeq: head.activeSegmentStartSeq }),
       fromProvider,
       toProvider,
       agentTitle,
@@ -4132,13 +4148,8 @@ export class AgentManager {
     if (existingLive) {
       await this.settleOpenRewind(existingLive, { judge: false });
     }
-    const tail = await this.timeline.fetch(scope, {
-      direction: "tail",
-      limit: HANDOFF_TAIL_LIMIT,
-    });
     return buildProviderSwitchHandoff({
-      rows: tail.rows,
-      hasOlder: tail.hasOlder,
+      newestFirst: this.timeline.walkBack(scope),
       fromProvider: source.fromProvider,
       toProvider,
       agentTitle: source.persistedTitle,
@@ -4173,12 +4184,15 @@ export class AgentManager {
       }
     }
     // Cloud CLIs taking the first prompt on argv share Linux's 128 KiB per-argument limit.
-    const argvLimit =
-      targetSession.provider === "antigravity-cloud"
-        ? 120_000 - 4_096
-        : targetSession.provider === "claude-cloud" || targetSession.provider === "grok-cloud"
-          ? 120_000
-          : null;
+    let argvLimit: number | null = null;
+    if (targetSession.provider === "antigravity-cloud") {
+      argvLimit = 120_000 - 4_096;
+    } else if (
+      targetSession.provider === "claude-cloud" ||
+      targetSession.provider === "grok-cloud"
+    ) {
+      argvLimit = 120_000;
+    }
     if (argvLimit !== null) {
       const userPromptText =
         typeof prompt === "string"
@@ -8723,6 +8737,11 @@ export class AgentManager {
       // Check after history replay, immediately before the agent becomes visible.
       if (options.providerImport) {
         await options.providerImport.assertWorkspaceActive();
+        if (options.providerImport.beforePublish) {
+          // The runtime and imported timeline exist, but no client can send a turn yet.
+          await options.providerImport.beforePublish(managed, options.providerImport.history);
+          await options.providerImport.assertWorkspaceActive();
+        }
       }
       this.assertAcceptingAgentRegistrations();
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
@@ -9333,24 +9352,30 @@ export class AgentManager {
     this.trackBackgroundTask(this.timeline.settled({ agentId }).then(save, () => undefined));
   }
 
+  private async applyProviderSubagentEvent(
+    agentId: string,
+    event: Extract<AgentStreamEvent, { type: "provider_subagent" }>,
+  ): Promise<void> {
+    const write = this.providerSubagents.apply(agentId, event.provider, event.event);
+    const starting = event.event.type === "upsert" && event.event.status === "running";
+    if (starting) this.pendingProviderStarts.add(write);
+    let update;
+    try {
+      update = await write;
+      if (update && starting) this.markProviderSubagentRunning(agentId, event.event.id);
+    } finally {
+      if (starting) this.pendingProviderStarts.delete(write);
+    }
+    if (update) this.publishProviderSubagent(update);
+  }
+
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
     delivery?: TimelineDelivery,
   ): Promise<void> {
     if (event.type === "provider_subagent") {
-      const write = this.providerSubagents.apply(agent.id, event.provider, event.event);
-      const starting = event.event.type === "upsert" && event.event.status === "running";
-      if (starting) this.pendingProviderStarts.add(write);
-      let update;
-      try {
-        update = await write;
-        if (update && starting) this.markProviderSubagentRunning(agent.id, event.event.id);
-      } finally {
-        if (starting) this.pendingProviderStarts.delete(write);
-      }
-      if (!update) return;
-      this.publishProviderSubagent(update);
+      await this.applyProviderSubagentEvent(agent.id, event);
       return;
     }
     if (event.type === "process_output_handled") {
@@ -10419,6 +10444,19 @@ export class AgentManager {
       provider,
       ...(turnId !== undefined ? { turnId } : {}),
     };
+    if (item.type === "notification" || item.type === "error") {
+      this.logger.info(
+        {
+          agentId,
+          provider,
+          ...(turnId !== undefined ? { turnId } : {}),
+          itemType: item.type,
+          ...(item.type === "notification" ? { noticeLevel: item.level } : {}),
+          message: item.message,
+        },
+        "agent.timeline.notice",
+      );
+    }
     const result = await this.timeline.ingest(
       { agentId },
       {
@@ -11003,17 +11041,10 @@ export class AgentManager {
       }
     }
 
-    if (typeof normalized.model === "string") {
-      const trimmed = normalized.model.trim();
-      normalized.model = trimmed.length > 0 && trimmed !== "default" ? trimmed : undefined;
-    }
-
-    const shouldResolveDefaultModel = options.resolveDefaultModel ?? true;
-    if (shouldResolveDefaultModel && !normalized.model) {
-      const defaultModelId = await this.resolveDefaultModelId(normalized);
-      if (defaultModelId) {
-        normalized.model = defaultModelId;
-      }
+    const resolveDefaultModel = options.resolveDefaultModel ?? true;
+    const model = await this.resolveModel(normalized, { resolveDefaultModel });
+    if (model || typeof normalized.model === "string") {
+      normalized.model = model;
     }
 
     this.validateToolPolicyServers(normalized);
@@ -11032,10 +11063,26 @@ export class AgentManager {
     }
   }
 
-  private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
+  /** The model a config runs on, reading the provider's catalog at most once. */
+  private async resolveModel(
+    config: AgentSessionConfig,
+    { resolveDefaultModel }: { resolveDefaultModel: boolean },
+  ): Promise<string | undefined> {
+    const requested = config.model?.trim() || undefined;
+    if (requested && requested !== "default") return requested;
+    if (!requested && !resolveDefaultModel) return undefined;
+
+    const models = await this.listProviderModels(config);
+    // "default" means "no choice" unless the provider lists a model by that ID, such as a router.
+    if (requested && models.some((model) => model.id === requested)) return requested;
+    if (!resolveDefaultModel) return undefined;
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
+  }
+
+  private async listProviderModels(config: AgentSessionConfig): Promise<AgentModelDefinition[]> {
     const client = this.clients.get(config.provider);
     if (!client) {
-      return undefined;
+      return [];
     }
     try {
       const catalog = await client.fetchCatalog({
@@ -11043,10 +11090,10 @@ export class AgentManager {
         cwd: config.cwd,
         force: false,
       });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
+      return catalog.models;
     } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
+      // Provider may not support model listing.
+      return [];
     }
   }
 
@@ -11103,6 +11150,11 @@ export class AgentManager {
     return this.paseoToolsEnabled && isPaseoToolPolicyEnabled(paseoToolPolicy);
   }
 
+  private selectPaseoToolsDelivery(deliversViaNative: boolean): PaseoToolsDelivery {
+    if (deliversViaNative) return "native";
+    return this.mcpBaseUrl === null ? "none" : "http";
+  }
+
   private resolveSessionToolSupport(options: {
     clientCapabilities: AgentCapabilityFlags;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
@@ -11128,14 +11180,7 @@ export class AgentManager {
       supportsHttpMcpServers(clientCapabilities) && this.mcpBaseUrl !== null;
     const wantsPaseoTools =
       !isInternal && hasCustomPaseoMcpServer !== true && (generalEnabled || voiceActive);
-    let delivery: PaseoToolsDelivery = "none";
-    if (wantsPaseoTools) {
-      if (deliversViaNative) {
-        delivery = "native";
-      } else if (this.mcpBaseUrl !== null) {
-        delivery = "http";
-      }
-    }
+    const delivery = wantsPaseoTools ? this.selectPaseoToolsDelivery(deliversViaNative) : "none";
     const tools =
       isInteractive && !isInternal && generalEnabled && (deliversViaNative || deliversViaHttpMcp);
     const receivesCatalog = tools && delivery !== "none";
@@ -11293,7 +11338,10 @@ export class AgentManager {
     workspaceId: string | null | undefined,
     launch: { wrap?: AgentLaunchContext["wrap"]; env: Record<string, string> | undefined },
   ): Promise<typeof launch> {
-    if (!this.workspaceSandbox || !workspaceId || client.supportsLaunchWrap !== true) return launch;
+    if (!this.workspaceSandbox || !workspaceId) return launch;
+    if (this.workspaceSandbox.hasShadows(workspaceId) && !launch.wrap)
+      await requireLaunchWrap(client);
+    if (client.supportsLaunchWrap !== true) return launch;
     return this.workspaceSandbox.prepareLaunch(workspaceId, launch);
   }
 
@@ -11599,13 +11647,11 @@ export class AgentManager {
 
 function matchesImportableSessionQuery(
   session: ImportableProviderSession,
-  rawQuery: string | undefined,
+  query: string | undefined,
 ): boolean {
-  const query = rawQuery?.trim().toLowerCase();
-  if (!query) return true;
-  const cwdBasename = basename(session.cwd.replaceAll("\\", "/"));
-  return [session.title, session.firstPromptPreview, session.lastPromptPreview, cwdBasename].some(
-    (value) => value?.toLowerCase().includes(query),
+  if (!query || matchesSessionQuery(session, query)) return true;
+  return [session.firstPromptPreview, session.lastPromptPreview].some((value) =>
+    value?.toLowerCase().includes(query),
   );
 }
 

@@ -8177,6 +8177,46 @@ describe("agent.queue RPCs and live updates in Session", () => {
       });
       expect("attachments" in listResponse!.payload.snapshot!.items[1]!.value).toBe(false);
 
+      await session.handleMessage({
+        type: "queue.edit.request",
+        requestId: "edit",
+        agentId: "agent-1",
+        messageId: "m-user",
+        text: "Updated follow-up",
+        beforeId: null,
+      });
+      expect(findByType(messages, "queue.edit.response")?.payload).toEqual({
+        requestId: "edit",
+        agentId: "agent-1",
+        error: null,
+      });
+      await session.handleMessage({
+        type: "queue.delete.request",
+        requestId: "delete",
+        agentId: "agent-1",
+        messageId: "m-notify",
+      });
+      expect(findByType(messages, "queue.delete.response")?.payload).toEqual({
+        requestId: "delete",
+        agentId: "agent-1",
+        error: null,
+      });
+      await session.handleMessage({
+        type: "queue.list.request",
+        requestId: "list-after-crud",
+        agentId: "agent-1",
+      });
+      expect(findByType(messages, "queue.list.response")?.payload).toMatchObject({
+        requestId: "list-after-crud",
+        agentId: "agent-1",
+        error: null,
+        items: [
+          { id: "m-agent", editable: false },
+          { id: "m-cr", editable: false },
+          { id: "m-user", text: "Updated follow-up", editable: true },
+        ],
+      });
+
       for (const [index, badId] of ["missing-1", "internal-1", "archived-1"].entries()) {
         messages.length = 0;
         await session.handleMessage({

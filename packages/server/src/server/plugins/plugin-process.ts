@@ -755,7 +755,10 @@ export function createPluginWorker(options: {
       reconnect: { enabled: clientOptions.reconnect },
       transportFactory: clientOptions.transportFactory,
       closedMessage: clientOptions.closedMessage,
-      capabilities: { ...runtime.SDK_CLIENT_CAPABILITIES, [CLIENT_CAPS.projectlessWorkspaces]: true },
+      capabilities: {
+        ...runtime.SDK_CLIENT_CAPABILITIES,
+        [CLIENT_CAPS.projectlessWorkspaces]: true,
+      },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,

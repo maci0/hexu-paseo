@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentTimelinePromptIndexPayload } from "@getpaseo/client/internal/daemon-client";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  getHostRuntimeStore,
+  useHostRuntimeClient,
+  useHostRuntimeIsConnected,
+} from "@/runtime/host-runtime";
 import { planTimelinePromptJump } from "@/timeline/timeline-sync-plan";
 import type { StreamItem } from "@/types/stream";
 import type { StreamViewportHandle } from "../strategy";
@@ -81,25 +85,32 @@ function usePromptIndex(
   const [page, setPage] = useState<PromptPage | null>(null);
   const [loadedPage, setLoadedPage] = useState<PromptPage | null>(null);
   const nextIndexRequestIdRef = useRef(0);
+  // The request that the held index answers.
+  const indexedRef = useRef<{ page: PromptPage | null; seq: number | null } | null>(null);
+  const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const prompts = enabled ? (index?.prompts ?? NO_PROMPTS) : NO_PROMPTS;
   const refreshSeq = page === null ? latestPromptSeq : null;
   const revertPage = useStableEvent(() => setPage(loadedPage));
 
   useEffect(() => {
+    indexedRef.current = null;
     setIndex(null);
     setPage(null);
     setLoadedPage(null);
   }, [agentId, enabled, serverId, timelineEpoch]);
 
   // Only a timeline the daemon has served can be indexed. A draft's optimistic stream has no
-  // epoch, and its id names no agent the daemon knows.
+  // epoch, and its id names no agent the daemon knows. A cached timeline can be on screen while
+  // the host is away, so the request waits for the connection. A reconnect repeats only a request
+  // that never answered.
   useEffect(() => {
     if (!isWeb || !enabled || timelineEpoch === null) {
       setIndex(null);
       return;
     }
-    const client = getHostRuntimeStore().getClient(serverId);
-    if (!client) return;
+    if (!client || !isConnected) return;
+    if (indexedRef.current?.page === page && indexedRef.current.seq === refreshSeq) return;
     let active = true;
     const refresh = () => {
       const requestId = ++nextIndexRequestIdRef.current;
@@ -111,6 +122,7 @@ function usePromptIndex(
             requestId === nextIndexRequestIdRef.current &&
             shouldAcceptPromptIndexEpoch(timelineEpoch, payload.epoch)
           ) {
+            indexedRef.current = { page, seq: refreshSeq };
             if (page?.direction === "after" && payload.more === false) {
               setIndex({ ...payload, more: true });
               setLoadedPage(null);
@@ -132,7 +144,17 @@ function usePromptIndex(
     return () => {
       active = false;
     };
-  }, [agentId, enabled, serverId, timelineEpoch, refreshSeq, page, revertPage]);
+  }, [
+    agentId,
+    client,
+    enabled,
+    isConnected,
+    page,
+    refreshSeq,
+    revertPage,
+    serverId,
+    timelineEpoch,
+  ]);
 
   const canPage = index?.more !== undefined && prompts.length > 0;
   const hasOlder = canPage && (loadedPage?.direction === "after" || index?.more);

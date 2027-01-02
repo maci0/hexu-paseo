@@ -32,9 +32,7 @@ const ProgressCard = memo(function ProgressCard({
     ],
     [pct, progress.percent],
   );
-  const accessibilityLabel = progress.status
-    ? `${progress.status}, ${pct}`
-    : `Progress ${pct}`;
+  const accessibilityLabel = progress.status ? `${progress.status}, ${pct}` : `Progress ${pct}`;
 
   return (
     <ComposerTrackPill

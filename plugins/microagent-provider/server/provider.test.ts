@@ -43,7 +43,7 @@ async function writeFakeMicroagent(
   };
   const updateExitCode = options.updateExitCode ?? 0;
 
-  const source = `#!/usr/bin/env node
+  const source = `#!${process.execPath}
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -210,6 +210,12 @@ rl.on("line", (line) => {
 });
 `;
   await writeFile(scriptPath, source, "utf8");
+  if (process.platform === "win32") {
+    // Windows ignores shebangs, so the script gets a `.cmd` launcher.
+    const launcher = path.join(dir, "fake-microagent.cmd");
+    await writeFile(launcher, `@"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+    return launcher;
+  }
   await chmod(scriptPath, 0o755);
   return scriptPath;
 }

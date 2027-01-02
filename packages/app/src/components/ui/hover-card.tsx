@@ -30,6 +30,7 @@ import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { computeHoverBridgeRect, type RectLike } from "@/hooks/hover-safe-zone-tracker";
 import { useHoverSafeZone } from "@/hooks/use-hover-safe-zone";
+import { useAnchorMoveDismiss } from "./anchor-move-listener";
 import {
   computePosition,
   measureElement,
@@ -273,8 +274,25 @@ function PointerHoverCard({
       // Closing an unmounted overlay restores focus on a microtask, after passive effects have
       // re-attached this listener. Restored focus is not the user moving onto the trigger.
       if (isRestoringOverlayFocus()) return;
-      keyboardFocusedRef.current = (event.target as Element).matches(":focus-visible");
-      if (keyboardFocusedRef.current || openDelayMs === 0) openNow();
+      const target = event.target as Element;
+      keyboardFocusedRef.current = target.matches(":focus-visible");
+      if (trigger.contains(target) && (keyboardFocusedRef.current || openDelayMs === 0)) {
+        openNow();
+      } else if ((contentRef.current as unknown as HTMLElement | null)?.contains(target)) {
+        clearGraceTimer();
+      }
+    };
+    // Only keyboard focus keeps the card open, so only losing keyboard focus closes it. A button
+    // that disables itself on press drops pointer focus while the pointer is still on the card.
+    const focusLeft = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      const next = event.relatedTarget as Node | null;
+      const content = contentRef.current as unknown as HTMLElement | null;
+      const leftCard = trigger.contains(target) || Boolean(content?.contains(target));
+      const stayedInside = trigger.contains(next) || Boolean(content?.contains(next));
+      if (keyboardFocusedRef.current && leftCard && !stayedInside) {
+        scheduleClose();
+      }
     };
     const activateClosedTrigger = (event: KeyboardEvent) => {
       if (
@@ -285,46 +303,32 @@ function PointerHoverCard({
       )
         keyPressed(event);
     };
-    trigger.addEventListener("focusin", focusEntered);
+    // Only a scroll that moves the trigger detaches the card. A streaming chat beside it does not.
+    document.addEventListener("focusin", focusEntered);
+    document.addEventListener("focusout", focusLeft);
     trigger.addEventListener("keydown", activateClosedTrigger);
     return () => {
-      trigger.removeEventListener("focusin", focusEntered);
+      document.removeEventListener("focusin", focusEntered);
+      document.removeEventListener("focusout", focusLeft);
       trigger.removeEventListener("keydown", activateClosedTrigger);
     };
-  }, [enabled, isOpen, keyPressed, openDelayMs, openNow]);
+  }, [
+    clearGraceTimer,
+    closeWithFade,
+    enabled,
+    isOpen,
+    openDelayMs,
+    keyPressed,
+    openNow,
+    scheduleClose,
+  ]);
 
-  useEffect(() => {
-    if (!isWeb || !isOpen) return;
-    const trigger = triggerRef.current as unknown as HTMLElement | null;
-    if (!trigger) return;
-    const content = () => contentRef.current as unknown as HTMLElement | null;
-    const focusEnteredContent = (event: FocusEvent) => {
-      const target = event.target as Element;
-      if (!content()?.contains(target)) return;
-      keyboardFocusedRef.current = target.matches(":focus-visible");
-      clearGraceTimer();
-    };
-    // A pointer-focused button that disables itself does not close the card.
-    const focusLeft = (event: FocusEvent) => {
-      if (!keyboardFocusedRef.current) return;
-      const next = event.relatedTarget as Node | null;
-      if (!trigger.contains(next) && !content()?.contains(next)) scheduleClose();
-    };
-    // Only a scroll that moves the trigger detaches the card.
-    const scrolled = (event: Event) => {
-      if ((event.target as Node).contains(trigger)) closeWithFade();
-    };
-    document.addEventListener("focusin", focusEnteredContent);
-    document.addEventListener("focusout", focusLeft);
-    document.addEventListener("scroll", scrolled, true);
-    window.addEventListener("resize", closeWithFade);
-    return () => {
-      document.removeEventListener("focusin", focusEnteredContent);
-      document.removeEventListener("focusout", focusLeft);
-      document.removeEventListener("scroll", scrolled, true);
-      window.removeEventListener("resize", closeWithFade);
-    };
-  }, [clearGraceTimer, closeWithFade, isOpen, scheduleClose]);
+  useAnchorMoveDismiss({
+    enabled: isOpen,
+    triggerRef,
+    onDismiss: closeWithFade,
+    dismissOnResize: true,
+  });
 
   // The fixed web overlay does not move with the workspace when a sidebar slides.
   useLayoutEffect(() => {
@@ -348,7 +352,7 @@ function PointerHoverCard({
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
   // it (including the bridge) cancels the pending close.
-  useHoverSafeZone({
+  const contentPointerHandlers = useHoverSafeZone({
     enabled: isOpen,
     triggerRef,
     contentRef,
@@ -376,11 +380,6 @@ function PointerHoverCard({
       releaseLayerRef.current();
     },
     [clearGraceTimer, clearOpenTimer],
-  );
-
-  const contentPointerHandlers = useMemo(
-    () => (isWeb ? null : { onPointerEnter: clearGraceTimer, onPointerLeave: scheduleClose }),
-    [clearGraceTimer, scheduleClose],
   );
 
   const value = useMemo<HoverCardContextValue>(

@@ -1,0 +1,50 @@
+name: Live CLI handoff
+
+on:
+  pull_request:
+    branches: [0.23.2-tp]
+    paths:
+      - packages/server/src/server/live-cli/**
+      - .github/workflows/live-cli.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-cli-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  handoff:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      NPM_CONFIG_AUDIT: "false"
+      NPM_CONFIG_FUND: "false"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Enable Windows process inspection
+        if: runner.os == 'Windows'
+        run: python -m pip install psutil
+      - name: Install daemon test dependencies
+        run: >-
+          npm ci --include-workspace-root
+          --workspace=@getpaseo/protocol --workspace=@getpaseo/relay
+          --workspace=@getpaseo/highlight --workspace=@getpaseo/plugin
+          --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins
+          --workspace=@getpaseo/server
+      - run: npm run build:server-deps
+      - name: Exercise real processes over the daemon WebSocket
+        working-directory: packages/server
+        run: npx vitest run src/server/live-cli/ --reporter=verbose

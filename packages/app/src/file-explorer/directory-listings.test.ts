@@ -252,11 +252,10 @@ describe("directory listings across Refresh", () => {
     await model.reload(["docs"], async () => structuredClone(docs));
     expect(model.state().directories).toBe(afterRoot);
 
+    const [readme, ...others] = structuredClone(docs.entries);
     const changed: ExplorerDirectory = {
       ...structuredClone(docs),
-      entries: docs.entries.map((entry, index) =>
-        index === 0 ? { ...entry, modifiedAt: "2026-02-01T00:00:00.000Z" } : { ...entry },
-      ),
+      entries: [{ ...readme!, modifiedAt: "2026-02-01T00:00:00.000Z" }, ...others],
     };
     await model.reload(["docs"], async () => changed);
     expect(model.state().directories.get("docs")).toBe(changed);

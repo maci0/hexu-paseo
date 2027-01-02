@@ -61,7 +61,7 @@ test("inherited literal pathspecs preserve checkout, streamed and commit patches
 
     const renamed = "w[1].txt";
     git("mv", "--", name, renamed);
-    git("-c", "commit.gpgsign=false", "commit", "-m", "rename");
+    commitInFreshRepo(git, "rename");
     const rename = await client.getCommitFileDiff(cwd, git("rev-parse", "HEAD"), renamed);
     expect(rename.file).toMatchObject({ path: renamed, isNew: false, additions: 0, deletions: 0 });
   } finally {

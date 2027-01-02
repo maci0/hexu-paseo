@@ -603,23 +603,27 @@ describe("secure channel: negotiation and policy", () => {
     ]) {
       const link = createLink();
       const daemonKeyPair = generateKeyPair();
+      const ready = deferred<TransportMessage>();
       link.setToClient((frame) => {
         if (typeof frame.data !== "string") return frame;
-        const ready = JSON.parse(frame.data);
-        // A tampered ready first, then the daemon's genuine legacy-shaped ready.
-        deliverLater(link.client, {
-          data: JSON.stringify({ type: "e2ee_ready" }),
+        ready.resolve({
+          data: JSON.stringify({ ...JSON.parse(frame.data), protected: protectedValue }),
           isBinary: false,
         });
-        return { data: JSON.stringify({ ...ready, protected: protectedValue }), isBinary: false };
+        return null;
       });
       const daemonPromise = openDaemonSecureChannel(link.daemon, { daemonKeyPair });
       const client = await openClientSecureChannel(link.client, {
         daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
       });
       await daemonPromise;
-      await settle(40);
-      expect(link.client.close).toHaveBeenCalledWith(4002, expect.stringContaining("malformed"));
+      // Deliver in order even if the event loop stalls between callbacks.
+      const malformed = await ready.promise;
+      link.client.onmessage?.(malformed);
+      link.client.onmessage?.({ data: JSON.stringify({ type: "e2ee_ready" }), isBinary: false });
+      await vi.waitFor(() => {
+        expect(link.client.close).toHaveBeenCalledWith(4002, expect.stringContaining("malformed"));
+      });
       expect(client.isOpen()).toBe(false);
       await expect(client.send("never")).rejects.toThrow("Channel not open");
     }

@@ -1,8 +1,3 @@
-import { codexUpdateEnv } from "./codex-update-home.js";
-import { readCodexModelPages } from "./codex-model-pages.js";
-import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
-import { applyProviderOptionsPatch } from "../option-controls.js";
-import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import type {
   AgentProcessHost,
   PreparedAgentProcess,
@@ -10,6 +5,13 @@ import type {
 import { InterruptedOutputGate } from "../agent-process/interrupted-output-gate.js";
 import { jsonRpcProcessProtocol } from "../agent-process/json-rpc-process.js";
 import { withTimeout } from "../../../utils/promise-timeout.js";
+import { withHistory } from "../session-review.js";
+import { codexUpdateEnv } from "./codex-update-home.js";
+import { readCodexModelPages } from "./codex-model-pages.js";
+import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { applyProviderOptionsPatch } from "../option-controls.js";
+import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
+import { StreamRetryTracker, type StreamRetryTerminalOutcome } from "./stream-retry-status.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
 import {
   type CodexTakeover,
@@ -211,6 +213,27 @@ function isCodexAlreadyUnarchivedError(error: unknown, threadId: string): boolea
   const message = error instanceof Error ? error.message : String(error);
   const expected = `no archived rollout found for thread id ${threadId}`;
   return message === expected || message === `failed to unarchive thread: ${expected}`;
+}
+
+function isActiveCodexThreadStatus(response: unknown): boolean {
+  const status = toObjectRecord(toObjectRecord(toObjectRecord(response)?.thread)?.status);
+  return status?.type === "active";
+}
+
+function readActiveCodexTurnId(response: unknown): string | null {
+  const turns = toObjectRecord(toObjectRecord(response)?.thread)?.turns;
+  if (!Array.isArray(turns)) return null;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const turn = toObjectRecord(turns[i]);
+    if (
+      (turn?.status === "inProgress" || turn?.status === "in_progress") &&
+      typeof turn.id === "string" &&
+      turn.id.length > 0
+    ) {
+      return turn.id;
+    }
+  }
+  return null;
 }
 
 const TURN_START_TIMEOUT_MS = 90 * 1000;
@@ -1439,39 +1462,11 @@ export function mapCodexPlanToToolCall(params: {
   };
 }
 
-interface CodexStreamRetry {
-  callId: string;
-  message: string;
-  details: string | null;
-}
-
-type CodexStreamRetryOutcome =
-  | { status: "running" | "completed" | "canceled" }
-  | { status: "failed"; error: string };
-
-// Codex reports each model-stream reconnect as an `error` notification with `willRetry: true`.
-// One status line per reconnect run shows the latest attempt and settles when the turn moves on.
-function mapCodexStreamRetryToStatusLine(
-  retry: CodexStreamRetry,
-  outcome: CodexStreamRetryOutcome,
-): ToolCallTimelineItem {
-  const base = {
-    type: "tool_call" as const,
-    callId: retry.callId,
-    name: "codex_retry",
-    detail: {
-      type: "plain_text" as const,
-      label: outcome.status === "completed" ? "Reconnected" : retry.message,
-      ...(retry.details ? { text: retry.details } : {}),
-      icon: "sparkles" as const,
-    },
-    metadata: { synthetic: true, source: "codex_stream_retry" },
-  };
-  if (outcome.status === "failed") {
-    return { ...base, status: "failed", error: outcome.error };
-  }
-  return { ...base, status: outcome.status, error: null };
-}
+const CODEX_STREAM_RETRY_IDENTITY = {
+  name: "codex_retry",
+  source: "codex_stream_retry",
+  callIdPrefix: "codex-retry",
+} as const;
 
 function buildPlanPermissionActions(options?: {
   includeResumeAction?: boolean;
@@ -2192,11 +2187,8 @@ interface HistoricalCodexSubAgent {
 }
 
 function readCollabReceiverThreadIds(record: Record<string, unknown>): string[] {
-  const list = Array.isArray(record.receiverThreadIds)
-    ? record.receiverThreadIds
-    : Array.isArray(record.receiver_thread_ids)
-      ? record.receiver_thread_ids
-      : [];
+  const list: unknown[] =
+    [record.receiverThreadIds, record.receiver_thread_ids].find((ids) => Array.isArray(ids)) ?? [];
   const ids = list.filter((id): id is string => typeof id === "string" && id.length > 0);
   for (const key of ["newThreadId", "new_thread_id", "threadId", "thread_id"]) {
     const value = record[key];
@@ -2207,7 +2199,9 @@ function readCollabReceiverThreadIds(record: Record<string, unknown>): string[] 
   return ids;
 }
 
-function normalizeCollabControlTool(tool: unknown): "spawnAgent" | "sendInput" | "wait" | "closeAgent" | "resumeAgent" | undefined {
+function normalizeCollabControlTool(
+  tool: unknown,
+): "spawnAgent" | "sendInput" | "wait" | "closeAgent" | "resumeAgent" | undefined {
   switch (typeof tool === "string" ? tool.trim() : "") {
     case "spawnAgent":
     case "spawn_agent":
@@ -4936,6 +4930,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // events only to those connections, even when another one already loaded the thread.
   private attachedThreadId: string | null = null;
   private acceptedTurnId: string | null = null;
+  private foregroundSettlementCount = 0;
   private currentTurnId: string | null = null;
   private turnPromptOutcome: "unobserved" | "accepted" | { rejection: string } = "unobserved";
   private pendingForegroundTurnIdentification: {
@@ -4988,7 +4983,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private pendingFileChangeOutputDeltas = new Map<string, string[]>();
   private pendingToolCallDetails = new Map<string, ToolCallTimelineItem["detail"]>();
   // The root turn's model-stream reconnect run that has not yet resumed or ended.
-  private activeStreamRetry: CodexStreamRetry | null = null;
+  private readonly streamRetry = new StreamRetryTracker(CODEX_STREAM_RETRY_IDENTITY);
   private readonly shownWarningMessages = new Set<string>();
   private terminalCommandByProcessId = new Map<string, string>();
   // The root thread's still-running command process ids, keyed by the native turn that
@@ -5992,11 +5987,59 @@ export class CodexAppServerAgentSession implements AgentSession {
     threadId: string,
     params: Record<string, unknown>,
   ): Promise<void> {
-    const response = await client.request("thread/resume", params, THREAD_SETUP_TIMEOUT_MS);
+    const settlements = this.foregroundSettlementCount;
+    const response = await client.request("thread/resume", params);
     this.attachedThreadId = threadId;
     this.rememberResolvedSandboxPolicy(response);
     this.rememberRestoredCollaborationMode(response);
     this.applyImportedThreadSettings(response);
+    await this.restoreActiveTurnFromResume(client, threadId, response, settlements);
+  }
+
+  private async restoreActiveTurnFromResume(
+    client: CodexAppServerClient,
+    threadId: string,
+    resumeResponse: unknown,
+    settlements: number,
+  ): Promise<void> {
+    if (
+      this.closed ||
+      this.client !== client ||
+      this.currentTurnId !== null ||
+      this.activeForegroundTurnId !== null ||
+      this.pendingForegroundStart !== null
+    ) {
+      return;
+    }
+    let activeTurnId = readActiveCodexTurnId(resumeResponse);
+    if (!activeTurnId) {
+      if (!isActiveCodexThreadStatus(resumeResponse)) return;
+      let readResponse: unknown;
+      try {
+        readResponse = await client.request("thread/read", { threadId, includeTurns: true });
+      } catch (error) {
+        this.logger.debug(
+          { error, threadId },
+          "Failed to inspect active Codex thread turns after resume",
+        );
+        return;
+      }
+      if (
+        this.closed ||
+        this.client !== client ||
+        this.currentThreadId !== threadId ||
+        this.currentTurnId !== null ||
+        this.activeForegroundTurnId !== null ||
+        this.pendingForegroundStart !== null
+      ) {
+        return;
+      }
+      activeTurnId = readActiveCodexTurnId(readResponse);
+    }
+    if (!activeTurnId || settlements !== this.foregroundSettlementCount) return;
+    this.currentTurnId = activeTurnId;
+    this.activeForegroundTurnId = this.createTurnId();
+    this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
 
   private rememberRestoredCollaborationMode(response: unknown): void {
@@ -7225,6 +7268,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (cancelTurn) this.settleInterruptedTurn();
   }
 
+  /** The app-server is gone, so no later event can end the turn. */
+  private async settleTurnAfterClientExit(
+    client: CodexAppServerClient,
+    stillOwnsTurn: () => boolean,
+  ): Promise<void> {
+    await this.pendingNotifications;
+    if (stillOwnsTurn()) await this.retireClientAndSettleInterruptedTurn(client);
+  }
+
   private async requestForegroundInterrupt({
     client,
     threadId,
@@ -7243,8 +7295,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     for (;;) {
       if (!stillOwnsTurn()) return;
       if (client.isDisposed()) {
-        await this.pendingNotifications;
-        if (stillOwnsTurn()) await this.retireClientAndSettleInterruptedTurn(client);
+        await this.settleTurnAfterClientExit(client, stillOwnsTurn);
         return;
       }
 
@@ -7252,13 +7303,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       const sawTurnStartedAtSend = overrideTurnId !== null || this.currentTurnId !== null;
       try {
         await this.sendTurnInterruptRequest({ client, threadId, turnId });
-        let settledInTime = false;
-        await Promise.race([
-          settled.then(() => {
-            settledInTime = true;
-          }),
-          new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, INTERRUPT_TIMEOUT_MS);
+        const settledInTime = await Promise.race([
+          settled.then(() => true),
+          new Promise<boolean>((resolve) => {
+            const timer = setTimeout(() => resolve(false), INTERRUPT_TIMEOUT_MS);
             timer.unref?.();
           }),
         ]);
@@ -7273,8 +7321,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       } catch (error) {
         if (!stillOwnsTurn()) return;
         if (client.isDisposed() || isCodexProcessExitError(error)) {
-          await this.pendingNotifications;
-          if (stillOwnsTurn()) await this.retireClientAndSettleInterruptedTurn(client);
+          await this.settleTurnAfterClientExit(client, stillOwnsTurn);
           return;
         }
         const actualTurnId = !mismatchRetried ? parseCodexTurnIdMismatchError(error) : null;
@@ -8931,6 +8978,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private clearForegroundTurnFields(): void {
+    this.foregroundSettlementCount++;
     this.activeForegroundTurnId = null;
     this.pendingSubmissions = [];
     this.acceptedTurnId = null;
@@ -8948,15 +8996,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!parsed.willRetry) {
       return;
     }
-    this.activeStreamRetry = {
-      callId: this.activeStreamRetry?.callId ?? `codex-retry:${randomUUID()}`,
-      message: parsed.message,
-      details: parsed.details,
-    };
     this.emitEvent({
       type: "timeline",
       provider: CODEX_PROVIDER,
-      item: mapCodexStreamRetryToStatusLine(this.activeStreamRetry, { status: "running" }),
+      item: this.streamRetry.update({
+        message: parsed.message,
+        details: parsed.details,
+      }),
     });
   }
 
@@ -8975,16 +9021,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
-  private settleStreamRetry(outcome: CodexStreamRetryOutcome): void {
-    const retry = this.activeStreamRetry;
-    if (!retry) {
+  private settleStreamRetry(outcome: StreamRetryTerminalOutcome): void {
+    const item = this.streamRetry.settle(outcome);
+    if (!item) {
       return;
     }
-    this.activeStreamRetry = null;
     this.emitEvent({
       type: "timeline",
       provider: CODEX_PROVIDER,
-      item: mapCodexStreamRetryToStatusLine(retry, outcome),
+      item,
     });
   }
 
@@ -10514,6 +10559,11 @@ export class CodexAppServerAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     const environment = buildCodexAppServerEnv(this.runtimeSettings);
+    if (options?.review && !this.customProviderConfig()) {
+      return withHistory("codex", environment, options.signal, () =>
+        this.listImportableSessions({ ...options, review: false }),
+      );
+    }
     const spawn = await this.prepareAppServerSpawn({ environment });
     const { client } = await codexAppServerStartup.start({
       stateDirKey: codexStartupStateDirKey(environment),
@@ -10550,7 +10600,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       );
       return threads.slice(0, limit).map((thread) => {
         const threadId = typeof thread.id === "string" ? thread.id : "";
-        const cwd = typeof thread.cwd === "string" ? thread.cwd : process.cwd();
+        const cwd = typeof thread.cwd === "string" ? thread.cwd : "";
         const preview = typeof thread.preview === "string" ? thread.preview : null;
         const title = typeof thread.name === "string" && thread.name.trim() ? thread.name : preview;
 

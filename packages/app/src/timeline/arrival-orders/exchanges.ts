@@ -208,12 +208,15 @@ function conversation(withIds: boolean): Exchange[] {
         ...replies("t1", id("m1"), "gamma", "delta"),
         ends("t1"),
       ],
-      expected: [
-        asked("go"),
-        said("reply", "alpha", "beta"),
-        heard("report"),
-        said("reply", "gamma", "delta"),
-      ],
+      // A reply with the same message ID continues its row across an agent message.
+      expected: withIds
+        ? [asked("go"), said("reply", "alpha", "beta", "gamma", "delta"), heard("report")]
+        : [
+            asked("go"),
+            said("reply", "alpha", "beta"),
+            heard("report"),
+            said("reply", "gamma", "delta"),
+          ],
     },
   ];
 }
@@ -221,10 +224,11 @@ function conversation(withIds: boolean): Exchange[] {
 /**
  * The shape one real daemon stored on 2026-12-26, with made-up text: an agent message opens the
  * turn, a second one lands inside a reply and is stored twice, both halves of that reply keep the
- * same message ID, and the last reply is only whitespace. The app never shows such a reply.
+ * same message ID and read as one row, and the last reply is only whitespace. The app never shows
+ * such a reply.
  */
 const splitReply: Exchange = {
-  name: "recorded: one message ID in two rows, then a whitespace-only reply",
+  name: "recorded: one message ID around an agent message, then a whitespace-only reply",
   events: [
     agentMessage("t1", "first"),
     starts("t1"),
@@ -240,9 +244,8 @@ const splitReply: Exchange = {
   expected: [
     heard("first"),
     said("thought", "hmm"),
-    said("reply", "alpha"),
+    said("reply", "alpha", "beta", "gamma"),
     heard("second"),
-    said("reply", "beta", "gamma"),
     said("thought", "well"),
   ],
 };

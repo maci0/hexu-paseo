@@ -40,6 +40,7 @@ import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../d
 import type {
   AgentTimelineBackend,
   ChildUpdatePlan,
+  CommittedTimelineEntry,
   DeliveryEvidence,
   DeliveryKeys,
   RetiredChildSelector,
@@ -911,6 +912,33 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return masked ? { rows, endSeq, masked } : { rows, endSeq };
   }
 
+  listRunningToolCalls(
+    scope: TimelineScope,
+    options?: { turnId?: string },
+  ): ProjectedTimelineRow[] {
+    return this.database.read((sql) => {
+      const record = findScope(sql, scope);
+      if (!record) return [];
+      const records =
+        options?.turnId === undefined
+          ? sql.all<RowRecord>(
+              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+                "AND item_type = 'tool_call' AND json_extract(row, '$.item.status') = 'running' " +
+                "ORDER BY seq_start",
+              record.id,
+            )
+          : sql.all<RowRecord>(
+              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
+                "AND turn_id = ? AND item_type = 'tool_call' " +
+                "AND json_extract(row, '$.item.status') = 'running' " +
+                "ORDER BY seq_start",
+              record.id,
+              options.turnId,
+            );
+      return withTexts(sql, record.id, records.map(parseRow));
+    });
+  }
+
   readRows(scope: TimelineScope): ProjectedTimelineRow[] {
     return this.database.read((sql) => {
       const record = requireScope(sql, scope);
@@ -972,30 +1000,32 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     });
   }
 
-  listRunningToolCalls(
+  walkActiveCommitsBack(
     scope: TimelineScope,
-    options?: { turnId?: string },
-  ): ProjectedTimelineRow[] {
-    return this.database.read((sql) => {
-      const record = findScope(sql, scope);
-      if (!record) return [];
-      const records =
-        options?.turnId === undefined
-          ? sql.all<RowRecord>(
-              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-                "AND item_type = 'tool_call' AND json_extract(row, '$.item.status') = 'running' " +
-                "ORDER BY seq_start",
-              record.id,
-            )
-          : sql.all<RowRecord>(
-              `SELECT seq_start, item_type, row FROM timeline_rows WHERE ${ACTIVE} ` +
-                "AND turn_id = ? AND item_type = 'tool_call' " +
-                "AND json_extract(row, '$.item.status') = 'running' " +
-                "ORDER BY seq_start",
-              record.id,
-              options.turnId,
-            );
-      return withTexts(sql, record.id, records.map(parseRow));
+    visit: (entry: CommittedTimelineEntry) => boolean,
+  ): void {
+    this.database.read((sql) => {
+      const scopeRecord = requireScope(sql, scope);
+      if (scopeRecord.active_max_seq_end <= 0) return;
+      const records = sql.iterate<RowRecord & { seq_end: number }>(
+        "SELECT r.seq_start, r.seq_end, r.item_type, r.row " +
+          "FROM timeline_source_ranges sr " +
+          "JOIN timeline_rows r " +
+          "  ON r.scope_id = sr.scope_id " +
+          " AND r.seq_start = sr.row_seq_start " +
+          " AND r.retired_by IS NULL " +
+          "WHERE sr.scope_id = ? AND sr.start_seq <= ? " +
+          "ORDER BY sr.start_seq DESC",
+        scopeRecord.id,
+        scopeRecord.active_max_seq_end,
+      );
+      const visitedRows = new Set<number>();
+      for (const record of records) {
+        if (visitedRows.has(record.seq_start)) continue;
+        visitedRows.add(record.seq_start);
+        const item = withText(sql, scopeRecord.id, parseRow(record)).item;
+        if (visit({ seq: record.seq_end, item }) === false) break;
+      }
     });
   }
 
@@ -1441,6 +1471,18 @@ function withoutText(row: ProjectedTimelineRow): ProjectedTimelineRow {
   return { ...row, item: { ...row.item, text: "" } };
 }
 
+/** The open text row new text may join, read from storage once per batch. */
+function readLastActiveText(
+  sql: WriteSql,
+  scopeId: number,
+  state: BatchFoldState,
+): ProjectedTimelineRow | undefined {
+  if (state.lastActiveText === undefined) {
+    state.lastActiveText = lastActiveTextRow(sql, scopeId) ?? null;
+  }
+  return state.lastActiveText ?? undefined;
+}
+
 /**
  * Folds one source row into the stored projection, mirroring `TimelineProjection.append`.
  * Returns the canonical stored row anchor (`seq_start`) that absorbed `row`.
@@ -1481,13 +1523,7 @@ function foldSourceRow(
     }
   }
   const isText = isTextItemType(row.item.type);
-  let lastRow: ProjectedTimelineRow | undefined;
-  if (isText) {
-    if (state.lastActiveText === undefined) {
-      state.lastActiveText = lastActiveTextRow(sql, record.id) ?? null;
-    }
-    lastRow = state.lastActiveText ?? undefined;
-  }
+  const lastRow = isText ? readLastActiveText(sql, record.id, state) : undefined;
   const fold = foldTimelineRow({ row, identityRow: undefined, lastRow });
   if (fold.kind === "adjacent") {
     // `lastRow` has no text, so the merged text is this chunk alone.

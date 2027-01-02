@@ -497,6 +497,49 @@ test("Stop holds the queue across a restart until it is promoted", async () => {
   await second.delivery.close();
 });
 
+test("edits and moves held messages durably, and never replays a deleted message", async () => {
+  const home = await createHome();
+  const first = openDaemon(home, { running: true });
+  for (const id of ["one", "two", "three"]) {
+    await queue(first.delivery, id, { source: undefined, activeTurnBehavior: "queue" });
+  }
+  await first.stop();
+  await expect(
+    first.delivery.edit("parent", "three", {
+      text: "edited message",
+      beforeId: "one",
+    }),
+  ).resolves.toMatchObject({ status: "edited" });
+  await expect(first.delivery.withdraw("parent", "two")).resolves.toMatchObject({
+    status: "withdrawn",
+  });
+  await first.delivery.close();
+
+  const second = openDaemon(home);
+  await second.delivery.start();
+  await second.tick();
+  expect(second.ids()).toEqual([]);
+  expect(await second.delivery.list("parent")).toMatchObject({
+    held: true,
+    items: [
+      { id: "three", text: "edited message", held: true },
+      { id: "one", text: "one", held: true },
+    ],
+  });
+  await second.store.markDispatching("parent", ["three"], new Date().toISOString());
+  await expect(second.delivery.edit("parent", "three", { text: "too late" })).resolves.toEqual({
+    status: "already_dispatching",
+  });
+  await expect(second.delivery.withdraw("parent", "three")).resolves.toEqual({
+    status: "already_dispatching",
+  });
+  await second.store.revertDispatching("parent", ["three"]);
+  await second.delivery.promote("parent", "one", "steer");
+  await second.settle();
+  expect(second.ids()).toEqual([["three", "one"]]);
+  await second.delivery.close();
+});
+
 test("a prompt sent after a restart runs alone, clears the hold, and delivers held messages after the turn ends", async () => {
   const home = await createHome();
   const first = openDaemon(home, { running: true });

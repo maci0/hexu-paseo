@@ -24,16 +24,6 @@ export type ClaudeQueryInput = Parameters<ClaudeAgentSdkModule["query"]>[0] & {
 };
 export type ClaudeQueryFactory = (input: ClaudeQueryInput) => Query;
 
-let cachedSdkPromise: Promise<ClaudeAgentSdkModule> | null = null;
-let cachedQueryFn: ClaudeQueryFactory | null = null;
-
-function loadClaudeSdk(): Promise<ClaudeAgentSdkModule> {
-  cachedSdkPromise ??= import("@anthropic-ai/claude-agent-sdk").then((mod) => {
-    cachedQueryFn = mod.query as ClaudeQueryFactory;
-    return mod;
-  });
-  return cachedSdkPromise;
-}
 /**
  * What one session starts every Claude process with. The keys are required so that a launch
  * cannot drop one by omission.
@@ -46,7 +36,7 @@ export interface ClaudeSessionLaunch {
 }
 
 export interface ClaudeQueryContext extends ClaudeSessionLaunch {
-  queryFactory?: ClaudeQueryFactory;
+  queryFactory: ClaudeQueryFactory;
   /** Called with the spawned child process so the caller can tree-kill it on close. */
   onChildProcess?: (child: ChildProcess) => void;
   /** Starts or takes over the process; without it the process ends with the daemon. */
@@ -184,82 +174,15 @@ function applyRuntimeSettingsToClaudeOptions(
   };
 }
 
-function createLazyQuery(input: ClaudeQueryInput): Query {
-  let closed = false;
-  let resolvedQuery: Query | null = null;
-  const queryPromise = loadClaudeSdk().then((sdk) => {
-    const q = (sdk.query as ClaudeQueryFactory)(input);
-    resolvedQuery = q;
-    if (closed) {
-      q.close();
-    }
-    return q;
-  });
-
-  const proxy = new Proxy(
-    {},
-    {
-      get(_target, prop) {
-        // A callable `then` would make this a thenable: returning the query from an async
-        // function would call it, reject and take the daemon down.
-        if (prop === "then") return undefined;
-        if (prop === Symbol.asyncIterator) {
-          return () => proxy;
-        }
-        if (prop === "close") {
-          return () => {
-            closed = true;
-            resolvedQuery?.close();
-          };
-        }
-        if (prop === "return") {
-          return async (value?: unknown) => {
-            closed = true;
-            const q = await queryPromise;
-            return q.return(value as undefined);
-          };
-        }
-        if (prop === "throw") {
-          return async (err?: unknown) => {
-            closed = true;
-            const q = await queryPromise;
-            return q.throw(err);
-          };
-        }
-        if (prop === "next") {
-          return async (value?: unknown) => {
-            if (closed) {
-              return { value: undefined, done: true as const };
-            }
-            const q = await queryPromise;
-            if (closed) {
-              return { value: undefined, done: true as const };
-            }
-            return q.next(value as undefined);
-          };
-        }
-        return (...args: unknown[]) =>
-          queryPromise.then((q) => {
-            const member = (q as unknown as Record<PropertyKey, unknown>)[prop];
-            if (typeof member !== "function") {
-              throw new TypeError(`Claude Query member ${String(prop)} is not a function`);
-            }
-            return (member as (...callArgs: unknown[]) => unknown).apply(q, args);
-          });
-      },
-    },
-  );
-  return proxy as unknown as Query;
+/** The SDK's query function. Loads the SDK on the first call. */
+export async function loadClaudeQuery(): Promise<ClaudeQueryFactory> {
+  const sdk = await import("@anthropic-ai/claude-agent-sdk");
+  return sdk.query;
 }
 
 export function claudeQuery(input: ClaudeQueryInput, context: ClaudeQueryContext): Query {
-  const resolvedInput: ClaudeQueryInput = {
+  return context.queryFactory({
     ...input,
     options: applyRuntimeSettingsToClaudeOptions(input.options, context),
-  };
-  const launchQuery = context.queryFactory ?? cachedQueryFn;
-  if (launchQuery) {
-    return launchQuery(resolvedInput);
-  }
-  return createLazyQuery(resolvedInput);
+  });
 }

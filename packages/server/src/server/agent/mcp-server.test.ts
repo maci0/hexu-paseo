@@ -376,6 +376,7 @@ function buildAgentStorageSpies() {
     ),
     listIdsByPrefix: async () => [],
     listIdsByTitle: async () => [],
+    archivedAgentUpdates: async () => [],
     lastUserMessageAtByWorkspace: async () => new Map<string, string>(),
     remove: vi.fn(),
   };
@@ -761,6 +762,9 @@ class BoundaryAgentStorageFake {
     return new Map<string, StoredAgentRecord>();
   }
   async listIdsByPrefix() {
+    return [];
+  }
+  async archivedAgentUpdates() {
     return [];
   }
   async lastUserMessageAtByWorkspace() {

@@ -1,3 +1,4 @@
+import { compareText } from "@/utils/collation";
 import {
   resolveWorkspaceBranch,
   type ProjectDescriptor,
@@ -8,8 +9,7 @@ import {
   buildWorkspaceStructure,
   type WorkspaceStructureHostPlacement,
 } from "@/projects/workspace-structure";
-import { selectPrHintFromStatus } from "@/git/pr-hint";
-import { compareText } from "@/utils/collation";
+import { readPullRequestNumber } from "@/git/pr-hint";
 
 export interface WorkspaceSummary {
   id: string;
@@ -148,18 +148,9 @@ function resolveHostRepoRoot(input: {
   return input.workspaces[0]?.projectRootPath || input.projectRoot;
 }
 
-/**
- * Resolve the workspace's pull/merge request number.
- *
- * The wire carries the number directly, so prefer it. `selectPrHintFromStatus`
- * is only the fallback: it derives the number by regex-parsing the PR/MR URL,
- * which yields null for a noncanonical or absent URL even when the daemon sent
- * a perfectly good number.
- */
 function toChangeRequestNumber(workspace: WorkspaceDescriptor): number | null {
   const pullRequest = workspace.githubRuntime?.pullRequest;
-  if (!pullRequest) return null;
-  return pullRequest.number ?? selectPrHintFromStatus(pullRequest, workspace.forge)?.number ?? null;
+  return pullRequest ? readPullRequestNumber(pullRequest) : null;
 }
 
 function toWorkspaceSummary(workspace: WorkspaceDescriptor): WorkspaceSummary {

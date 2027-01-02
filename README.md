@@ -44,15 +44,15 @@ npx vitest run packages/server/src/server/plugins/wasm-server-host.test.ts --bai
 
 ## Documentation map
 
-| Document | Scope |
-| --- | --- |
-| [docs/README.md](docs/README.md) | Master documentation index separating Hexu-maintained docs from upstream Paseo reference docs |
-| [docs/hexu/README.md](docs/hexu/README.md) | Hexu backend quickstart, directory ownership, and links to upstream specs |
-| [docs/hexu/architecture.md](docs/hexu/architecture.md) | Gateway connection, helper naming, WASM server host, TurboPaseo TP3, context stats, and handover |
-| [docs/hexu/development.md](docs/hexu/development.md) | Guardrails, build/lint/test commands, upstream sync discipline, and Hexu CI/release workflows |
-| [docs/hexu/testing.md](docs/hexu/testing.md) | Stock upstream Paseo client and browser interoperability verification (`./scripts/hexu/interop/run.sh`) |
-| [docs/hexu/roadmap.md](docs/hexu/roadmap.md) | Current `0.23.3-hexu` baseline, active backend tracks, and non-goals |
-| [docs/hexu/AGENTS.md](docs/hexu/AGENTS.md) | Repository rules, documentation standards, and release-note policy |
+| Document                                               | Scope                                                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| [docs/README.md](docs/README.md)                       | Master documentation index separating Hexu-maintained docs from upstream Paseo reference docs           |
+| [docs/hexu/README.md](docs/hexu/README.md)             | Hexu backend quickstart, directory ownership, and links to upstream specs                               |
+| [docs/hexu/architecture.md](docs/hexu/architecture.md) | Gateway connection, helper naming, WASM server host, TurboPaseo TP3, context stats, and handover        |
+| [docs/hexu/development.md](docs/hexu/development.md)   | Guardrails, build/lint/test commands, upstream sync discipline, and Hexu CI/release workflows           |
+| [docs/hexu/testing.md](docs/hexu/testing.md)           | Stock upstream Paseo client and browser interoperability verification (`./scripts/hexu/interop/run.sh`) |
+| [docs/hexu/roadmap.md](docs/hexu/roadmap.md)           | Current `0.23.3-hexu` baseline, active backend tracks, and non-goals                                    |
+| [docs/hexu/AGENTS.md](docs/hexu/AGENTS.md)             | Repository rules, documentation standards, and release-note policy                                      |
 
 ## License
 

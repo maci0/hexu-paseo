@@ -1256,7 +1256,7 @@ describe("relay external socket reconnect behavior", () => {
     expect(serverInfo.features?.["terminal-size-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-palette-ownership"]).toBe(true);
     expect(serverInfo.features?.["terminal-grapheme-widths"]).toBe(true);
-    expect(serverInfo.features?.terminalStreamResume).toBe(true);
+    expect(serverInfo.features).toHaveProperty("terminalStreamResume", true);
     expect(serverInfo.features?.agentMessageQueue).toBe(true);
     expect(serverInfo.features?.providerInstances).toBe(true);
     expect(serverInfo.features?.providerOrder).toBe(true);

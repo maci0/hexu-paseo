@@ -83,11 +83,9 @@ export interface TimelineProjectionEntry {
 
 type WorkingEntry = TimelineProjectionEntry;
 
-interface ProjectedWindowSelection {
-  projectedEntries: TimelineProjectionEntry[];
-  selectedRows: AgentTimelineRow[];
-  minSeq: number | null;
-  maxSeq: number | null;
+export interface CommittedTimelineEntry {
+  seq: number;
+  item: AgentTimelineItem;
 }
 
 /**
@@ -853,6 +851,18 @@ export class TimelineProjection {
     return last?.endSeq === seq && last.rowIndex >= 0 ? this.rows[last.rowIndex].item : null;
   }
 
+  walkActiveCommitsBack(visit: (entry: CommittedTimelineEntry) => boolean): void {
+    const visitedRows = new Set<number>();
+    for (let i = this.sourceRanges.length - 1; i >= 0; i -= 1) {
+      const range = this.sourceRanges[i]!;
+      if (range.rowIndex < 0 || visitedRows.has(range.rowIndex)) continue;
+      visitedRows.add(range.rowIndex);
+      const row = this.rows[range.rowIndex];
+      if (!row) continue;
+      if (visit({ seq: row.seq, item: row.item }) === false) break;
+    }
+  }
+
   getLastAssistantMessage(turnId?: string): string | null {
     return lastAssistantMessageText(this.rows, turnId);
   }
@@ -1436,4 +1446,10 @@ export function selectItemsByProjectedLimit(input: {
     totalProjected: projectedAll.length,
     shownProjected: window.projectedEntries.length,
   };
+}
+interface ProjectedWindowSelection {
+  projectedEntries: TimelineProjectionEntry[];
+  selectedRows: AgentTimelineRow[];
+  minSeq: number | null;
+  maxSeq: number | null;
 }
