@@ -3,9 +3,7 @@
 import { fireEvent, render } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
-import type { PluginListItem } from "@getpaseo/protocol/messages";
 
-vi.mock("@tanstack/react-query", () => ({ useQueryClient: () => ({}) }));
 vi.mock("expo-router", () => ({ router: { push: vi.fn() } }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
@@ -58,53 +56,65 @@ vi.mock("@/components/ui/button", () => ({
   ),
 }));
 vi.mock("@/components/ui/status-badge", () => ({ StatusBadge: () => null }));
-vi.mock("@/components/ui/switch", () => ({ Switch: () => null }));
-vi.mock("@/contexts/toast-api-context", () => ({ useToast: () => ({ show: vi.fn() }) }));
-vi.mock("@/runtime/host-runtime", () => ({ useHostRuntimeClient: () => null }));
-vi.mock("@/plugins/registry", () => ({ usePluginEvaluationError: () => undefined }));
-vi.mock("@/plugins/execution-approval", () => ({ usePluginExecutionDecision: () => undefined }));
-vi.mock("@/styles/settings", () => ({ settingsStyles: { rowHint: {} } }));
-vi.mock("./actions", () => ({ usePluginActions: () => ({ pending: undefined, run: vi.fn() }) }));
-vi.mock("./operations", () => ({
-  updatePlugins: vi.fn(),
-  usePluginOperation: () => undefined,
+vi.mock("@/constants/layout", () => ({ useIsCompactFormFactor: () => false }));
+vi.mock("@/plugins/plugin-list", () => ({
+  pluginDisplayName: ({ name }: { name: string }) => name,
 }));
+vi.mock("./host-copy", () => ({
+  useChangeLabel: () => () => "",
+  usePluginActivity: () => ({ run: {} }),
+  useWhere: () => () => "",
+}));
+vi.mock("./host-menu", () => ({ PluginHostMenu: () => null }));
+vi.mock("./host-states", () => ({ OfflineHosts: () => null }));
+vi.mock("./menus", () => ({ PluginActionsMenu: () => null }));
 vi.mock("./plugin-row", () => ({
   PluginRow: ({ name, testID }: { name: string; testID?: string }) => (
     <div data-testid={testID}>{name}</div>
   ),
 }));
-vi.mock("./queries", () => ({
-  usePluginUpdates: () => ({ data: undefined }),
-  usePrefetchPluginListing: () => vi.fn(),
-}));
 
 import { INSTALLED_PAGE, InstalledTab } from "./installed-tab";
+import { hostPlugins } from "./plugin-hosts";
+import { copyOf, localPlugin, pluginHost } from "./plugin-hosts.fixtures";
+import type { MergedPluginDirectory } from "./queries";
+import type { PluginGallery } from "./use-plugin-gallery";
 
-function makeInstalled(count: number): PluginListItem[] {
-  return Array.from({ length: count }, (_, index) => ({
-    id: `plugin-${index}`,
-    name: `Plugin ${index}`,
-    description: index % 2 === 0 ? "Even workflow" : "Odd helper",
-    path: `/plugins/plugin-${index}`,
-    enabled: true,
-    status: "running",
-  }));
+function makeGallery(count: number): PluginGallery {
+  const copies = Array.from({ length: count }, (_, index) =>
+    copyOf({
+      ...localPlugin(`plugin-${index}`),
+      description: index % 2 === 0 ? "Even workflow" : "Odd helper",
+    }),
+  );
+  const commands = {
+    change: vi.fn(),
+    install: vi.fn(),
+    remove: vi.fn(),
+    update: vi.fn(),
+  } as unknown as PluginGallery["commands"];
+  return { ...hostPlugins([pluginHost("srv-1", copies)]), commands };
 }
+
+const directory = {
+  readerOf: () => undefined,
+  prefetch: vi.fn(),
+} as unknown as MergedPluginDirectory;
 
 describe("InstalledTab pagination and filtering", () => {
   it("mounts only INSTALLED_PAGE items initially, loads more on demand, and resets page on query change", () => {
-    const plugins = makeInstalled(INSTALLED_PAGE * 2 + 10);
-    const listings = new Map();
+    const count = INSTALLED_PAGE * 2 + 10;
+    const gallery = makeGallery(count);
     const onBrowse = vi.fn();
+    const onInstall = vi.fn();
 
     const { queryAllByTestId, queryByTestId, rerender } = render(
       <InstalledTab
-        serverId="srv-1"
-        plugins={plugins}
-        listings={listings}
+        gallery={gallery}
+        directory={directory}
         query=""
         onBrowse={onBrowse}
+        onInstall={onInstall}
       />,
     );
 
@@ -119,17 +129,17 @@ describe("InstalledTab pagination and filtering", () => {
 
     // Load remaining items
     fireEvent.click(queryByTestId("plugin-installed-more")!);
-    expect(queryAllByTestId(/^plugin-row-/)).toHaveLength(plugins.length);
+    expect(queryAllByTestId(/^plugin-row-/)).toHaveLength(count);
     expect(queryByTestId("plugin-installed-more")).toBeNull();
 
     // Changing query filters results and resets pagination back to INSTALLED_PAGE
     rerender(
       <InstalledTab
-        serverId="srv-1"
-        plugins={plugins}
-        listings={listings}
+        gallery={gallery}
+        directory={directory}
         query="even"
         onBrowse={onBrowse}
+        onInstall={onInstall}
       />,
     );
     expect(queryAllByTestId(/^plugin-row-/)).toHaveLength(INSTALLED_PAGE);
@@ -138,11 +148,11 @@ describe("InstalledTab pagination and filtering", () => {
     // Unmatched query renders empty state without show-more button
     rerender(
       <InstalledTab
-        serverId="srv-1"
-        plugins={plugins}
-        listings={listings}
+        gallery={gallery}
+        directory={directory}
         query="no-such-plugin"
         onBrowse={onBrowse}
+        onInstall={onInstall}
       />,
     );
     expect(queryAllByTestId(/^plugin-row-/)).toHaveLength(0);

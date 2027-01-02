@@ -14,7 +14,7 @@ import {
   type BridgeScreenMeta,
 } from "./types.js";
 import { sanitizeBridgePayload, sanitizeEffects } from "./sanitize.js";
-import type { WasmUiReply, WasmUiRequest } from "./wasm-ui-process.js";
+import { UI_GUEST_ARG, type WasmUiReply, type WasmUiRequest } from "./wasm-ui-process.js";
 
 const UI_RUNTIME_UNAVAILABLE =
   "UI WASM requires WebAssembly, which is unavailable in this server runtime";
@@ -99,7 +99,7 @@ class WasmUiSessionWorker {
         source ? "./wasm-ui-process.ts" : "./wasm-ui-process.js",
         import.meta.url,
       );
-      const child = fork(fileURLToPath(url), [], {
+      const child = fork(fileURLToPath(url), [UI_GUEST_ARG], {
         execArgv: source && !process.versions.bun ? ["--experimental-strip-types"] : [],
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         windowsHide: true,
