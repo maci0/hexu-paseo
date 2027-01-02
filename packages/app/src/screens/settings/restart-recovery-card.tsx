@@ -61,7 +61,8 @@ export function RestartRecoveryRow({ serverId }: { serverId: string }) {
 
   if (!isSupported || !config) return null;
 
-  const isEnabled = config.resumeOnStartup === true;
+  // Older hosts report a boolean instead of a mode.
+  const isEnabled = config.resumeOnStartup === true || config.resumeOnStartup === "auto";
 
   return (
     <>

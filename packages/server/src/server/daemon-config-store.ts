@@ -5,6 +5,7 @@ import {
   loadPersistedConfig,
   savePersistedConfigAsync,
   loadPersistedConfigAsync,
+  PersistedConfigSchema,
   type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
@@ -1100,7 +1101,9 @@ export class DaemonConfigStore {
         dirty = false;
         try {
           const candidate = await this.readPersisted();
-          if (active && !isEqualValue(candidate, this.lastKnownPersisted)) {
+          // Reading migrates old entries, so compare with what the daemon saved in that form.
+          const known = PersistedConfigSchema.parse(this.lastKnownPersisted);
+          if (active && !isEqualValue(candidate, known)) {
             const { appliedPaths, overrideControlledPaths } = await this.reloadPersisted(candidate);
             for (const path of appliedPaths) this.watchedAppliedPaths.add(path);
             for (const path of overrideControlledPaths)

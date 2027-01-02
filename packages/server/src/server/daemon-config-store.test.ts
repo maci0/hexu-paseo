@@ -2093,6 +2093,22 @@ describe("DaemonConfigStore reload", () => {
     },
   );
 
+  test("the watcher does not reload what the daemon saved itself", async () => {
+    const { store } = createReloadableStore();
+    const goose = { extends: "acp", label: "goose", command: ["goose", "acp"] };
+    store.startWatching();
+    try {
+      // Reading the file again migrates this entry to the bundled plugin's form.
+      await store.patch({ providers: { goose } });
+      const saved = store.get();
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(store.get()).toBe(saved);
+      expect(store.get().providers.goose).toEqual(goose);
+    } finally {
+      await store.stopWatching();
+    }
+  });
+
   test("explicit reload reports changes that the watcher already processed", async () => {
     const { paseoHome, store } = createReloadableStore({
       initialPersisted: { daemon: { listen: "127.0.0.1:6767" } },
