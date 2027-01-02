@@ -22,6 +22,8 @@ import { isMidTurn, type AgentStorage, type StoredAgentRecord } from "../agent-s
 /** The provider processes an earlier daemon left running. */
 export interface InterruptedProcesses {
   agentIds(): string[];
+  /** Agents whose process died with work under way, which an idle record does not show. */
+  lostAgentIds(): string[];
   /** Reopen the agent on its running process. False when it had to start another one. */
   takeOver(agentId: string): Promise<boolean>;
   discard(agentId: string): Promise<void>;
@@ -565,15 +567,21 @@ export function createRestartRecovery(deps: Dependencies): RestartRecoveryContro
     return DEFAULT_RESOLVE_INTERRUPTED_PROMPT;
   }
 
+  function wasCutOff(record: StoredAgentRecord): boolean {
+    return (
+      record.resumeOnStartup === true ||
+      record.lastStatus === "running" ||
+      deps.processes?.lostAgentIds().includes(record.id) === true
+    );
+  }
+
   async function preparePromptStartup(records: StoredAgentRecord[]) {
     const timestamp = now().toISOString();
     const newlyInterrupted: InterruptedSessionSummary[] = [];
     const seen = new Set<string>();
     for (const record of records) {
       const wasInterrupted =
-        (record.resumeOnStartup === true || record.lastStatus === "running") &&
-        !running.has(record.id) &&
-        (await eligible(record));
+        wasCutOff(record) && !running.has(record.id) && (await eligible(record));
       if (wasInterrupted && !seen.has(record.id)) {
         seen.add(record.id);
         newlyInterrupted.push(await buildSummary(record, timestamp));
@@ -626,10 +634,7 @@ export function createRestartRecovery(deps: Dependencies): RestartRecoveryContro
     });
     for (const record of records) {
       if (await isFrozenAgent(record)) continue;
-      const resumes =
-        autoEnabled &&
-        (record.resumeOnStartup === true || record.lastStatus === "running") &&
-        (await eligible(record));
+      const resumes = autoEnabled && wasCutOff(record) && (await eligible(record));
       const lastStatus = isMidTurn(record.lastStatus) ? "closed" : record.lastStatus;
       // The daemon does not listen until this loop ends, so skip records that would not change.
       if (Boolean(record.resumeOnStartup) !== resumes || record.lastStatus !== lastStatus) {

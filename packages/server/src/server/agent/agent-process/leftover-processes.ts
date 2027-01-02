@@ -19,21 +19,27 @@ export interface InterruptedProcess {
  * when one of them would not end. The supervisor calls this, so this module loads no agent code.
  */
 export async function terminateAgentProcesses(paseoHome: string): Promise<number> {
-  const live = await readRunning(processDirectory(paseoHome));
-  await Promise.all(live.map((found) => endProcess(found)));
-  return live.length;
+  const { running } = await readLeftovers(processDirectory(paseoHome));
+  await Promise.all(running.map((found) => endProcess(found)));
+  return running.length;
 }
 
 export function processDirectory(paseoHome: string): string {
   return path.join(paseoHome, "runtime", "agent-processes");
 }
 
-/** Newest first. Removes what a process that is gone, or was never recorded, left behind. */
-export async function readRunning(directory: string): Promise<InterruptedProcess[]> {
+/**
+ * `running` is newest first. `lostAgentIds` names the agents whose process is gone although it
+ * had work under way. Removes what a process that is gone, or was never recorded, left behind.
+ */
+export async function readLeftovers(
+  directory: string,
+): Promise<{ running: InterruptedProcess[]; lostAgentIds: string[] }> {
   const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
     throw error;
   });
+  const lostAgentIds: string[] = [];
   const found = await Promise.all(
     names.map(async (name): Promise<InterruptedProcess | null> => {
       const files = new ProcessFiles(path.join(directory, name));
@@ -41,14 +47,27 @@ export async function readRunning(directory: string): Promise<InterruptedProcess
       if (record && (!record.process || (await isStillRunning(record.process)))) {
         return { files, record };
       }
+      if (record && (await hasWorkUnderWay(files))) lostAgentIds.push(record.agentId);
       await endCommands(files);
       await files.remove();
       return null;
     }),
   );
-  return found
+  const running = found
     .filter((process) => process !== null)
     .sort((left, right) => right.record.openedAt - left.record.openedAt);
+  return { running, lostAgentIds };
+}
+
+/** A turn or background work, in a process no daemon had decided to end. */
+export async function hasWorkUnderWay(files: ProcessFiles): Promise<boolean> {
+  if (await files.retired()) return false;
+  try {
+    await files.restore();
+  } catch {
+    return false;
+  }
+  return !files.state.settled;
 }
 
 async function isStillRunning({ pid, birth }: ProcessIdentity): Promise<boolean> {

@@ -125,6 +125,7 @@ test("agents whose process still runs are taken over, and only the others are to
       storage,
       processes: {
         agentIds: () => ["working", "failing", "background", "archived", "unknown"],
+        lostAgentIds: () => [],
         takeOver: async (id) => {
           if (id === "failing") throw new Error("unavailable");
           takenOver.push(id);
@@ -1142,7 +1143,12 @@ test("prompt mode captures mid-turn cut-offs atomically, excludes surviving proc
     const now = "2027-01-02T03:00:00.000Z";
     for (const extra of [
       { id: "cut-off-a", lastStatus: "running" as const, title: "Fix auth token=supersecret123" },
-      { id: "cut-off-b", lastStatus: "running" as const, title: "Refactor worker", workspaceId: "ws-1" },
+      {
+        id: "cut-off-b",
+        lastStatus: "running" as const,
+        title: "Refactor worker",
+        workspaceId: "ws-1",
+      },
       { id: "surviving", lastStatus: "running" as const, title: "Still alive" },
       { id: "idle-clean", lastStatus: "idle" as const, title: "Clean idle" },
       { id: "archived-cut", lastStatus: "running" as const, archivedAt: now },
@@ -1168,6 +1174,7 @@ test("prompt mode captures mid-turn cut-offs atomically, excludes surviving proc
       stateFile,
       processes: {
         agentIds: () => ["surviving"],
+        lostAgentIds: () => [],
         takeOver: async (id) => {
           takenOver.push(id);
           return true;
@@ -1472,6 +1479,7 @@ test("explicitly frozen and checkpointed agents survive reboot untouched across 
       stateFile,
       processes: {
         agentIds: () => ["frozen-meta"],
+        lostAgentIds: () => [],
         takeOver: async () => true,
         discard: async (id) => {
           discarded.push(id);
@@ -1611,6 +1619,56 @@ test.each(["corrupt", "unreadable"])(
       });
     } finally {
       await removeTempDir(root);
+    }
+  },
+);
+
+test.each([
+  { mode: "prompt", listed: ["background"], resumed: [] },
+  { mode: "auto", listed: [], resumed: ["background"] },
+  { mode: "off", listed: [], resumed: [] },
+] as const)(
+  "$mode mode counts an idle agent that lost its background work as interrupted",
+  async ({ mode, listed, resumed }) => {
+    const root = await mkdtemp(join(tmpdir(), "restart-recovery-lost-"));
+    try {
+      const storage = new AgentStorage(root, createTestLogger());
+      const now = "2027-01-02T05:00:00.000Z";
+      for (const id of ["background", "idle"]) {
+        await storage.upsert(
+          parseStoredAgentRecord({
+            id,
+            lastStatus: "idle",
+            provider: "claude",
+            cwd: root,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        );
+      }
+      const dispatched: string[] = [];
+      const recovery = createRestartRecovery({
+        storage,
+        processes: {
+          agentIds: () => [],
+          lostAgentIds: () => ["background"],
+          takeOver: async () => false,
+          discard: async () => {},
+        },
+        settings: () => ({ mode, prompt: "Resume working." }),
+        eligible: async () => true,
+        dispatch: async (id) => {
+          dispatched.push(id);
+        },
+        report: () => {},
+      });
+      await recovery.prepareStartup();
+      recovery.resumePending();
+      await recovery.waitForResume("background", new AbortController().signal);
+      expect((await recovery.listInterrupted()).sessions.map((s) => s.agentId)).toEqual(listed);
+      expect(dispatched).toEqual(resumed);
+    } finally {
+      await rm(root, { recursive: true, force: true });
     }
   },
 );

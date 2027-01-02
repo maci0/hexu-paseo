@@ -2180,6 +2180,7 @@ async function assemblePaseoDaemon({
     stateFile: path.join(config.paseoHome, "interrupted-sessions.json"),
     processes: {
       agentIds: () => agentProcesses.interruptedAgentIds(),
+      lostAgentIds: () => agentProcesses.lostAgentIds(),
       takeOver: async (agentId) => {
         await ensureUnarchivedAgentLoaded(agentId, { agentManager, agentStorage, logger });
         return agentProcesses.wasTakenOver(agentId);
