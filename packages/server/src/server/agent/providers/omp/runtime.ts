@@ -1,3 +1,4 @@
+import { stripAgentIdentityEnv } from "../../../paseo-env.js";
 import type {
   OmpAgentMessage,
   OmpEventFilter,
@@ -113,7 +114,7 @@ export function buildOmpLaunch(input: {
     env:
       input.runtimeSettings?.env || input.session.env
         ? {
-            ...input.runtimeSettings?.env,
+            ...stripAgentIdentityEnv(input.runtimeSettings?.env),
             ...input.session.env,
           }
         : undefined,

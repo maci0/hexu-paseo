@@ -1,3 +1,4 @@
+import { stripAgentIdentityEnv } from "../../../paseo-env.js";
 import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -160,11 +161,6 @@ const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
 const MAX_PI_MCP_ADAPTER_HINTS = 64;
-const VOLATILE_PI_SESSION_ENV_KEYS = new Set([
-  "PASEO_AGENT_ID",
-  "PASEO_AGENT_CWD",
-  "PASEO_WORKSPACE_ID",
-]);
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -610,13 +606,7 @@ function normalizePiLaunchEnvEntries(
   if (!env) {
     return [];
   }
-  const entries: Array<[string, string]> = [];
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined || VOLATILE_PI_SESSION_ENV_KEYS.has(key)) {
-      continue;
-    }
-    entries.push([key, value]);
-  }
+  const entries = Object.entries(stripAgentIdentityEnv(env));
   entries.sort(([a], [b]) => {
     if (a < b) return -1;
     if (a > b) return 1;
@@ -3082,7 +3072,7 @@ export class PiRpcAgentClient implements AgentClient {
     const providerOptions = parsePiProviderOptions(config.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const { env, wrap } = launchContext ?? {};
-    const mcpEnv = { ...this.runtimeSettings?.env, ...env };
+    const mcpEnv = { ...stripAgentIdentityEnv(this.runtimeSettings?.env), ...env };
     const extraArgs = resolvePiProjectTrustArgs(launchContext, config);
     const started = await this.startSessionWithMcp({
       cwd: config.cwd,
@@ -3192,7 +3182,7 @@ export class PiRpcAgentClient implements AgentClient {
     const providerOptions = parsePiProviderOptions(resumeConfig.providerOptions ?? {});
     const runtime = this.resolveRuntime(providerOptions.rpcTimeoutMs);
     const mcpEnv = {
-      ...this.runtimeSettings?.env,
+      ...stripAgentIdentityEnv(this.runtimeSettings?.env),
       ...launchContext?.env,
     };
     const extraArgs = resolvePiProjectTrustArgs(launchContext, resumeConfig);

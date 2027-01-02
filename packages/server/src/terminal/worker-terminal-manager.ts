@@ -5,7 +5,7 @@ import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-repl
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import type { Logger } from "pino";
-import { createExternalProcessEnv } from "../server/paseo-env.js";
+import { createExternalProcessEnv, stripAgentIdentityEnv } from "../server/paseo-env.js";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import { writtenDuringThisBoot } from "../server/pid-lock.js";
 import type { WorkerTerminalState } from "./terminal-worker-protocol.js";
@@ -154,7 +154,7 @@ function createActivityToken(): string {
 
 function resolveDaemonTerminalCreateEnvironment(): TerminalCreateEnvironment {
   return {
-    baseEnv: createExternalProcessEnv(process.env),
+    baseEnv: stripAgentIdentityEnv(createExternalProcessEnv(process.env)),
     paseoCliPath: resolvePaseoCliExecutablePath(),
   };
 }

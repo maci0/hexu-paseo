@@ -935,6 +935,20 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     },
   );
 
+  it("keeps the terminal and workspace without the daemon or cached agent identity", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      baseEnv: { PASEO_AGENT_ID: "parent", HEXU_AGENT_ID: "parent", PASEO_AGENT_CWD: "/old" },
+      env: { HEXU_AGENT_ID: "cached", PASEO_WORKSPACE_ID: "current", PASEO_TERMINAL_ID: "term" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(env).toMatchObject({ PASEO_WORKSPACE_ID: "current", PASEO_TERMINAL_ID: "term" });
+    expect(env).not.toHaveProperty("PASEO_AGENT_ID");
+    expect(env).not.toHaveProperty("HEXU_AGENT_ID");
+    expect(env).not.toHaveProperty("PASEO_AGENT_CWD");
+  });
+
   it("derives COLORFGBG from defaultColors unless already set in env", () => {
     const defaultEnv = buildTerminalEnvironment({
       shell: "/bin/sh",

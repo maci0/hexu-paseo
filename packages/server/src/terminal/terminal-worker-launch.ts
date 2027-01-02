@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import { buildSelfNodeCommand } from "../server/paseo-env.js";
+import { buildSelfNodeCommand, stripAgentIdentityEnv } from "../server/paseo-env.js";
 import { ensurePrivateDirectory } from "../server/private-files.js";
 import {
   readTerminalWorkerRecord,
@@ -52,9 +52,10 @@ export async function launchTerminalWorker(input: {
     input.paseoVersion,
     ...(entry.runtime ? ["--runtime", entry.runtime] : []),
   ];
+  const env = stripAgentIdentityEnv(process.env);
   const launch = native
-    ? { command: entry.scriptPath, args, env: process.env }
-    : buildSelfNodeCommand([...entry.execArgv, entry.scriptPath, ...args]);
+    ? { command: entry.scriptPath, args, env }
+    : buildSelfNodeCommand([...entry.execArgv, entry.scriptPath, ...args], env);
   const stdout = await new Promise<string>((resolve, reject) => {
     execFile(
       launch.command,

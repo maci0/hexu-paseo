@@ -219,6 +219,28 @@ describe("checkProviderLaunchAvailable", () => {
 });
 
 describe("createProviderEnv", () => {
+  test("isolates shared launches and replaces both inherited aliases on agent launches", () => {
+    const baseEnv = {
+      PASEO_AGENT_ID: "parent",
+      HEXU_AGENT_ID: "parent",
+      PASEO_WORKSPACE_ID: "old",
+      PASEO_AGENT_CWD: "/old",
+    };
+    const runtimeSettings = { env: { HEXU_AGENT_ID: "cached", EXTRA: "keep" } };
+    const shared = createProviderEnv({ baseEnv, runtimeSettings });
+    expect(shared.EXTRA).toBe("keep");
+    for (const key of Object.keys(baseEnv)) expect(shared).not.toHaveProperty(key);
+
+    const child = createProviderEnv({
+      baseEnv,
+      runtimeSettings,
+      overlays: [{ PASEO_AGENT_ID: "child" }],
+    });
+    expect(child).toMatchObject({ PASEO_AGENT_ID: "child", HEXU_AGENT_ID: "child" });
+    expect(child).not.toHaveProperty("PASEO_WORKSPACE_ID");
+    expect(baseEnv.HEXU_AGENT_ID).toBe("parent");
+  });
+
   test("merges provider env overrides", () => {
     const base = {
       PATH: "/usr/bin",

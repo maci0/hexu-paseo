@@ -23,6 +23,10 @@ function respond(command, success, data, error) {
 
 readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line", (line) => {
   const command = JSON.parse(line);
+  if (command.type === "identity") {
+    respond(command, true, [process.env.PASEO_AGENT_ID, process.env.HEXU_AGENT_ID]);
+    return;
+  }
   if (command.type === "echo") {
     setTimeout(() => respond(command, true, {
       value: command.value,
@@ -137,6 +141,18 @@ function nextExit(transport: JsonlRpcProcess): Promise<JsonlRpcExit> {
 }
 
 describe("JsonlRpcProcess", () => {
+  test("a resolved launch cannot regain the daemon's identity on spawn", async () => {
+    vi.stubEnv("PASEO_AGENT_ID", "parent");
+    vi.stubEnv("HEXU_AGENT_ID", "parent");
+    const transport = startProcess();
+    try {
+      await expect(transport.request({ type: "identity" })).resolves.toEqual([null, null]);
+    } finally {
+      vi.unstubAllEnvs();
+      await transport.close();
+    }
+  });
+
   test("spawns a resolved command and correlates concurrent requests", async () => {
     const transport = startProcess();
 

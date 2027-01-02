@@ -847,6 +847,7 @@ describe("OpenCode v2 session lifecycle", () => {
             env: {
               PASEO_ENV_TEST: "configured",
               PASEO_AGENT_ID: "configured",
+              HEXU_AGENT_ID: "stale",
               ELECTRON_RUN_AS_NODE: "1",
               PASEO_SUPERVISED: "1",
               CLAUDECODE: "1",
@@ -856,7 +857,7 @@ describe("OpenCode v2 session lifecycle", () => {
     );
     const config = { provider: "opencode" as const, cwd: "/tmp/project" };
     const launches = ["first", "second"].map((id) => ({
-      env: { PASEO_AGENT_ID: id, PASEO_AGENT_CWD: config.cwd },
+      env: { PASEO_AGENT_ID: id, HEXU_AGENT_ID: id, PASEO_AGENT_CWD: config.cwd },
     }));
     const assertEnvironment = (index: number) => {
       const env = environments.get([first, second][index].info.id);
@@ -973,9 +974,10 @@ describe("OpenCode v2 session lifecycle", () => {
         harness.api.session.get = connection.client.session.get;
         harness.api.session.environment = connection.client.session.environment;
         const client = new OpenCodeV2AgentClient({ logger, runtime: harness.runtime });
+        const variables = { PASEO_AGENT_ID: "parent", HEXU_AGENT_ID: "parent" };
         const session = await client.createSession(
           { provider: "opencode", cwd: "/tmp/project" },
-          launchEnvironment === "with" ? { env: { PASEO_AGENT_ID: "parent" } } : undefined,
+          launchEnvironment === "with" ? { env: variables } : undefined,
         );
         const store = new ProviderSubagentStore(new AgentTimeline());
         session.subscribe((event) => {
@@ -1015,9 +1017,9 @@ describe("OpenCode v2 session lifecycle", () => {
             await expect
               .poll(() => harness.environments)
               .toMatchObject([
-                { sessionID: harness.info.id, variables: { PASEO_AGENT_ID: "parent" } },
-                { sessionID: sibling.id, variables: { PASEO_AGENT_ID: "parent" } },
-                { sessionID: grandchild.id, variables: { PASEO_AGENT_ID: "parent" } },
+                { sessionID: harness.info.id, variables },
+                { sessionID: sibling.id, variables },
+                { sessionID: grandchild.id, variables },
               ]);
           }
           await expect(session.run("continue after reconnect")).resolves.toMatchObject({

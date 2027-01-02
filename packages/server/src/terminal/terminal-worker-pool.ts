@@ -1,3 +1,4 @@
+import { stripAgentIdentityEnv } from "../server/paseo-env.js";
 import type { TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import type {
@@ -218,8 +219,9 @@ export function createTerminalWorkerPool(
     },
 
     registerCwdEnv(registration) {
-      cwdEnv.set(registration.cwd, registration.env);
-      if (current) current.manager.registerCwdEnv(registration);
+      const env = stripAgentIdentityEnv(registration.env);
+      cwdEnv.set(registration.cwd, env);
+      if (current) current.manager.registerCwdEnv({ ...registration, env });
     },
 
     validateTerminalActivityToken(terminalId, token) {

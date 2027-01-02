@@ -174,7 +174,7 @@ describe("OMP MCP host tools", () => {
           content: [
             {
               type: "text",
-              text: '{"runtime":"runtime","agent":"agent-123","precedence":"server"}',
+              text: '{"runtime":"runtime","agent":"agent-123","hexu":"agent-123","precedence":"server"}',
             },
           ],
         },

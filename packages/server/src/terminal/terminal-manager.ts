@@ -15,6 +15,7 @@ import { TerminalIdInUseError } from "./terminal-id-in-use-error.js";
 import { type CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { randomBytes } from "node:crypto";
 import { resolve, sep } from "node:path";
+import { stripAgentIdentityEnv } from "../server/paseo-env.js";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
@@ -465,7 +466,7 @@ export function createTerminalManager(
 
     registerCwdEnv(options: { cwd: string; env: Record<string, string> }): void {
       assertAbsolutePath(options.cwd);
-      defaultEnvByRootCwd.set(resolve(options.cwd), { ...options.env });
+      defaultEnvByRootCwd.set(resolve(options.cwd), stripAgentIdentityEnv(options.env));
     },
 
     validateTerminalActivityToken(

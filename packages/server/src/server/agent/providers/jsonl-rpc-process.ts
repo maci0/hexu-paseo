@@ -28,7 +28,7 @@ export interface JsonlRpcLaunch {
   command: string;
   args: string[];
   cwd: string;
-  env?: Record<string, string>;
+  env: Record<string, string>;
   /** Start the process as `[...wrap, command, ...args]`. */
   wrap?: readonly [string, ...string[]];
 }
@@ -80,7 +80,9 @@ function spawnJsonlRpcProcess(launch: JsonlRpcLaunch): ChildProcessWithoutNullSt
   const child = spawnProcess(launch.command, launch.args, {
     wrap: launch.wrap,
     cwd: launch.cwd,
-    envOverlay: launch.env,
+    // Both runtimes already resolved the complete provider environment. An
+    // overlay here would restore the daemon's caller on an unowned launch.
+    baseEnv: launch.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
   assertChildWithPipes(child);

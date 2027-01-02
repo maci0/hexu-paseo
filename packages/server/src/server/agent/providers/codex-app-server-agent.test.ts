@@ -704,11 +704,13 @@ test.each(["create", "resume"] as const)(
     const appServer = createFakeCodexAppServer();
     const processPort = createFakeCodexAppServerProcess(() => appServer.child);
     let spawnArgs: string[] | undefined;
+    let spawnEnv: NodeJS.ProcessEnv | undefined;
     const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
       appServerProcess: {
         ...processPort,
-        spawn: ({ args }) => {
+        spawn: ({ args, options }) => {
           spawnArgs = args;
+          spawnEnv = options.baseEnv;
           return appServer.child;
         },
       },
@@ -720,7 +722,10 @@ test.each(["create", "resume"] as const)(
     internals.goalsEnabledPromise = Promise.resolve(false);
     internals.autoReviewEnabledPromise = Promise.resolve(false);
     const agentId = "00000000-0000-4000-8000-000000000301";
-    const launchContext = { agentId, env: { PASEO_AGENT_ID: agentId } };
+    const launchContext =
+      operation === "create"
+        ? { agentId, env: { PASEO_AGENT_ID: "parent", HEXU_AGENT_ID: "parent" } }
+        : { env: { PASEO_AGENT_ID: agentId } };
     const session =
       operation === "create"
         ? await provider.createSession(createConfig(), launchContext)
@@ -730,10 +735,13 @@ test.each(["create", "resume"] as const)(
             launchContext,
           );
     try {
+      expect(spawnEnv).toMatchObject({ PASEO_AGENT_ID: agentId, HEXU_AGENT_ID: agentId });
       expect(spawnArgs).toEqual([
         "app-server",
         "-c",
         `shell_environment_policy.set.PASEO_AGENT_ID="${agentId}"`,
+        "-c",
+        `shell_environment_policy.set.HEXU_AGENT_ID="${agentId}"`,
       ]);
     } finally {
       await session.close();
@@ -6895,6 +6903,7 @@ process.stdin.on("data", (chunk) => {
       {
         env: {
           PASEO_AGENT_ID: "runtime-value",
+          HEXU_AGENT_ID: "obsolete",
           PASEO_TEST_FLAG: "runtime-test-value",
         },
       },
@@ -6902,6 +6911,7 @@ process.stdin.on("data", (chunk) => {
     );
 
     expect(env.PASEO_AGENT_ID).toBe(launchContext.env?.PASEO_AGENT_ID);
+    expect(env.HEXU_AGENT_ID).toBe(launchContext.env?.PASEO_AGENT_ID);
     expect(env.PASEO_TEST_FLAG).toBe(launchContext.env?.PASEO_TEST_FLAG);
   });
 

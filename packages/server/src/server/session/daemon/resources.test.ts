@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { describe, expect, it } from "vitest";
 import {
   collectHostResourcesSnapshot,
@@ -10,6 +12,7 @@ import {
   parseMacPsOutput,
   parseMacSwapUsage,
   parseNetDevText,
+  parseProcessOwner,
   parsePsiText,
   parseSsTcpOutput,
 } from "./resources.js";
@@ -120,6 +123,50 @@ describe("daemon host resources collector", () => {
     const ports = parseLsofListeningPorts("p200\nn*:3000\nn127.0.0.1:8080\np201\nn[::1]:5173\n");
     expect(ports.get(200)).toEqual([3000, 8080]);
     expect(ports.get(201)).toEqual([5173]);
+  });
+
+  it.each([
+    ["PASEO_AGENT_ID=a"],
+    ["HEXU_AGENT_ID=a"],
+    ["HEXU_AGENT_ID=a PASEO_AGENT_ID=a"],
+    ["PASEO_AGENT_ID=a HEXU_AGENT_ID=parent"],
+    ["HEXU_AGENT_ID=parent PASEO_AGENT_ID=a"],
+    ["PASEO_AGENT_ID= HEXU_AGENT_ID=a"],
+  ])("resolves one owner on both platforms for %s", (identity) => {
+    const env = identity + " PASEO_WORKSPACE_ID=w PASEO_AGENT_CWD=/repo";
+    const expected = { ownerKind: "agent", ownerId: "a", ownerWorkspace: "w", ownerCwd: "/repo" };
+    expect(parseProcessOwner(env.split(" "))).toEqual(expected);
+    const row = `42 shell ${env}\n`;
+    expect([...parseMacPsEnvOutput(row + row)]).toEqual([[42, expected]]);
+  });
+
+  it("ignores empty aliases and preserves terminal and script owners", () => {
+    expect(parseProcessOwner(["HEXU_AGENT_ID=", "PASEO_AGENT_ID= "])).toBeNull();
+    expect(parseProcessOwner(["HEXU_AGENT_ID=", "PASEO_TERMINAL_ID=t"])).toMatchObject({
+      ownerKind: "terminal",
+      ownerId: "t",
+    });
+    expect(parseProcessOwner(["PASEO_SCRIPTNAME=dev"])).toMatchObject({
+      ownerKind: "script",
+      ownerName: "dev",
+    });
+  });
+
+  it.runIf(process.platform === "linux")("samples a dual-labelled child exactly once", async () => {
+    const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+      env: { ...process.env, PASEO_AGENT_ID: "dual", HEXU_AGENT_ID: "dual" },
+    });
+    try {
+      await once(child, "spawn");
+      const snap = await collectHostResourcesSnapshot(false);
+      expect(snap.backendId).toBe("paseo");
+      expect(snap.processes.filter((row) => row.pid === child.pid)).toMatchObject([
+        { ownerKind: "agent", ownerId: "dual" },
+      ]);
+      expect(snap.processes.find((row) => row.pid === process.pid)?.ownerKind).toBe("paseo");
+    } finally {
+      child.stdin.end();
+    }
   });
 
   it("collects a live on-demand snapshot with host cores, memory, and mounts", async () => {

@@ -5,7 +5,10 @@ import {
   findInstalledExecutable,
 } from "../../executable-resolution/executable-resolution.js";
 import {
+  AGENT_IDENTITY_ENV_KEYS,
+  agentIdEnv,
   createExternalProcessEnv,
+  stripAgentIdentityEnv,
   type ProcessEnvRecord,
   type ExternalProcessEnv,
 } from "../paseo-env.js";
@@ -192,7 +195,7 @@ export function resolveShellEnv(): Record<string, string> {
   if (cachedShellEnv) {
     return cachedShellEnv;
   }
-  cachedShellEnv = { ...process.env } as Record<string, string>;
+  cachedShellEnv = stripAgentIdentityEnv(process.env);
   return cachedShellEnv;
 }
 
@@ -327,22 +330,20 @@ function applyLoopbackNoProxy(
   }
 }
 
-function collectProviderEnvOverlays(
-  runtimeSettings: ProviderRuntimeSettings | undefined,
-  overlays: Array<ProcessEnvRecord | undefined>,
-): ProcessEnvRecord[] {
-  return [runtimeSettings?.env, ...overlays].filter(
-    (overlay): overlay is ProcessEnvRecord => !!overlay,
-  );
-}
-
 export function createProviderEnvSpec(options: ProviderEnvOptions = {}): ProviderEnvSpec {
-  const overlays = collectProviderEnvOverlays(options.runtimeSettings, options.overlays ?? []);
   const envOverlay: ProcessEnvRecord = {};
   for (const key of options.runtimeSettings?.unsetEnv ?? []) {
     envOverlay[key] = undefined;
   }
-  Object.assign(envOverlay, ...overlays);
+  // Clear inherited identity before applying session overlays. The spawn path
+  // can still merge the result with process.env, so use explicit unsets.
+  Object.assign(envOverlay, stripAgentIdentityEnv(options.runtimeSettings?.env, options));
+  for (const key of AGENT_IDENTITY_ENV_KEYS) {
+    envOverlay[key] = undefined;
+  }
+  Object.assign(envOverlay, ...(options.overlays ?? []));
+  // Legacy launch contexts may only carry the native ID.
+  if (envOverlay.PASEO_AGENT_ID) Object.assign(envOverlay, agentIdEnv(envOverlay.PASEO_AGENT_ID));
   for (const key of PARENT_SESSION_ENV_VARS) {
     envOverlay[key] = undefined;
   }

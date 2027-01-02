@@ -4768,6 +4768,7 @@ describe("PiRpcAgentClient", () => {
       env: {
         PI_CODING_AGENT_DIR: agentDir,
         PASEO_AGENT_ID: "agent-1",
+        HEXU_AGENT_ID: "agent-1",
         PASEO_AGENT_CWD: "/tmp/paseo-pi-rpc-test",
         PASEO_WORKSPACE_ID: "ws-1",
       },
@@ -4780,6 +4781,7 @@ describe("PiRpcAgentClient", () => {
       env: {
         PI_CODING_AGENT_DIR: agentDir,
         PASEO_AGENT_ID: "agent-2",
+        HEXU_AGENT_ID: "agent-2",
         PASEO_AGENT_CWD: "/tmp/other-agent-cwd-value",
         PASEO_WORKSPACE_ID: "ws-2",
       },
@@ -4797,6 +4799,7 @@ describe("PiRpcAgentClient", () => {
         env: {
           PI_CODING_AGENT_DIR: agentDir,
           PASEO_AGENT_ID: "agent-3",
+          HEXU_AGENT_ID: "agent-3",
           PASEO_AGENT_CWD: "/tmp/paseo-pi-rpc-test",
           PASEO_WORKSPACE_ID: "ws-3",
         },

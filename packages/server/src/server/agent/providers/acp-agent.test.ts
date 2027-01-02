@@ -840,13 +840,18 @@ describe("ACPAgentSession terminal tools", () => {
 
     const readLaunchIdentityArgs = [
       "-e",
-      "process.stdout.write(JSON.stringify({ id: process.env.PASEO_AGENT_ID ?? null, cwd: process.env.PASEO_AGENT_CWD ?? null, extra: process.env.PASEO_TEST_EXTRA ?? null }))",
+      "process.stdout.write(JSON.stringify({ id: process.env.PASEO_AGENT_ID ?? null, hexu: process.env.HEXU_AGENT_ID ?? null, cwd: process.env.PASEO_AGENT_CWD ?? null, extra: process.env.PASEO_TEST_EXTRA ?? null }))",
     ];
 
     async function readLaunchIdentity(
       session: ACPAgentSession,
       params: Partial<CreateTerminalRequest> = {},
-    ): Promise<{ id: string | null; cwd: string | null; extra: string | null }> {
+    ): Promise<{
+      id: string | null;
+      hexu: string | null;
+      cwd: string | null;
+      extra: string | null;
+    }> {
       const terminal = await session.createTerminal({
         sessionId: "session-1",
         command: process.execPath,
@@ -878,6 +883,7 @@ describe("ACPAgentSession terminal tools", () => {
 
       await expect(readLaunchIdentity(session)).resolves.toMatchObject({
         id: "agent-1",
+        hexu: "agent-1",
         cwd: "/repo",
       });
     });
@@ -885,6 +891,7 @@ describe("ACPAgentSession terminal tools", () => {
     test("prefers the agent's identity over the daemon's own environment", async () => {
       // A daemon started from inside another Paseo agent carries that agent's id.
       vi.stubEnv("PASEO_AGENT_ID", "daemon-host-agent");
+      vi.stubEnv("HEXU_AGENT_ID", "parent");
       vi.stubEnv("PASEO_AGENT_CWD", "/elsewhere");
       const session = createSession({
         launchEnv: {
@@ -895,6 +902,7 @@ describe("ACPAgentSession terminal tools", () => {
 
       await expect(readLaunchIdentity(session)).resolves.toMatchObject({
         id: "agent-1",
+        hexu: "agent-1",
         cwd: "/repo",
       });
     });
@@ -909,9 +917,13 @@ describe("ACPAgentSession terminal tools", () => {
 
       await expect(
         readLaunchIdentity(session, {
-          env: [{ name: "PASEO_TEST_EXTRA", value: "from-request" }],
+          env: [
+            { name: "PASEO_TEST_EXTRA", value: "from-request" },
+            { name: "HEXU_AGENT_ID", value: "parent" },
+            { name: "PASEO_AGENT_ID", value: "parent" },
+          ],
         }),
-      ).resolves.toMatchObject({ id: "agent-1", extra: "from-request" });
+      ).resolves.toMatchObject({ id: "agent-1", hexu: "agent-1", extra: "from-request" });
     });
 
     test("carries the agent's identity into single-string shell commands", async () => {
@@ -931,6 +943,7 @@ describe("ACPAgentSession terminal tools", () => {
         expect.objectContaining({
           envOverlay: expect.objectContaining({
             PASEO_AGENT_ID: "agent-1",
+            HEXU_AGENT_ID: "agent-1",
             BASH_ENV: undefined,
           }),
         }),

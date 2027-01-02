@@ -18,7 +18,7 @@ import {
   windowsCommandLine,
   windowsCommandShell,
 } from "@getpaseo/plugin/internal/windows-command";
-import { createExternalProcessEnv } from "../server/paseo-env.js";
+import { createExternalProcessEnv, stripAgentIdentityEnv } from "../server/paseo-env.js";
 import {
   resolveExternalProcessPath,
   resolvePaseoCliBinDir,
@@ -391,11 +391,11 @@ export function buildTerminalEnvironment(
       ? {}
       : { COLORFGBG: resolveTerminalPalette(input.defaultColors).colorFgBg }),
   };
-  const baseEnv: Record<string, string> = createExternalProcessEnv(
-    input.baseEnv ?? process.env,
-    input.env,
-    terminalOverrides,
+  // Workspace terminals have their own owner, even if their daemon ran inside an agent.
+  const baseEnv = stripAgentIdentityEnv(
+    createExternalProcessEnv(input.baseEnv ?? process.env, input.env, terminalOverrides),
   );
+  if (input.env.PASEO_WORKSPACE_ID) baseEnv.PASEO_WORKSPACE_ID = input.env.PASEO_WORKSPACE_ID;
   const envWithAgentHooks = prependPaseoCliToPath(
     baseEnv,
     input.paseoCliBinDir === undefined ? resolvePaseoCliBinDir() : input.paseoCliBinDir,

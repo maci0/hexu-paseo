@@ -395,6 +395,7 @@ describe("stripAgentIdentityEnv", () => {
     const input = {
       HOME: "/home/alice",
       PASEO_AGENT_ID: "agent-1",
+      HEXU_AGENT_ID: "agent-1",
       PASEO_AGENT_CWD: "/repo",
       PASEO_WORKSPACE_ID: "ws-1",
       PASEO_CUSTOM: "keep",
@@ -412,6 +413,7 @@ describe("stripAgentIdentityEnv", () => {
         {
           HOME: "C:\\Users\\alice",
           paseo_agent_id: "agent-1",
+          Hexu_Agent_Id: "agent-1",
           Paseo_Agent_Cwd: "C:\\repo",
           PASEO_WORKSPACE_ID: "ws-1",
         },

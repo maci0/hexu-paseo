@@ -3609,6 +3609,7 @@ describe("plugin provider launch and status", () => {
           env: {
             HOME: "/session-home",
             PASEO_AGENT_ID: "agent-1",
+            HEXU_AGENT_ID: "agent-1",
             PASEO_AGENT_CWD: "/workspace",
             PASEO_WORKSPACE_ID: "ws-1",
           },
@@ -3620,6 +3621,7 @@ describe("plugin provider launch and status", () => {
           env: {
             HOME: "/session-home",
             PASEO_AGENT_ID: "agent-1",
+            HEXU_AGENT_ID: "agent-1",
             PASEO_AGENT_CWD: "/workspace",
             PASEO_WORKSPACE_ID: "ws-1",
           },
@@ -3634,9 +3636,11 @@ describe("plugin provider launch and status", () => {
         sessionKey: expect.any(String),
       });
       expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.env).not.toHaveProperty("HEXU_AGENT_ID");
       expect(usageSession?.env).not.toHaveProperty("PASEO_AGENT_CWD");
       expect(usageSession?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
       expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_ID");
+      expect(usageSession?.launch?.env).not.toHaveProperty("HEXU_AGENT_ID");
       expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_AGENT_CWD");
       expect(usageSession?.launch?.env).not.toHaveProperty("PASEO_WORKSPACE_ID");
       await session.close();

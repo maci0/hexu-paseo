@@ -5159,7 +5159,7 @@ describe("OpenCode provider subagent contract", () => {
     });
     const parent = await client.createSession(
       { provider: "opencode", cwd: "/workspace/repo" },
-      { env: { PASEO_AGENT_ID: "parent-agent" } },
+      { env: { PASEO_AGENT_ID: "parent-agent", HEXU_AGENT_ID: "parent-agent" } },
     );
 
     parentClient.emitEvent({
@@ -5183,7 +5183,7 @@ describe("OpenCode provider subagent contract", () => {
         metadata: { cwd: "/workspace/repo" },
       },
       undefined,
-      { env: { PASEO_AGENT_ID: "child-agent" } },
+      { env: { PASEO_AGENT_ID: "child-agent", HEXU_AGENT_ID: "child-agent" } },
     );
     return { runtime, provider: client, parent, child, childClient };
   }

@@ -111,6 +111,7 @@ export function stripLinuxDesktopRuntimeEnv(
 
 export const AGENT_IDENTITY_ENV = {
   agentId: "PASEO_AGENT_ID",
+  hexuAgentId: "HEXU_AGENT_ID",
   agentCwd: "PASEO_AGENT_CWD",
   workspaceId: "PASEO_WORKSPACE_ID",
 } as const;
@@ -119,16 +120,23 @@ export const AGENT_IDENTITY_ENV_KEYS: ReadonlySet<string> = new Set(
   Object.values(AGENT_IDENTITY_ENV),
 );
 
+export function agentIdEnv(agentId: string) {
+  return {
+    [AGENT_IDENTITY_ENV.agentId]: agentId,
+    [AGENT_IDENTITY_ENV.hexuAgentId]: agentId,
+  };
+}
+
 /** Remove per-agent Paseo identity variables before sharing a launch env outside that agent. */
 export function stripAgentIdentityEnv(
-  env: Readonly<Record<string, string>>,
+  env: Readonly<ProcessEnvRecord> = {},
   options?: { platform?: NodeJS.Platform },
 ): Record<string, string> {
   const caseInsensitive = (options?.platform ?? process.platform) === "win32";
   const next: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
     const normalized = caseInsensitive ? key.toUpperCase() : key;
-    if (!AGENT_IDENTITY_ENV_KEYS.has(normalized)) {
+    if (value !== undefined && !AGENT_IDENTITY_ENV_KEYS.has(normalized)) {
       next[key] = value;
     }
   }

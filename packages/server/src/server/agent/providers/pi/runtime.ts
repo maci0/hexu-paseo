@@ -1,3 +1,4 @@
+import { stripAgentIdentityEnv } from "../../../paseo-env.js";
 import type { PiTranscript } from "./transcript.js";
 import type {
   PiModel,
@@ -102,7 +103,7 @@ export function buildPiLaunch(input: {
     env:
       input.runtimeSettings?.env || input.session.env
         ? {
-            ...input.runtimeSettings?.env,
+            ...stripAgentIdentityEnv(input.runtimeSettings?.env),
             ...input.session.env,
           }
         : undefined,

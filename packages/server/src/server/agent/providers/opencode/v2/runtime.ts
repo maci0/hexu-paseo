@@ -1,3 +1,4 @@
+import { stripAgentIdentityEnv } from "../../../../paseo-env.js";
 import { decorateOpenCodeV2Env, materializeOpenCodeV2Plugin } from "../bridge.js";
 import { resolvePaseoHome } from "../../../../paseo-home.js";
 import { OpenCode } from "@opencode/client";
@@ -325,7 +326,7 @@ export class V2Runtime {
     const password = randomBytes(32).toString("base64url");
     const configured = {
       ...inheritedLaunchEnv(shell),
-      ...settings?.env,
+      ...stripAgentIdentityEnv(settings?.env),
       ...dedicated?.env,
     };
     const bridge = this.options.bridge;

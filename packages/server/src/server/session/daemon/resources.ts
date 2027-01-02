@@ -90,6 +90,7 @@ export interface ResourceWorkspaceCgroup {
 }
 
 export interface ResourcesSnapshot {
+  backendId: "paseo";
   hostname: string;
   platform: string;
   sampledAtMs: number;
@@ -368,26 +369,8 @@ export function parseMacIoregGpu(text: string): ResourceGpu[] {
   return gpus;
 }
 
-export function parseMacPsEnvOutput(text: string): Map<
-  number,
-  {
-    ownerKind: "agent" | "terminal" | "script" | "paseo";
-    ownerId?: string;
-    ownerCwd?: string;
-    ownerWorkspace?: string;
-    ownerName?: string;
-  }
-> {
-  const out = new Map<
-    number,
-    {
-      ownerKind: "agent" | "terminal" | "script" | "paseo";
-      ownerId?: string;
-      ownerCwd?: string;
-      ownerWorkspace?: string;
-      ownerName?: string;
-    }
-  >();
+export function parseMacPsEnvOutput(text: string): Map<number, ProcOwner> {
+  const out = new Map<number, ProcOwner>();
   for (const line of text.split("\n")) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -395,42 +378,8 @@ export function parseMacPsEnvOutput(text: string): Map<
     if (sp <= 0) continue;
     const pid = Number(trimmed.slice(0, sp));
     if (!Number.isFinite(pid) || pid <= 0) continue;
-    const rest = trimmed.slice(sp + 1);
-    let agentId: string | undefined;
-    let agentCwd: string | undefined;
-    let terminalId: string | undefined;
-    let scriptName: string | undefined;
-    let workspaceId: string | undefined;
-    for (const tok of rest.split(/\s+/)) {
-      if (tok.startsWith("PASEO_AGENT_ID=")) agentId = tok.slice("PASEO_AGENT_ID=".length);
-      else if (tok.startsWith("PASEO_AGENT_CWD=")) agentCwd = tok.slice("PASEO_AGENT_CWD=".length);
-      else if (tok.startsWith("PASEO_TERMINAL_ID="))
-        terminalId = tok.slice("PASEO_TERMINAL_ID=".length);
-      else if (tok.startsWith("PASEO_SCRIPT_NAME="))
-        scriptName = tok.slice("PASEO_SCRIPT_NAME=".length);
-      else if (tok.startsWith("PASEO_WORKSPACE_ID="))
-        workspaceId = tok.slice("PASEO_WORKSPACE_ID=".length);
-    }
-    if (agentId) {
-      out.set(pid, {
-        ownerKind: "agent",
-        ownerId: agentId,
-        ownerCwd: agentCwd,
-        ownerWorkspace: workspaceId,
-      });
-    } else if (scriptName) {
-      out.set(pid, {
-        ownerKind: "script",
-        ownerName: scriptName,
-        ownerWorkspace: workspaceId,
-      });
-    } else if (terminalId) {
-      out.set(pid, {
-        ownerKind: "terminal",
-        ownerId: terminalId,
-        ownerWorkspace: workspaceId,
-      });
-    }
+    const owner = parseProcessOwner(trimmed.slice(sp + 1).split(/\s+/));
+    if (owner) out.set(pid, owner);
   }
   return out;
 }
@@ -802,29 +751,30 @@ function parseProcStat(pid: number, text: string): RawProcEntry | null {
   };
 }
 
-function parseOwnerFromEnv(envBuf: Buffer): {
-  ownerKind: "agent" | "terminal" | "script" | "paseo";
-  ownerId?: string;
-  ownerCwd?: string;
-  ownerWorkspace?: string;
-  ownerName?: string;
-} | null {
-  const text = envBuf.toString("utf8");
-  let agentId: string | undefined;
+// The collector supplies the backend and host. Process env can name only a native
+// owner within this source. A legacy child can replace just its native ID and
+// still inherit an older Hexu alias, so prefer the native value in either order.
+export function parseProcessOwner(entries: string[]): ProcOwner | null {
+  let paseoId: string | undefined;
+  let hexuId: string | undefined;
   let agentCwd: string | undefined;
   let terminalId: string | undefined;
   let scriptName: string | undefined;
   let workspaceId: string | undefined;
-  for (const part of text.split("\0")) {
-    if (part.startsWith("PASEO_AGENT_ID=")) agentId = part.slice("PASEO_AGENT_ID=".length);
+  for (const part of entries) {
+    if (part.startsWith("PASEO_AGENT_ID=")) paseoId = part.slice("PASEO_AGENT_ID=".length).trim();
+    else if (part.startsWith("HEXU_AGENT_ID=")) hexuId = part.slice("HEXU_AGENT_ID=".length).trim();
     else if (part.startsWith("PASEO_AGENT_CWD=")) agentCwd = part.slice("PASEO_AGENT_CWD=".length);
     else if (part.startsWith("PASEO_TERMINAL_ID="))
       terminalId = part.slice("PASEO_TERMINAL_ID=".length);
+    else if (part.startsWith("PASEO_SCRIPTNAME="))
+      scriptName = part.slice("PASEO_SCRIPTNAME=".length);
     else if (part.startsWith("PASEO_SCRIPT_NAME="))
       scriptName = part.slice("PASEO_SCRIPT_NAME=".length);
     else if (part.startsWith("PASEO_WORKSPACE_ID="))
       workspaceId = part.slice("PASEO_WORKSPACE_ID=".length);
   }
+  const agentId = paseoId || hexuId;
   if (agentId) {
     return {
       ownerKind: "agent",
@@ -1133,8 +1083,13 @@ async function resolveLinuxOwners(
   const ownerByPid = new Map<number, ProcOwner>();
   await Promise.all(
     Array.from(rawByPid.keys()).map(async (pid) => {
+      if (pid === process.pid) {
+        ownerByPid.set(pid, { ownerKind: "paseo" });
+        return;
+      }
       try {
-        const owner = parseOwnerFromEnv(await fs.readFile(`/proc/${pid}/environ`));
+        const env = await fs.readFile(`/proc/${pid}/environ`, "utf8");
+        const owner = parseProcessOwner(env.split("\0"));
         if (owner) {
           ownerByPid.set(pid, owner);
           return;
@@ -1147,10 +1102,10 @@ async function resolveLinuxOwners(
   );
 
   for (const pid of ownerByPid.keys()) {
-    if (ownerByPid.get(pid)?.ownerKind !== "paseo") continue;
+    if (pid === process.pid || ownerByPid.get(pid)?.ownerKind !== "paseo") continue;
     let cur = rawByPid.get(pid)?.parent;
     let hops = 0;
-    while (cur && hops < 32) {
+    while (cur && cur !== process.pid && hops < 32) {
       const parentOwner = ownerByPid.get(cur);
       if (parentOwner && parentOwner.ownerKind !== "paseo") {
         ownerByPid.set(pid, parentOwner);
@@ -1286,7 +1241,7 @@ function collectMacProcesses(
   const ownerFor = (pid: number): ProcOwner => {
     let cur: number | undefined = pid;
     let hops = 0;
-    while (cur && hops < 32) {
+    while (cur && cur !== process.pid && hops < 32) {
       const own = envOwners.get(cur);
       if (own) return own;
       cur = byPid.get(cur)?.parent;
@@ -1521,6 +1476,7 @@ async function collectNonLinuxSnapshot(
   };
 
   return {
+    backendId: "paseo",
     hostname,
     platform,
     sampledAtMs: nowMs,
@@ -1750,6 +1706,7 @@ async function collectLinuxSnapshot(
   };
 
   return {
+    backendId: "paseo",
     hostname,
     platform: "linux",
     sampledAtMs: nowMs,

@@ -18,6 +18,7 @@ server.registerTool(
             text: JSON.stringify({
               runtime: process.env.OMP_MCP_RUNTIME_ENV,
               agent: process.env.PASEO_AGENT_ID,
+              hexu: process.env.HEXU_AGENT_ID,
               precedence: process.env.OMP_MCP_PRECEDENCE,
             }),
           },
