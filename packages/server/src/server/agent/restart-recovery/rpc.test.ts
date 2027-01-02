@@ -1,6 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -8,6 +6,7 @@ import { SessionAuthorization, OWNER_PERMISSIONS } from "../../authorization/ind
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import { parseStoredAgentRecord } from "../agent-storage.js";
 import { withHomeAgentStorage } from "../../test-utils/agent-storage.js";
+import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 import { createTestPaseoDaemon } from "../../test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 
@@ -43,7 +42,7 @@ describe("interrupted sessions RPC permissions and daemon flow", () => {
   });
 
   test("lists interrupted sessions headlessly, resolves across connected windows, and downgrades resumeOnStartup for stock clients", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "paseo-interrupted-rpc-"));
+    const root = await createTempDir("paseo-interrupted-rpc-", { cleanup: "manual" });
     const paseoHome = path.join(root, ".paseo");
     const now = new Date().toISOString();
     await withHomeAgentStorage(paseoHome, async (storage) => {
@@ -151,10 +150,8 @@ describe("interrupted sessions RPC permissions and daemon flow", () => {
         expect(resolved.batchId).toBeNull();
 
         await expect
-          .poll(() => updates.some((entry) => entry.batchId === null && entry.count === 0), {
-            timeout: 5_000,
-          })
-          .toBe(true);
+          .poll(() => updates, { timeout: 5_000 })
+          .toContainEqual({ batchId: null, count: 0 });
       } finally {
         off();
         await sub.release();
@@ -166,7 +163,7 @@ describe("interrupted sessions RPC permissions and daemon flow", () => {
     } finally {
       await Promise.allSettled([clientA.close(), clientB.close(), legacyClient.close()]);
       await handle.close();
-      await rm(root, { recursive: true, force: true });
+      await removeTempDir(root);
     }
   }, 30_000);
 });

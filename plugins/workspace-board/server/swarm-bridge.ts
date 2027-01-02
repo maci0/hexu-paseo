@@ -56,6 +56,10 @@ function trimmedString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function normalizeHandle(raw: string): string {
   return raw
     .toLowerCase()
@@ -151,34 +155,30 @@ interface ParsedMembersFile {
 }
 
 function parseMembersFile(raw: unknown): ParsedMembersFile | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const membersObj = record.members;
-  if (typeof membersObj !== "object" || membersObj === null || Array.isArray(membersObj)) {
-    return null;
-  }
+  if (!isRecord(raw)) return null;
+  const membersObj = raw.members;
+  if (!isRecord(membersObj)) return null;
   const entries: ParsedMembersFile["entries"] = [];
-  for (const [key, value] of Object.entries(membersObj as Record<string, unknown>)) {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) continue;
-    const item = value as Record<string, unknown>;
-    const conversationId = trimmedString(item.conversation_id);
+  for (const [key, value] of Object.entries(membersObj)) {
+    if (!isRecord(value)) continue;
+    const conversationId = trimmedString(value.conversation_id);
     if (!conversationId || !isSafeId(conversationId)) continue;
-    const name = trimmedString(item.name) ?? trimmedString(key);
+    const name = trimmedString(value.name) ?? trimmedString(key);
     if (!name) continue;
-    const role = trimmedString(item.role) ?? (name === "coordinator" ? "coordinator" : "worker");
+    const role = trimmedString(value.role) ?? (name === "coordinator" ? "coordinator" : "worker");
     const model = trimmedString(
-      item.model_display_name ?? item.applied_model ?? item.model ?? item.desired_model,
+      value.model_display_name ?? value.applied_model ?? value.model ?? value.desired_model,
     );
     entries.push({
       name,
       conversationId,
       role,
-      status: swarmMemberStatus(item),
+      status: swarmMemberStatus(value),
       ...(model ? { model } : {}),
     });
   }
   return {
-    title: trimmedString(record.title),
+    title: trimmedString(raw.title),
     entries,
   };
 }
@@ -191,31 +191,26 @@ interface ParsedPlanFile {
 }
 
 function parsePlanFile(raw: unknown): ParsedPlanFile | null {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
-  const record = raw as Record<string, unknown>;
-  const goal =
-    typeof record.goal === "object" && record.goal !== null && !Array.isArray(record.goal)
-      ? (record.goal as Record<string, unknown>)
-      : null;
+  if (!isRecord(raw)) return null;
+  const goal = isRecord(raw.goal) ? raw.goal : null;
   const tasks: Record<string, string> = {};
-  if (typeof record.tasks === "object" && record.tasks !== null && !Array.isArray(record.tasks)) {
-    for (const [name, task] of Object.entries(record.tasks as Record<string, unknown>)) {
+  if (isRecord(raw.tasks)) {
+    for (const [name, task] of Object.entries(raw.tasks)) {
       const cleanName = trimmedString(name);
       const cleanTask = trimmedString(task);
       if (cleanName && cleanTask) tasks[cleanName] = cleanTask;
     }
   }
   const threads: SwarmThreadInfo[] = [];
-  if (Array.isArray(record.threads)) {
-    for (const entry of record.threads) {
-      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-      const item = entry as Record<string, unknown>;
-      const id = trimmedString(item.id);
-      const title = trimmedString(item.title);
+  if (Array.isArray(raw.threads)) {
+    for (const entry of raw.threads) {
+      if (!isRecord(entry)) continue;
+      const id = trimmedString(entry.id);
+      const title = trimmedString(entry.title);
       if (!id || !title) continue;
-      const goalText = trimmedString(item.goal);
-      const threadTasks = Array.isArray(item.tasks)
-        ? item.tasks
+      const goalText = trimmedString(entry.goal);
+      const threadTasks = Array.isArray(entry.tasks)
+        ? entry.tasks
             .map((task) => trimmedString(task))
             .filter((task): task is string => Boolean(task))
         : [];
@@ -244,6 +239,170 @@ async function fileStamp(filePath: string): Promise<string> {
   }
 }
 
+function mapThreadsByWorker(threads: readonly SwarmThreadInfo[]): Map<string, string> {
+  const threadByWorker = new Map<string, string>();
+  for (const thread of threads) {
+    for (const worker of thread.tasks) {
+      threadByWorker.set(worker.toLowerCase(), thread.id);
+    }
+  }
+  return threadByWorker;
+}
+
+function buildSwarmMetadata(
+  swarmId: string,
+  coordinatorAgentId: string,
+  parsedMembers: ParsedMembersFile | null,
+  parsedPlan: ParsedPlanFile | null,
+): SwarmBoardMetadata {
+  return {
+    swarmId,
+    coordinatorAgentId,
+    ...(parsedMembers?.title ? { title: parsedMembers.title } : {}),
+    ...(parsedPlan?.goalTitle ? { goalTitle: parsedPlan.goalTitle } : {}),
+    ...(parsedPlan?.goalLine ? { goalLine: parsedPlan.goalLine } : {}),
+    threads: parsedPlan?.threads ?? [],
+  };
+}
+
+async function latestSwarmMtime(swarmDir: string): Promise<number> {
+  let mtimeMs = 0;
+  for (const name of ["board.jsonl", "members.json", "plan.json", "swarm.json"]) {
+    try {
+      const info = await stat(path.join(swarmDir, name));
+      if (info.mtimeMs > mtimeMs) mtimeMs = info.mtimeMs;
+    } catch {
+      // Optional file.
+    }
+  }
+  return mtimeMs;
+}
+
+interface SwarmRoster {
+  members: BoardMemberRecord[];
+  memberByHandle: Map<string, BoardMemberRecord>;
+}
+
+function buildSwarmRoster(
+  entries: ParsedMembersFile["entries"],
+  coordinator: WorkspaceAgentSummary,
+  tasks: Record<string, string>,
+): SwarmRoster {
+  const members: BoardMemberRecord[] = [];
+  const memberByHandle = new Map<string, BoardMemberRecord>();
+  for (const entry of entries) {
+    const isCoord = entry.role === "coordinator" || entry.name === "coordinator";
+    const handle = normalizeHandle(entry.name) || entry.conversationId;
+    const member: BoardMemberRecord = {
+      id: isCoord ? coordinator.id : entry.conversationId,
+      name: isCoord ? coordinator.title?.trim() || "Coordinator" : entry.name,
+      handle,
+      status: isCoord ? coordinator.status : entry.status,
+      role: entry.role,
+      ...(entry.model ? { model: entry.model } : {}),
+      ...(tasks[entry.name] ? { task: tasks[entry.name] } : {}),
+      swarmConversationId: entry.conversationId,
+      coordinatorAgentId: coordinator.id,
+    };
+    members.push(member);
+    memberByHandle.set(handle, member);
+    memberByHandle.set(entry.name.toLowerCase(), member);
+  }
+  return { members, memberByHandle };
+}
+
+function resolveRecipientIds(
+  addresses: readonly string[],
+  { members, memberByHandle }: SwarmRoster,
+  authorId: string | undefined,
+): Set<string> {
+  const recipientIds = new Set<string>();
+  for (const addr of addresses) {
+    const direct = addr === "all" ? undefined : memberByHandle.get(addr);
+    if (direct && direct.id !== authorId) {
+      recipientIds.add(direct.id);
+      continue;
+    }
+    for (const m of members) {
+      const addressed = addr === "all" || m.handle.replace(/-\d+$/, "") === addr;
+      if (addressed && m.id !== authorId) recipientIds.add(m.id);
+    }
+  }
+  return recipientIds;
+}
+
+function findSwarmThreadId(
+  agentName: string,
+  addresses: readonly string[],
+  threadByWorker: ReadonlyMap<string, string>,
+): string | undefined {
+  const authorThreadId = threadByWorker.get(agentName.toLowerCase());
+  if (authorThreadId) return authorThreadId;
+  for (const addr of addresses) {
+    const threadId = threadByWorker.get(addr);
+    if (threadId) return threadId;
+  }
+  return undefined;
+}
+
+async function readSwarmPosts(
+  boardPath: string,
+  roster: SwarmRoster,
+  threadByWorker: ReadonlyMap<string, string>,
+  swarmId: string,
+  fallbackIso: string,
+): Promise<Post[]> {
+  const posts: Post[] = [];
+  try {
+    const rawBoard = await readFile(boardPath, "utf8");
+    const lines = rawBoard.split(/\r?\n/);
+    let autoSeq = 0;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
+      if (!text) continue;
+      const rawSeq =
+        typeof parsed.seq === "number" && Number.isInteger(parsed.seq) && parsed.seq > 0
+          ? parsed.seq
+          : ++autoSeq;
+      if (rawSeq > autoSeq) autoSeq = rawSeq;
+
+      const agentName = trimmedString(parsed.agent) ?? "coordinator";
+      const member =
+        roster.memberByHandle.get(agentName.toLowerCase()) ??
+        roster.memberByHandle.get(normalizeHandle(agentName));
+      const addresses = leadingAddresses(text);
+      const recipientIds = resolveRecipientIds(addresses, roster, member?.id);
+
+      const kind = trimmedString(parsed.kind);
+      const swarmThreadId = findSwarmThreadId(agentName, addresses, threadByWorker);
+
+      posts.push({
+        id: SWARM_POST_ID_BASE + rawSeq,
+        time: normalizeSwarmTimestamp(parsed.time, fallbackIso),
+        author: member?.name ?? agentName,
+        agentId: member?.id ?? `swarm:${agentName}`,
+        recipients: [...recipientIds],
+        text,
+        ...(kind ? { kind } : {}),
+        swarmSeq: rawSeq,
+        swarmId,
+        ...(swarmThreadId ? { swarmThreadId } : {}),
+      });
+    }
+  } catch {
+    // Optional or not-yet-created board.jsonl.
+  }
+  return posts;
+}
+
 export class AntigravitySwarmBridge {
   private readonly cache = new Map<string, SwarmBoardSnapshot>();
 
@@ -269,6 +428,22 @@ export class AntigravitySwarmBridge {
     return null;
   }
 
+  private async findNewestSwarm(
+    agents: readonly WorkspaceAgentSummary[],
+    appDataDirs: readonly string[],
+  ): Promise<{ agent: WorkspaceAgentSummary; swarmDir: string } | null> {
+    let chosen: { agent: WorkspaceAgentSummary; swarmDir: string; mtimeMs: number } | null = null;
+    for (const agent of agents) {
+      const swarmDir = await this.findSwarmDir(agent.nativeSessionId!, appDataDirs);
+      if (!swarmDir) continue;
+      const mtimeMs = await latestSwarmMtime(swarmDir);
+      if (!chosen || mtimeMs > chosen.mtimeMs) {
+        chosen = { agent, swarmDir, mtimeMs };
+      }
+    }
+    return chosen;
+  }
+
   async readForWorkspace(
     agents: readonly WorkspaceAgentSummary[],
   ): Promise<SwarmBoardSnapshot | null> {
@@ -285,23 +460,7 @@ export class AntigravitySwarmBridge {
       this.extraAppDataDirs,
     );
 
-    let chosen: { agent: WorkspaceAgentSummary; swarmDir: string; mtimeMs: number } | null = null;
-    for (const agent of agyAgents) {
-      const swarmDir = await this.findSwarmDir(agent.nativeSessionId!, appDataDirs);
-      if (!swarmDir) continue;
-      let mtimeMs = 0;
-      for (const name of ["board.jsonl", "members.json", "plan.json", "swarm.json"]) {
-        try {
-          const info = await stat(path.join(swarmDir, name));
-          if (info.mtimeMs > mtimeMs) mtimeMs = info.mtimeMs;
-        } catch {
-          // Optional file.
-        }
-      }
-      if (!chosen || mtimeMs > chosen.mtimeMs) {
-        chosen = { agent, swarmDir, mtimeMs };
-      }
-    }
+    const chosen = await this.findNewestSwarm(agyAgents, appDataDirs);
     if (!chosen) return null;
 
     const { agent: coordinator, swarmDir } = chosen;
@@ -351,123 +510,16 @@ export class AntigravitySwarmBridge {
     }
 
     const tasks = parsedPlan?.tasks ?? {};
-    const threads = parsedPlan?.threads ?? [];
-    const threadByWorker = new Map<string, string>();
-    for (const thread of threads) {
-      for (const worker of thread.tasks) {
-        threadByWorker.set(worker.toLowerCase(), thread.id);
-      }
-    }
+    const threadByWorker = mapThreadsByWorker(parsedPlan?.threads ?? []);
 
-    const members: BoardMemberRecord[] = [];
-    const memberByHandle = new Map<string, BoardMemberRecord>();
-    for (const entry of parsedMembers?.entries ?? []) {
-      const isCoord = entry.role === "coordinator" || entry.name === "coordinator";
-      const handle = normalizeHandle(entry.name) || entry.conversationId;
-      const member: BoardMemberRecord = {
-        id: isCoord ? coordinator.id : entry.conversationId,
-        name: isCoord ? coordinator.title?.trim() || "Coordinator" : entry.name,
-        handle,
-        status: isCoord ? coordinator.status : entry.status,
-        role: entry.role,
-        ...(entry.model ? { model: entry.model } : {}),
-        ...(tasks[entry.name] ? { task: tasks[entry.name] } : {}),
-        swarmConversationId: entry.conversationId,
-        coordinatorAgentId: coordinator.id,
-      };
-      members.push(member);
-      memberByHandle.set(handle, member);
-      memberByHandle.set(entry.name.toLowerCase(), member);
-    }
-
-    const posts: Post[] = [];
-    try {
-      const rawBoard = await readFile(boardPath, "utf8");
-      const lines = rawBoard.split(/\r?\n/);
-      let autoSeq = 0;
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        let parsed: Record<string, unknown>;
-        try {
-          parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        } catch {
-          continue;
-        }
-        const text = typeof parsed.text === "string" ? parsed.text.trim() : "";
-        if (!text) continue;
-        const rawSeq =
-          typeof parsed.seq === "number" && Number.isInteger(parsed.seq) && parsed.seq > 0
-            ? parsed.seq
-            : ++autoSeq;
-        if (rawSeq > autoSeq) autoSeq = rawSeq;
-
-        const agentName = trimmedString(parsed.agent) ?? "coordinator";
-        const member =
-          memberByHandle.get(agentName.toLowerCase()) ??
-          memberByHandle.get(normalizeHandle(agentName));
-        const addresses = leadingAddresses(text);
-        const recipientIds = new Set<string>();
-        for (const addr of addresses) {
-          if (addr === "all") {
-            for (const m of members) {
-              if (m.id !== member?.id) recipientIds.add(m.id);
-            }
-          } else {
-            const direct = memberByHandle.get(addr);
-            if (direct && direct.id !== member?.id) {
-              recipientIds.add(direct.id);
-            } else {
-              for (const m of members) {
-                if (m.handle.replace(/-\d+$/, "") === addr && m.id !== member?.id) {
-                  recipientIds.add(m.id);
-                }
-              }
-            }
-          }
-        }
-
-        const kind = trimmedString(parsed.kind);
-        let swarmThreadId = threadByWorker.get(agentName.toLowerCase());
-        if (!swarmThreadId) {
-          for (const addr of addresses) {
-            const found = threadByWorker.get(addr);
-            if (found) {
-              swarmThreadId = found;
-              break;
-            }
-          }
-        }
-
-        posts.push({
-          id: SWARM_POST_ID_BASE + rawSeq,
-          time: normalizeSwarmTimestamp(parsed.time, fallbackIso),
-          author: member?.name ?? agentName,
-          agentId: member?.id ?? `swarm:${agentName}`,
-          recipients: [...recipientIds],
-          text,
-          ...(kind ? { kind } : {}),
-          swarmSeq: rawSeq,
-          swarmId,
-          ...(swarmThreadId ? { swarmThreadId } : {}),
-        });
-      }
-    } catch {
-      // Optional or not-yet-created board.jsonl.
-    }
+    const roster = buildSwarmRoster(parsedMembers?.entries ?? [], coordinator, tasks);
+    const posts = await readSwarmPosts(boardPath, roster, threadByWorker, swarmId, fallbackIso);
 
     const boundedPosts =
       posts.length > MAX_SWARM_POSTS ? posts.slice(posts.length - MAX_SWARM_POSTS) : posts;
     const snapshot: SwarmBoardSnapshot = {
-      metadata: {
-        swarmId,
-        coordinatorAgentId: coordinator.id,
-        ...(parsedMembers?.title ? { title: parsedMembers.title } : {}),
-        ...(parsedPlan?.goalTitle ? { goalTitle: parsedPlan.goalTitle } : {}),
-        ...(parsedPlan?.goalLine ? { goalLine: parsedPlan.goalLine } : {}),
-        threads,
-      },
-      members,
+      metadata: buildSwarmMetadata(swarmId, coordinator.id, parsedMembers, parsedPlan),
+      members: roster.members,
       posts: boundedPosts,
       stamp,
     };

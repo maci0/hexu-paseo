@@ -195,11 +195,11 @@ function extractRpcEffects(reply: unknown): RawRpcEffect[] {
   return out;
 }
 
-function extractMetadata(
+function extractScreens(
   pluginId: string,
   pluginName: string,
   probeReply: unknown,
-): BridgeMetadata {
+): BridgeScreenMeta[] {
   const screens: BridgeScreenMeta[] = [];
   const seenScreenIds = new Set<string>();
   const rawIdToNormalized = new Map<string, string>();
@@ -240,6 +240,14 @@ function extractMetadata(
     screens.push({ id, rawId: id, title: pluginName });
   }
 
+  return screens;
+}
+
+function extractCommands(
+  pluginName: string,
+  probeReply: unknown,
+  screenId: string,
+): BridgeCommandMeta[] {
   const commands: BridgeCommandMeta[] = [];
   const seenCommands = new Set<string>();
   if (isRecord(probeReply) && Array.isArray(probeReply.commands)) {
@@ -262,10 +270,21 @@ function extractMetadata(
         title,
         context,
         argumentHint,
-        screenId: screens[0]!.id,
+        screenId,
       });
     }
   }
+
+  return commands;
+}
+
+function extractMetadata(
+  pluginId: string,
+  pluginName: string,
+  probeReply: unknown,
+): BridgeMetadata {
+  const screens = extractScreens(pluginId, pluginName, probeReply);
+  const commands = extractCommands(pluginName, probeReply, screens[0]!.id);
 
   return {
     pluginId,

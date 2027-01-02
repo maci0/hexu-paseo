@@ -830,6 +830,12 @@ export class TerminalSessionController {
     }
 
     const cursor = session.getStreamCursor?.();
+    let streamPosition: { streamEpoch?: string; streamOffset?: number } = {};
+    if (resumeDelta) {
+      streamPosition = { streamEpoch: resumeDelta.epoch, streamOffset: resumeDelta.startOffset };
+    } else if (cursor) {
+      streamPosition = { streamEpoch: cursor.epoch };
+    }
     this.emit({
       type: "subscribe_terminal_response",
       payload: {
@@ -839,11 +845,7 @@ export class TerminalSessionController {
         error: null,
         requestId: msg.requestId,
         ...(msg.resume ? { resumed: resumeDelta !== null } : {}),
-        ...(resumeDelta
-          ? { streamEpoch: resumeDelta.epoch, streamOffset: resumeDelta.startOffset }
-          : cursor
-            ? { streamEpoch: cursor.epoch }
-            : {}),
+        ...streamPosition,
       },
     });
 

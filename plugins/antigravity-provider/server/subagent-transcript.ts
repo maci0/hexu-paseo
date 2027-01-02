@@ -575,6 +575,21 @@ function toSwarmAddedRecord(
   };
 }
 
+function swarmConversationIdMembers(
+  batch: z.infer<typeof swarmAddedBatchSchema>,
+): z.infer<typeof swarmAddedMemberSchema>[] {
+  const convIds = batch.conversation_ids;
+  if (!convIds) return [];
+  if (!Array.isArray(convIds)) {
+    return Object.entries(convIds).map(([name, id]) => ({ conversation_id: id, name }));
+  }
+  const baseName = trimmedString(batch.name);
+  return convIds.map((id, i) => {
+    const name = trimmedString(batch.names?.[i]) ?? (baseName ? `${baseName}-${i + 1}` : undefined);
+    return name ? { conversation_id: id, name } : { conversation_id: id };
+  });
+}
+
 export function parseSwarmAdded(content: string): SwarmAddedRecord[] {
   const jsonText = extractFirstJsonContainer(content);
   if (!jsonText) return [];
@@ -619,21 +634,8 @@ export function parseSwarmAdded(content: string): SwarmAddedRecord[] {
     }
     return results;
   }
-  const convIds = batch.data.conversation_ids;
-  if (Array.isArray(convIds)) {
-    const baseName = trimmedString(batch.data.name);
-    for (let i = 0; i < convIds.length; i += 1) {
-      const id = convIds[i]!;
-      const name =
-        trimmedString(batch.data.names?.[i]) ?? (baseName ? `${baseName}-${i + 1}` : undefined);
-      push(toSwarmAddedRecord({ conversation_id: id, ...(name ? { name } : {}) }, defaults));
-    }
-    return results;
-  }
-  if (convIds && typeof convIds === "object") {
-    for (const [name, id] of Object.entries(convIds)) {
-      push(toSwarmAddedRecord({ conversation_id: id, name }, defaults));
-    }
+  for (const entry of swarmConversationIdMembers(batch.data)) {
+    push(toSwarmAddedRecord(entry, defaults));
   }
   return results;
 }
@@ -676,6 +678,13 @@ export interface SwarmSwitchedRecord {
   model?: string;
 }
 
+function swarmEntryName(entry: unknown): string | undefined {
+  if (typeof entry === "object" && entry !== null) {
+    return trimmedString((entry as Record<string, unknown>).name);
+  }
+  return trimmedString(entry);
+}
+
 export function parseSwarmSwitched(content: string): SwarmSwitchedRecord | null {
   const jsonText = extractBraceJsonObject(content, 0);
   if (!jsonText) return null;
@@ -694,13 +703,8 @@ export function parseSwarmSwitched(content: string): SwarmSwitchedRecord | null 
     }
     if (Array.isArray(raw.members)) {
       for (const entry of raw.members) {
-        if (typeof entry === "string") {
-          const name = trimmedString(entry);
-          if (name && !names.includes(name)) names.push(name);
-        } else if (typeof entry === "object" && entry !== null) {
-          const name = trimmedString((entry as Record<string, unknown>).name);
-          if (name && !names.includes(name)) names.push(name);
-        }
+        const name = swarmEntryName(entry);
+        if (name && !names.includes(name)) names.push(name);
       }
     }
     return { names, ...(model ? { model } : {}) };
@@ -722,12 +726,7 @@ export function parseSwarmKilled(content: string): string[] | null {
       const list = raw[key];
       if (!Array.isArray(list)) continue;
       for (const entry of list) {
-        const name =
-          typeof entry === "string"
-            ? trimmedString(entry)
-            : typeof entry === "object" && entry !== null
-              ? trimmedString((entry as Record<string, unknown>).name)
-              : undefined;
+        const name = swarmEntryName(entry);
         if (name && !names.includes(name)) names.push(name);
       }
     }
@@ -765,6 +764,37 @@ export function formatSwarmSubtitle(params: {
   return parts.join(" · ");
 }
 
+function parseSwarmDiskMember(key: string, entry: unknown): SwarmMemberDiskRecord | null {
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return null;
+  const item = entry as Record<string, unknown>;
+  const conversationId = trimmedString(item.conversation_id);
+  if (!conversationId || !isSafeSessionId(conversationId)) return null;
+  const name = trimmedString(item.name) ?? trimmedString(key);
+  if (!name) return null;
+  const model = trimmedString(
+    item.model_display_name ?? item.applied_model ?? item.model ?? item.desired_model,
+  );
+  const workspace = trimmedString(item.workspace);
+  const role = trimmedString(item.role);
+  const phase = trimmedString(item.phase);
+  const desiredState = trimmedString(item.desired_state);
+  const wakeMode = trimmedString(item.wake_mode);
+  const addedBy = trimmedString(item.added_by);
+  const killed = item.killed === true || phase === "KILLED" || desiredState === "KILLED";
+  return {
+    name,
+    conversationId,
+    ...(role ? { role } : {}),
+    ...(model ? { model } : {}),
+    ...(workspace ? { workspace } : {}),
+    ...(phase ? { phase } : {}),
+    ...(desiredState ? { desiredState } : {}),
+    ...(wakeMode ? { wakeMode } : {}),
+    killed,
+    ...(addedBy ? { addedBy } : {}),
+  };
+}
+
 function parseSwarmMembersFileJson(raw: unknown): SwarmMembersDiskSnapshot | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -774,34 +804,8 @@ function parseSwarmMembersFileJson(raw: unknown): SwarmMembersDiskSnapshot | nul
   }
   const members: SwarmMemberDiskRecord[] = [];
   for (const [key, entry] of Object.entries(membersObj as Record<string, unknown>)) {
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
-    const item = entry as Record<string, unknown>;
-    const conversationId = trimmedString(item.conversation_id);
-    if (!conversationId || !isSafeSessionId(conversationId)) continue;
-    const name = trimmedString(item.name) ?? trimmedString(key);
-    if (!name) continue;
-    const model = trimmedString(
-      item.model_display_name ?? item.applied_model ?? item.model ?? item.desired_model,
-    );
-    const workspace = trimmedString(item.workspace);
-    const role = trimmedString(item.role);
-    const phase = trimmedString(item.phase);
-    const desiredState = trimmedString(item.desired_state);
-    const wakeMode = trimmedString(item.wake_mode);
-    const addedBy = trimmedString(item.added_by);
-    const killed = item.killed === true || phase === "KILLED" || desiredState === "KILLED";
-    members.push({
-      name,
-      conversationId,
-      ...(role ? { role } : {}),
-      ...(model ? { model } : {}),
-      ...(workspace ? { workspace } : {}),
-      ...(phase ? { phase } : {}),
-      ...(desiredState ? { desiredState } : {}),
-      ...(wakeMode ? { wakeMode } : {}),
-      killed,
-      ...(addedBy ? { addedBy } : {}),
-    });
+    const member = parseSwarmDiskMember(key, entry);
+    if (member) members.push(member);
   }
   const title = trimmedString(record.title);
   return { ...(title ? { title } : {}), members };

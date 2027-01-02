@@ -1,8 +1,8 @@
 import http from "node:http";
-import { mkdir, rmdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
-import { createTempDir } from "../../test-utils/temp-dir.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import {
   WasmLoopbackHttpController,
   createLoopbackHttpCaller,
@@ -351,8 +351,9 @@ describe("WasmLoopbackHttpController security and capability gating", () => {
     expect(serialized).not.toContain("aws-must-never-leak-to-wasm");
     expect(serialized).not.toContain("client-secret");
     expect(serialized).not.toContain("session=secret");
-    expect((seenGuestInput?.headers as Record<string, string>)["authorization"]).toBeUndefined();
-    expect((seenGuestInput?.headers as Record<string, string>)["x-custom-trace"]).toBe("trace-123");
+    const seenHeaders = seenGuestInput?.headers as Record<string, string> | undefined;
+    expect(seenHeaders?.["authorization"]).toBeUndefined();
+    expect(seenHeaders?.["x-custom-trace"]).toBe("trace-123");
   });
 
   test("fails closed with 503 when requireAuth is enabled but no host secret is configured", async () => {
@@ -764,7 +765,7 @@ test("warm standby starts its loopback plugin only after exact committed ownersh
     await expect(httpRequest({ port: pluginPort, method: "GET", path: "/" })).rejects.toMatchObject(
       { code: "ECONNREFUSED" },
     );
-    if (invalid === "directory") await rmdir(receiptPath);
+    if (invalid === "directory") await removeTempDir(receiptPath);
   }
   await writeFile(receiptPath, JSON.stringify(receipt));
   const response = await activate();

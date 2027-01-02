@@ -866,6 +866,15 @@ function useNewWorkspaceInitialContext({
   };
 }
 
+/** The projects this screen loads icons for. Picker rows that load their own icons are left out. */
+function selectIconProjects(input: {
+  loadPickerProjects: boolean;
+  projects: HostProjectListItem[];
+  selectedProject: HostProjectListItem | null;
+}): HostProjectListItem[] | HostProjectListItem | null {
+  return input.loadPickerProjects ? input.projects : input.selectedProject;
+}
+
 export function NewWorkspaceScreen({
   serverId,
   sourceDirectory: sourceDirectoryProp,
@@ -1023,7 +1032,11 @@ export function NewWorkspaceScreen({
     pickerOpen: projectPickerOpen,
   });
   const loadProjectIconsInRows = isWeb && !isCompact;
-  const iconProjects = projectPickerOpen && !loadProjectIconsInRows ? projects : selectedProject;
+  const iconProjects = selectIconProjects({
+    loadPickerProjects: projectPickerOpen && !loadProjectIconsInRows,
+    projects,
+    selectedProject,
+  });
   const projectIconTargets = useMemo(() => {
     if (Array.isArray(iconProjects)) {
       return buildNewWorkspaceProjectIconTargets(iconProjects, selectedServerId);

@@ -48,6 +48,7 @@ import {
   SwarmDiskStateReader,
   type SwarmLifecycleState,
   type SwarmMemberDiskRecord,
+  type SwarmStatusMember,
   trimmedString,
 } from "./subagent-transcript.js";
 import {
@@ -170,11 +171,33 @@ function toolSnapshotStatus(
   return "running";
 }
 
+function toolSnapshotError(
+  toolCall: AcpToolCallSnapshot,
+  status: AcpInvokeInvocation["status"],
+): JsonValue | null {
+  return status === "failed" ? (toolCall.output ?? { message: "Tool failed" }) : null;
+}
+
 function isNumberedGroupMember(memberName: string, baseName: string): boolean {
   const prefix = `${baseName}-`;
   if (!memberName.startsWith(prefix)) return false;
   const suffix = memberName.slice(prefix.length);
   return /^\d+$/.test(suffix);
+}
+
+function promptsMatch(
+  candidatePrompt: string,
+  argsPrompt: string,
+  allowBatchPrefix: boolean,
+): boolean {
+  const candidatePrefix = candidatePrompt.slice(0, 64);
+  const argsPrefix = argsPrompt.slice(0, 64);
+  return (
+    argsPrompt === candidatePrompt ||
+    argsPrompt.startsWith(candidatePrefix) ||
+    candidatePrompt.startsWith(argsPrefix) ||
+    (allowBatchPrefix && argsPrompt.includes(candidatePrefix))
+  );
 }
 
 function invokeMatchScore(
@@ -195,14 +218,7 @@ function invokeMatchScore(
   }
   if (args.typeName && candidate.typeName && candidate.typeName !== args.typeName) return 0;
   if (args.prompt && candidate.prompt) {
-    const candidatePrefix = candidate.prompt.slice(0, 64);
-    const argsPrefix = args.prompt.slice(0, 64);
-    const matchesPrompt =
-      args.prompt === candidate.prompt ||
-      args.prompt.startsWith(candidatePrefix) ||
-      candidate.prompt.startsWith(argsPrefix) ||
-      (allowBatchPrefix && args.prompt.includes(candidatePrefix));
-    if (!matchesPrompt) {
+    if (!promptsMatch(candidate.prompt, args.prompt, allowBatchPrefix)) {
       return 0;
     }
   }
@@ -220,6 +236,12 @@ function plannerTerminalState(lastPlannerStatus?: string): "completed" | "cancel
   if (lastPlannerStatus === "CANCELED") return "canceled";
   if (lastPlannerStatus === "ERROR") return "failed";
   return "completed";
+}
+
+function lifecycleSwarmState(lifecycle: ChildLifecycle): SwarmLifecycleState {
+  if (lifecycle.phase === "running") return "working";
+  if (lifecycle.phase === "closed") return "killed";
+  return "waiting";
 }
 
 function isOpenChild(child: ChildState): boolean {
@@ -311,14 +333,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       return;
     }
     if (toolCall.name === "swarm") {
-      const parsed = parseSwarmInput(toolCall.input);
-      if (parsed?.action === "add") {
-        this.recordSwarmAdd(toolCall);
-        return;
-      }
-      if (this.inReplay || toolCall.status !== "completed") return;
-      if (this.handledTerminalCalls.has(toolCall.id)) return;
-      if (this.handleSwarmAction(toolCall.input)) this.handledTerminalCalls.add(toolCall.id);
+      this.onSwarmToolCall(toolCall);
       return;
     }
     if (
@@ -340,6 +355,17 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     } else if (toolCall.name === "manage_subagents") {
       if (this.handleManageSubagents(toolCall.input)) this.handledTerminalCalls.add(toolCall.id);
     }
+  }
+
+  private onSwarmToolCall(toolCall: AcpToolCallSnapshot): void {
+    const parsed = parseSwarmInput(toolCall.input);
+    if (parsed?.action === "add") {
+      this.recordSwarmAdd(toolCall);
+      return;
+    }
+    if (this.inReplay || toolCall.status !== "completed") return;
+    if (this.handledTerminalCalls.has(toolCall.id)) return;
+    if (this.handleSwarmAction(toolCall.input)) this.handledTerminalCalls.add(toolCall.id);
   }
 
   onTurnEnd(outcome: { turnId: string; state: "completed" | "failed" | "canceled" }): void {
@@ -401,12 +427,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private recordSwarmAdd(toolCall: AcpToolCallSnapshot): void {
     const parsed = parseSwarmInput(toolCall.input);
-    const expectedCount =
-      parsed?.tasks && parsed.tasks.length > 0
-        ? parsed.tasks.length
-        : parsed?.n && parsed.n > 1
-          ? parsed.n
-          : 1;
+    let expectedCount = 1;
+    if (parsed?.tasks && parsed.tasks.length > 0) {
+      expectedCount = parsed.tasks.length;
+    } else if (parsed?.n && parsed.n > 1) {
+      expectedCount = parsed.n;
+    }
     this.recordSpawnInvocation(toolCall, toolCall.name ?? "swarm", true, {
       role: parsed?.name,
       typeName: "swarm",
@@ -432,7 +458,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   ): void {
     const existing = this.acpInvocations.get(toolCall.id);
     const status = toolSnapshotStatus(toolCall.status);
-    const error = status === "failed" ? (toolCall.output ?? { message: "Tool failed" }) : null;
+    const error = toolSnapshotError(toolCall, status);
     const invocation: AcpInvokeInvocation = {
       toolCallId: toolCall.id,
       rawName,
@@ -708,12 +734,12 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const hasOpenSwarmWorker = [...this.children.values()].some(
       (child) => child.swarmName !== undefined && isOpenChild(child),
     );
-    const desiredInterval =
-      hasRunningChild || hasPendingInvoke
-        ? POLL_INTERVAL_MS
-        : hasOpenSwarmWorker
-          ? SWARM_IDLE_POLL_INTERVAL_MS
-          : null;
+    let desiredInterval: number | null = null;
+    if (hasRunningChild || hasPendingInvoke) {
+      desiredInterval = POLL_INTERVAL_MS;
+    } else if (hasOpenSwarmWorker) {
+      desiredInterval = SWARM_IDLE_POLL_INTERVAL_MS;
+    }
     if (desiredInterval !== null) {
       if (this.pollIntervalMs !== desiredInterval) {
         this.stopPollingTimer();
@@ -1163,65 +1189,82 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
   }
 
+  private openCreatedSubagent(
+    { owner, childOwner, timestamp, emit }: StepContext,
+    pending: PendingTranscriptToolCall,
+    rawContent: string,
+  ): boolean {
+    if (!rawContent.includes(SUBAGENT_CREATED_MARKER)) return false;
+    const created = parseCreatedSubagent(rawContent);
+    if (!created) return false;
+    if (
+      !this.handleDiscoveredChild(owner, pending, created, { emit, timestamp }) &&
+      childOwner &&
+      emit
+    ) {
+      this.emitChildItem(
+        childOwner,
+        buildToolCallItem({
+          id: pending.callId,
+          name: pending.name,
+          status: "completed",
+          detail: {
+            type: "plain_text",
+            label: pending.name,
+            text: `Subagent ${created.conversationId} was not expanded`,
+          },
+        }),
+        timestamp,
+      );
+    }
+    return true;
+  }
+
+  private openAddedSwarmWorkers(
+    { owner, childOwner, timestamp, emit }: StepContext,
+    pending: PendingTranscriptToolCall,
+    rawContent: string,
+  ): boolean {
+    const addedList = parseSwarmAdded(rawContent);
+    if (addedList.length === 0) return false;
+    const expanded = this.handleDiscoveredSwarmWorkers(owner, pending, addedList, {
+      emit,
+      timestamp,
+    });
+    if (!expanded && childOwner && emit) {
+      const names = addedList.map((entry) => entry.name ?? entry.conversationId).join(", ");
+      this.emitChildItem(
+        childOwner,
+        buildToolCallItem({
+          id: pending.callId,
+          name: pending.name,
+          status: "completed",
+          detail: {
+            type: "plain_text",
+            label: pending.name,
+            text: `Swarm worker ${names} was not expanded`,
+          },
+        }),
+        timestamp,
+      );
+    }
+    return true;
+  }
+
   private async processGenericStep(ctx: StepContext): Promise<void> {
-    const { owner, childOwner, step, stepStatus, timestamp, emit } = ctx;
+    const { owner, childOwner, step, stepStatus, emit } = ctx;
     const pending = shiftPendingToolCall(owner);
     const rawContent = typeof step.content === "string" ? stripTimestampHeaders(step.content) : "";
     const outputText = rawContent.trim().length > 0 ? rawContent : undefined;
 
     const status = genericToolStatus(stepStatus);
-    if (pending?.isInvokeSubagent && rawContent.includes(SUBAGENT_CREATED_MARKER)) {
-      const created = parseCreatedSubagent(rawContent);
-      if (created) {
-        if (
-          !this.handleDiscoveredChild(owner, pending, created, { emit, timestamp }) &&
-          childOwner &&
-          emit
-        ) {
-          this.emitChildItem(
-            childOwner,
-            buildToolCallItem({
-              id: pending.callId,
-              name: pending.name,
-              status: "completed",
-              detail: {
-                type: "plain_text",
-                label: pending.name,
-                text: `Subagent ${created.conversationId} was not expanded`,
-              },
-            }),
-            timestamp,
-          );
-        }
-        return;
-      }
-    }
-    if (pending?.isSwarmAdd && status === "completed") {
-      const addedList = parseSwarmAdded(rawContent);
-      if (addedList.length > 0) {
-        const expanded = this.handleDiscoveredSwarmWorkers(owner, pending, addedList, {
-          emit,
-          timestamp,
-        });
-        if (!expanded && childOwner && emit) {
-          const names = addedList.map((entry) => entry.name ?? entry.conversationId).join(", ");
-          this.emitChildItem(
-            childOwner,
-            buildToolCallItem({
-              id: pending.callId,
-              name: pending.name,
-              status: "completed",
-              detail: {
-                type: "plain_text",
-                label: pending.name,
-                text: `Swarm worker ${names} was not expanded`,
-              },
-            }),
-            timestamp,
-          );
-        }
-        return;
-      }
+    if (pending?.isInvokeSubagent && this.openCreatedSubagent(ctx, pending, rawContent)) return;
+    if (
+      pending?.isSwarmAdd &&
+      status === "completed" &&
+      this.openAddedSwarmWorkers(ctx, pending, rawContent)
+    ) {
+      return;
     }
     if (pending?.name === "manage_subagents" && status === "completed") {
       const listTimestamp = stepCompletedTimestamp(step.content, step.created_at);
@@ -1234,6 +1277,14 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (childOwner && emit && pending) {
       this.emitGenericToolResult(childOwner, pending, ctx, outputText);
     }
+    this.finishSwarmWaitTurn(ctx, pending, status);
+  }
+
+  private finishSwarmWaitTurn(
+    { owner, childOwner, emit }: StepContext,
+    pending: PendingTranscriptToolCall | undefined,
+    status: "completed" | "canceled" | "failed",
+  ): void {
     if (
       pending?.name === "swarm_wait" &&
       status === "completed" &&
@@ -1261,27 +1312,13 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (parsed?.action === "kill") {
       const names = parseSwarmKilled(rawContent) ?? (parsed.name ? [parsed.name] : []);
       for (const name of names) {
-        for (const target of this.findSwarmWorkersByName(owner, name)) {
-          if (emit) await this.drainChildTree(target);
-          this.closeChildTree(target.id, { swarmKilled: true });
-        }
+        await this.killSwarmWorkers(this.findSwarmWorkersByName(owner, name), emit);
       }
     } else if (parsed?.action === "title") {
       const title = parseSwarmTitled(rawContent) ?? parsed.title;
       if (title) this.updateSwarmTitle(title);
     } else if (parsed?.action === "model") {
-      const switched = parseSwarmSwitched(rawContent);
-      const model = switched?.model ?? parsed.model;
-      const names =
-        switched && switched.names.length > 0 ? switched.names : parsed.name ? [parsed.name] : [];
-      if (model && names.length > 0) {
-        for (const name of names) {
-          for (const target of this.findSwarmWorkersByName(owner, name)) {
-            target.model = model;
-            if (emit) this.publishChildMetadataIfChanged(target);
-          }
-        }
-      }
+      this.applySwarmModelSwitch(owner, parsed, rawContent, emit);
     } else if (parsed?.action === "status") {
       const snapshot = parseSwarmStatusSnapshot(rawContent);
       if (!snapshot) return;
@@ -1289,42 +1326,64 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       for (const member of snapshot.members) {
         if (member.role === "coordinator") continue;
         const targets = this.findSwarmWorkersByName(owner, member.name);
-        const memberModel = trimmedString(member.model_display_name ?? member.model);
-        for (const target of targets) {
-          if (memberModel) target.model = memberModel;
-        }
-        if (member.killed || member.state === "killed") {
-          for (const target of targets) {
-            if (emit) await this.drainChildTree(target);
-            this.closeChildTree(target.id, { swarmKilled: true });
-          }
-        } else if (emit && member.state === "stopped") {
-          for (const target of targets) {
-            target.swarmState = "stopped";
-            await this.settleIdleChild(target.id, true, listTimestamp);
-            this.publishChildMetadataIfChanged(target);
-          }
-        } else if (emit && member.state === "waiting") {
-          for (const target of targets) {
-            target.swarmState = "waiting";
-            await this.settleIdleChild(target.id, true, listTimestamp);
-            this.publishChildMetadataIfChanged(target);
-          }
-        } else if (emit && member.state === "working") {
-          for (const target of targets) {
-            target.swarmState = "working";
-            if (target.lifecycle.phase === "idle") {
-              this.startChildTurn(target, listTimestamp);
-            } else {
-              this.publishChildMetadataIfChanged(target);
-            }
-          }
-        } else if (emit) {
-          for (const target of targets) {
-            this.publishChildMetadataIfChanged(target);
-          }
+        await this.applySwarmMemberStatus(targets, member, emit, listTimestamp);
+      }
+    }
+  }
+
+  private async killSwarmWorkers(targets: readonly ChildState[], emit: boolean): Promise<void> {
+    for (const target of targets) {
+      if (emit) await this.drainChildTree(target);
+      this.closeChildTree(target.id, { swarmKilled: true });
+    }
+  }
+
+  private applySwarmModelSwitch(
+    owner: TranscriptOwnerState,
+    parsed: NonNullable<ReturnType<typeof parseSwarmInput>>,
+    rawContent: string,
+    emit: boolean,
+  ): void {
+    const switched = parseSwarmSwitched(rawContent);
+    const model = switched?.model ?? parsed.model;
+    if (!model) return;
+    let names = parsed.name ? [parsed.name] : [];
+    if (switched && switched.names.length > 0) names = switched.names;
+    for (const name of names) {
+      for (const target of this.findSwarmWorkersByName(owner, name)) {
+        target.model = model;
+        if (emit) this.publishChildMetadataIfChanged(target);
+      }
+    }
+  }
+
+  private async applySwarmMemberStatus(
+    targets: readonly ChildState[],
+    member: SwarmStatusMember,
+    emit: boolean,
+    listTimestamp: number | null,
+  ): Promise<void> {
+    const memberModel = trimmedString(member.model_display_name ?? member.model);
+    for (const target of targets) {
+      if (memberModel) target.model = memberModel;
+    }
+    if (member.killed || member.state === "killed") {
+      await this.killSwarmWorkers(targets, emit);
+      return;
+    }
+    if (!emit) return;
+    for (const target of targets) {
+      if (member.state === "stopped" || member.state === "waiting") {
+        target.swarmState = member.state;
+        await this.settleIdleChild(target.id, true, listTimestamp);
+      } else if (member.state === "working") {
+        target.swarmState = "working";
+        if (target.lifecycle.phase === "idle") {
+          this.startChildTurn(target, listTimestamp);
+          continue;
         }
       }
+      this.publishChildMetadataIfChanged(target);
     }
   }
 
@@ -1552,24 +1611,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     ]);
     let progressed = false;
     if (planSnap) {
-      this.swarmPlanTasks = planSnap.tasks;
-      for (const child of this.children.values()) {
-        if (!child.swarmName) continue;
-        const task = planSnap.tasks[child.swarmName];
-        if (task && child.swarmTask !== task) {
-          child.swarmTask = task;
-          if (!child.prompt) {
-            child.prompt = task;
-            if (options.emit && isOpenChild(child)) {
-              this.emitEvent({
-                type: "session.updated",
-                sessionId: child.id,
-                description: task,
-              });
-            }
-          }
-        }
-      }
+      this.applySwarmPlanTasks(planSnap.tasks, options.emit);
     }
     if (!membersSnap) return progressed;
     if (membersSnap.title) this.updateSwarmTitle(membersSnap.title);
@@ -1580,126 +1622,172 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       const existing = this.children.get(member.conversationId);
       if (!existing) {
         if (options.onlyLive && diskState === "killed") continue;
-        const owner = this.findDiskOwner(member.addedBy);
-        const task = this.swarmPlanTasks[member.name];
-        const syntheticPending: PendingTranscriptToolCall = {
-          callId: `${owner.id}:swarm:${member.name}`,
-          name: "swarm",
-          args: { action: "add", name: member.name },
-          isInvokeSubagent: false,
-          isSwarmAdd: true,
-          todoItem: null,
-          emittedRunning: false,
-        };
-        const registered = this.registerDiscoveredChild(
-          owner,
-          syntheticPending,
-          {
-            childId: member.conversationId,
-            role: member.name,
-            typeName: "swarm",
-            prompt: task,
-            cwd: member.workspace ?? null,
-            swarmName: member.name,
-            model: member.model,
-            swarmState: diskState,
-            swarmTask: task,
-            isSwarm: true,
-            startTurn: diskState === "working",
-          },
-          { emit: options.emit },
-        );
-        if (registered) {
-          progressed = true;
-          const created = this.children.get(member.conversationId);
-          if (created && options.emit) {
-            if (diskState === "killed") {
-              await this.drainChildTree(created);
-              this.closeChildTree(created.id, { swarmKilled: true });
-            } else if (diskState === "waiting" || diskState === "stopped") {
-              await this.drainChildTranscript(created);
-              // Opening a child marks it running in the host; settle it if disk shows waiting/stopped.
-              this.emitEvent({
-                type: "session.turn",
-                sessionId: created.id,
-                turnId: `${created.id}:turn:${created.turnNumber}`,
-                state: "completed",
-              });
-              this.publishChildMetadataIfChanged(created);
-            }
-          }
-        }
+        if (await this.registerDiskSwarmWorker(member, diskState, options.emit)) progressed = true;
         continue;
       }
 
-      if (member.model && existing.model !== member.model) {
-        // Keep a richer display name if we already have one and disk only carries the raw slug.
-        const looksLikeDisplayName =
-          existing.model !== undefined &&
-          existing.model.includes(" ") &&
-          !member.model.includes(" ");
-        if (!looksLikeDisplayName) {
-          existing.model = member.model;
-        }
-      }
-      if (member.workspace && existing.cwd !== member.workspace) {
-        existing.cwd = member.workspace;
-      }
-      const task = this.swarmPlanTasks[member.name];
-      if (task) existing.swarmTask = task;
+      this.updateSwarmWorkerFromDisk(existing, member);
 
       if (!options.emit) continue;
       if (existing.lifecycle.phase === "hidden") {
         if (options.onlyLive && diskState === "killed") continue;
-        this.openChildAncestors(existing);
-        existing.swarmState = diskState;
-        if (!this.openChild(existing)) continue;
-        progressed = true;
-        if (diskState === "working") {
-          this.startChildTurn(existing);
-        } else if (diskState === "killed") {
-          await this.drainChildTree(existing);
-          this.closeChildTree(existing.id, { swarmKilled: true });
-        } else {
-          this.emitEvent({
-            type: "session.turn",
-            sessionId: existing.id,
-            turnId: `${existing.id}:turn:${existing.turnNumber}`,
-            state: "completed",
-          });
-          this.publishChildMetadataIfChanged(existing);
-        }
+        if (await this.revealHiddenSwarmWorker(existing, diskState)) progressed = true;
         continue;
       }
       if (!isOpenChild(existing)) continue;
 
-      if (diskState === "killed") {
-        await this.drainChildTree(existing);
-        this.closeChildTree(existing.id, { swarmKilled: true });
-        progressed = true;
-      } else if (diskState === "working") {
-        existing.swarmState = "working";
-        if (existing.lifecycle.phase === "idle") {
-          this.startChildTurn(existing);
-          progressed = true;
-        } else {
-          this.publishChildMetadataIfChanged(existing);
-        }
-      } else {
-        existing.swarmState = diskState;
-        if (existing.lifecycle.phase === "running") {
-          await this.drainChildTranscript(existing);
-          if (existing.lifecycle.phase === "running" && !hasPendingToolCalls(existing)) {
-            this.finishChildTurn(
-              existing,
-              plannerTerminalState(existing.lifecycle.lastPlannerStatus),
-              existing.lifecycle.lastError,
-            );
-            progressed = true;
+      if (await this.applySwarmWorkerDiskState(existing, diskState)) progressed = true;
+    }
+    return progressed;
+  }
+
+  private applySwarmPlanTasks(tasks: Record<string, string>, emit: boolean): void {
+    this.swarmPlanTasks = tasks;
+    for (const child of this.children.values()) {
+      if (!child.swarmName) continue;
+      const task = tasks[child.swarmName];
+      if (task && child.swarmTask !== task) {
+        child.swarmTask = task;
+        if (!child.prompt) {
+          child.prompt = task;
+          if (emit && isOpenChild(child)) {
+            this.emitEvent({
+              type: "session.updated",
+              sessionId: child.id,
+              description: task,
+            });
           }
         }
-        this.publishChildMetadataIfChanged(existing);
       }
+    }
+  }
+
+  private async registerDiskSwarmWorker(
+    member: SwarmMemberDiskRecord,
+    diskState: SwarmLifecycleState,
+    emit: boolean,
+  ): Promise<boolean> {
+    const owner = this.findDiskOwner(member.addedBy);
+    const task = this.swarmPlanTasks[member.name];
+    const syntheticPending: PendingTranscriptToolCall = {
+      callId: `${owner.id}:swarm:${member.name}`,
+      name: "swarm",
+      args: { action: "add", name: member.name },
+      isInvokeSubagent: false,
+      isSwarmAdd: true,
+      todoItem: null,
+      emittedRunning: false,
+    };
+    const registered = this.registerDiscoveredChild(
+      owner,
+      syntheticPending,
+      {
+        childId: member.conversationId,
+        role: member.name,
+        typeName: "swarm",
+        prompt: task,
+        cwd: member.workspace ?? null,
+        swarmName: member.name,
+        model: member.model,
+        swarmState: diskState,
+        swarmTask: task,
+        isSwarm: true,
+        startTurn: diskState === "working",
+      },
+      { emit },
+    );
+    if (!registered) return false;
+    const created = this.children.get(member.conversationId);
+    if (created && emit) {
+      if (diskState === "killed") {
+        await this.drainChildTree(created);
+        this.closeChildTree(created.id, { swarmKilled: true });
+      } else if (diskState === "waiting" || diskState === "stopped") {
+        await this.drainChildTranscript(created);
+        // Opening a child marks it running in the host; settle it if disk shows waiting/stopped.
+        this.emitEvent({
+          type: "session.turn",
+          sessionId: created.id,
+          turnId: `${created.id}:turn:${created.turnNumber}`,
+          state: "completed",
+        });
+        this.publishChildMetadataIfChanged(created);
+      }
+    }
+    return true;
+  }
+
+  private updateSwarmWorkerFromDisk(child: ChildState, member: SwarmMemberDiskRecord): void {
+    if (member.model && child.model !== member.model) {
+      // Keep a richer display name if we already have one and disk only carries the raw slug.
+      const looksLikeDisplayName =
+        child.model !== undefined && child.model.includes(" ") && !member.model.includes(" ");
+      if (!looksLikeDisplayName) {
+        child.model = member.model;
+      }
+    }
+    if (member.workspace && child.cwd !== member.workspace) {
+      child.cwd = member.workspace;
+    }
+    const task = this.swarmPlanTasks[member.name];
+    if (task) child.swarmTask = task;
+  }
+
+  private async revealHiddenSwarmWorker(
+    child: ChildState,
+    diskState: SwarmLifecycleState,
+  ): Promise<boolean> {
+    this.openChildAncestors(child);
+    child.swarmState = diskState;
+    if (!this.openChild(child)) return false;
+    if (diskState === "working") {
+      this.startChildTurn(child);
+    } else if (diskState === "killed") {
+      await this.drainChildTree(child);
+      this.closeChildTree(child.id, { swarmKilled: true });
+    } else {
+      this.emitEvent({
+        type: "session.turn",
+        sessionId: child.id,
+        turnId: `${child.id}:turn:${child.turnNumber}`,
+        state: "completed",
+      });
+      this.publishChildMetadataIfChanged(child);
+    }
+    return true;
+  }
+
+  private async applySwarmWorkerDiskState(
+    child: ChildState,
+    diskState: SwarmLifecycleState,
+  ): Promise<boolean> {
+    let progressed = false;
+    if (diskState === "killed") {
+      await this.drainChildTree(child);
+      this.closeChildTree(child.id, { swarmKilled: true });
+      progressed = true;
+    } else if (diskState === "working") {
+      child.swarmState = "working";
+      if (child.lifecycle.phase === "idle") {
+        this.startChildTurn(child);
+        progressed = true;
+      } else {
+        this.publishChildMetadataIfChanged(child);
+      }
+    } else {
+      child.swarmState = diskState;
+      if (child.lifecycle.phase === "running") {
+        await this.drainChildTranscript(child);
+        if (child.lifecycle.phase === "running" && !hasPendingToolCalls(child)) {
+          this.finishChildTurn(
+            child,
+            plannerTerminalState(child.lifecycle.lastPlannerStatus),
+            child.lifecycle.lastError,
+          );
+          progressed = true;
+        }
+      }
+      this.publishChildMetadataIfChanged(child);
     }
     return progressed;
   }
@@ -1717,13 +1805,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private computeChildSubtitle(child: ChildState): string | undefined {
     if (child.swarmName === undefined) return undefined;
-    const state: SwarmLifecycleState =
-      child.swarmState ??
-      (child.lifecycle.phase === "running"
-        ? "working"
-        : child.lifecycle.phase === "closed"
-          ? "killed"
-          : "waiting");
+    const state = child.swarmState ?? lifecycleSwarmState(child.lifecycle);
     return formatSwarmSubtitle({
       state,
       model: child.model,

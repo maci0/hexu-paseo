@@ -378,7 +378,7 @@ export class DaemonEventBus {
       1,
       Math.floor(options?.maxCausalDepth ?? MAX_EVENT_CAUSAL_DEPTH),
     );
-    this.ring = new Array<RingRecord | undefined>(this.capacity);
+    this.ring = Array.from<RingRecord | undefined>({ length: this.capacity });
 
     for (const topic of CANONICAL_EVENT_TOPICS) {
       this.catalog.set(topic, {
@@ -878,12 +878,13 @@ export class DaemonEventBus {
       matched.push(record.envelope);
     }
 
-    const events =
-      matched.length <= limit
-        ? matched
-        : resumeCheck.replayAfterSeq !== undefined
+    let events = matched;
+    if (matched.length > limit) {
+      events =
+        resumeCheck.replayAfterSeq !== undefined
           ? matched.slice(0, limit)
           : matched.slice(matched.length - limit);
+    }
 
     return {
       busEpoch: this.busEpoch,

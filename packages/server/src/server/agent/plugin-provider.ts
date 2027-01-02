@@ -1021,6 +1021,7 @@ class ProviderRuntimeSession {
       if (signal.aborted) {
         throw new Error(
           `Plugin provider '${this.runtime.providerId}' timed out configuring session after ${timeoutMs}ms`,
+          { cause: error },
         );
       }
       throw error;
@@ -1063,6 +1064,7 @@ class ProviderRuntimeSession {
       if (signal.aborted) {
         throw new Error(
           `Plugin provider '${this.runtime.providerId}' timed out interrupting session after ${timeoutMs}ms`,
+          { cause: error },
         );
       }
       throw error;
@@ -1187,12 +1189,12 @@ class ProviderRuntimeSession {
     return this.openRequest !== null;
   }
 
-  cancelOpen(error: Error): void {
+  cancelOpen(reason: Error): void {
     const openRequest = this.openRequest;
     this.openRequest = null;
     if (openRequest) {
       openRequest.deferred.promise.catch(() => undefined);
-      openRequest.deferred.reject(error);
+      openRequest.deferred.reject(reason);
     }
     this.terminal = true;
     this.runtime.discardPendingOpenDescendants(this);

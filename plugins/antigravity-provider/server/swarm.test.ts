@@ -45,6 +45,13 @@ async function writeSwarmJson(
   await writeFile(path.join(dir, fileName), JSON.stringify(payload), "utf8");
 }
 
+function countEvents(
+  events: readonly AcpSessionObserverEvent[],
+  type: AcpSessionObserverEvent["type"],
+): number {
+  return events.filter((event) => event.type === type).length;
+}
+
 function createObserverHarness(params: {
   homeDir: string;
   sessionId?: string;
@@ -412,9 +419,7 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       ]);
 
       observer.onTurnEnd?.({ turnId: "t1", state: "completed" });
-      await expect
-        .poll(() => events.filter((e) => e.type === "session.opened").length, { timeout: 2_000 })
-        .toBe(2);
+      await expect.poll(() => countEvents(events, "session.opened"), { timeout: 2_000 }).toBe(2);
 
       const opened = events.filter(
         (e): e is Extract<AcpSessionObserverEvent, { type: "session.opened" }> =>
@@ -431,17 +436,10 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
       expect(opened[0]!.subtitle).toBe("Swarm: Shard audit · working · Model Alpha (High)");
 
       // Both workers settle to waiting after swarm_wait completes.
-      await expect
-        .poll(
-          () =>
-            events.filter(
-              (e) =>
-                e.type === "session.updated" &&
-                e.subtitle === "Swarm: Shard audit · waiting · Model Alpha (High)",
-            ).length,
-          { timeout: 2_000 },
-        )
-        .toBe(2);
+      const isWaitingUpdate = (e: AcpSessionObserverEvent) =>
+        e.type === "session.updated" &&
+        e.subtitle === "Swarm: Shard audit · waiting · Model Alpha (High)";
+      await expect.poll(() => events.filter(isWaitingUpdate).length, { timeout: 2_000 }).toBe(2);
 
       // Coordinator switches worker-1's model and wakes it up.
       await writeTranscript(
@@ -475,31 +473,17 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         locations: [],
       });
 
-      await expect
-        .poll(
-          () =>
-            events.some(
-              (e) =>
-                e.type === "session.updated" &&
-                e.sessionId === "conv-w1" &&
-                e.subtitle?.includes("Model Beta (Medium)"),
-            ),
-          { timeout: 2_000 },
-        )
-        .toBe(true);
-      await expect
-        .poll(
-          () =>
-            events.some(
-              (e) =>
-                e.type === "timeline.item" &&
-                e.sessionId === "conv-w1" &&
-                e.item.type === "assistant_message" &&
-                e.item.text === "Resumed on model-beta",
-            ),
-          { timeout: 2_000 },
-        )
-        .toBe(true);
+      const isModelSwitchUpdate = (e: AcpSessionObserverEvent) =>
+        e.type === "session.updated" &&
+        e.sessionId === "conv-w1" &&
+        e.subtitle?.includes("Model Beta (Medium)");
+      await expect.poll(() => events.some(isModelSwitchUpdate), { timeout: 2_000 }).toBe(true);
+      const isResumedMessage = (e: AcpSessionObserverEvent) =>
+        e.type === "timeline.item" &&
+        e.sessionId === "conv-w1" &&
+        e.item.type === "assistant_message" &&
+        e.item.text === "Resumed on model-beta";
+      await expect.poll(() => events.some(isResumedMessage), { timeout: 2_000 }).toBe(true);
 
       // Group kill by base name ("worker") closes both worker-1 and worker-2 with killed subtitle.
       observer.onToolCall?.({
@@ -512,9 +496,7 @@ describe("antigravity swarm observer lifecycle and recovery", () => {
         locations: [],
       });
 
-      await expect
-        .poll(() => events.filter((e) => e.type === "session.closed").length, { timeout: 2_000 })
-        .toBe(2);
+      await expect.poll(() => countEvents(events, "session.closed"), { timeout: 2_000 }).toBe(2);
       expect(
         events.some(
           (e) =>

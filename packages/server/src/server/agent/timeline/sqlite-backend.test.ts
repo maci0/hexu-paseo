@@ -1313,7 +1313,7 @@ describe("timeline write byte bounds", () => {
     expect(readTextSeqs).toEqual([1, sequence, sequence]);
 
     readTextSeqs.length = 0;
-    expect(backend.readRows(scope)).toEqual([...page].reverse());
+    expect(backend.readRows(scope)).toEqual(page.toReversed());
     expect(readTextSeqs).toEqual([1, sequence, sequence]);
 
     const keys = JSON.stringify([sequence, 1, sequence]);

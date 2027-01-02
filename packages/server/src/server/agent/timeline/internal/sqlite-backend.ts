@@ -1441,6 +1441,18 @@ function withoutText(row: ProjectedTimelineRow): ProjectedTimelineRow {
   return { ...row, item: { ...row.item, text: "" } };
 }
 
+/** The open text row new text may join, read from storage once per batch. */
+function readLastActiveText(
+  sql: WriteSql,
+  scopeId: number,
+  state: BatchFoldState,
+): ProjectedTimelineRow | undefined {
+  if (state.lastActiveText === undefined) {
+    state.lastActiveText = lastActiveTextRow(sql, scopeId) ?? null;
+  }
+  return state.lastActiveText ?? undefined;
+}
+
 /**
  * Folds one source row into the stored projection, mirroring `TimelineProjection.append`.
  * Returns the canonical stored row anchor (`seq_start`) that absorbed `row`.
@@ -1481,13 +1493,7 @@ function foldSourceRow(
     }
   }
   const isText = isTextItemType(row.item.type);
-  let lastRow: ProjectedTimelineRow | undefined;
-  if (isText) {
-    if (state.lastActiveText === undefined) {
-      state.lastActiveText = lastActiveTextRow(sql, record.id) ?? null;
-    }
-    lastRow = state.lastActiveText ?? undefined;
-  }
+  const lastRow = isText ? readLastActiveText(sql, record.id, state) : undefined;
   const fold = foldTimelineRow({ row, identityRow: undefined, lastRow });
   if (fold.kind === "adjacent") {
     // `lastRow` has no text, so the merged text is this chunk alone.

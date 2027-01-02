@@ -582,7 +582,7 @@ function ImportSessionSheetContent({
 
   const queries = useHostQueries(queriesConfig);
   const entryPages = useMemo(
-    () => queries.map((query) => query.data?.response?.entries),
+    () => queries.map((result) => result.data?.response?.entries),
     [queries],
   );
 

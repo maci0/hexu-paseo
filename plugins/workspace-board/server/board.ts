@@ -217,11 +217,12 @@ export class Boards {
           throw new Error(`Cannot pin missing board post #${postId}.`);
         }
       }
-      const nextPinned = pinned
-        ? pinnedIds.includes(postId)
-          ? pinnedIds
-          : [postId, ...pinnedIds]
-        : pinnedIds.filter((id) => id !== postId);
+      let nextPinned = pinnedIds;
+      if (!pinned) {
+        nextPinned = pinnedIds.filter((id) => id !== postId);
+      } else if (!pinnedIds.includes(postId)) {
+        nextPinned = [postId, ...pinnedIds];
+      }
       if (
         nextPinned.length !== pinnedIds.length ||
         nextPinned.some((id, index) => id !== pinnedIds[index])

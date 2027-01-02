@@ -104,6 +104,23 @@ function findMetric(
   return trimMetadata(match?.value);
 }
 
+function describeLocalGitChanges(localGit: LocalGitHandoffSummary | null | undefined): string[] {
+  const details: string[] = [];
+  if (!localGit) return details;
+  if (localGit.dirtyCount > 0) {
+    const sample = localGit.sampleDirtyFiles.join(", ");
+    const more =
+      localGit.dirtyCount > localGit.sampleDirtyFiles.length
+        ? `, +${localGit.dirtyCount - localGit.sampleDirtyFiles.length} more`
+        : "";
+    details.push(`${localGit.dirtyCount} uncommitted file(s)${sample ? `: ${sample}${more}` : ""}`);
+  }
+  if (localGit.unpushedCommits && localGit.unpushedCommits > 0) {
+    details.push(`${localGit.unpushedCommits} unpushed commit(s)`);
+  }
+  return details;
+}
+
 function wrapHandoffContextText(input: {
   body: string;
   fromProvider: AgentProvider;
@@ -127,20 +144,7 @@ function wrapHandoffContextText(input: {
   if (!isCloudProvider(input.fromProvider) && isCloudProvider(input.toProvider)) {
     const localBranch = trimMetadata(input.localGit?.branch);
     if (localBranch) header.push(`Local branch: ${localBranch}`);
-    const details: string[] = [];
-    if (input.localGit && input.localGit.dirtyCount > 0) {
-      const sample = input.localGit.sampleDirtyFiles.join(", ");
-      const more =
-        input.localGit.dirtyCount > input.localGit.sampleDirtyFiles.length
-          ? `, +${input.localGit.dirtyCount - input.localGit.sampleDirtyFiles.length} more`
-          : "";
-      details.push(
-        `${input.localGit.dirtyCount} uncommitted file(s)${sample ? `: ${sample}${more}` : ""}`,
-      );
-    }
-    if (input.localGit && input.localGit.unpushedCommits && input.localGit.unpushedCommits > 0) {
-      details.push(`${input.localGit.unpushedCommits} unpushed commit(s)`);
-    }
+    const details = describeLocalGitChanges(input.localGit);
     if (details.length > 0) {
       header.push(
         `Environment: Migrated from a local checkout to a cloud sandbox (${details.join("; ")}). Those local changes are not in the remote repository.`,

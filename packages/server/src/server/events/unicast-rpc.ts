@@ -173,7 +173,7 @@ export class UnicastRpcRouter {
     message: string,
   ): number {
     let terminated = 0;
-    for (const handle of [...this.activeCalls.values()]) {
+    for (const handle of Array.from(this.activeCalls.values())) {
       if (handle.incarnationId !== incarnationId) continue;
       handle.terminate(reason, message);
       terminated++;
@@ -188,7 +188,7 @@ export class UnicastRpcRouter {
     this.closed = true;
     this.responders.clear();
     let terminated = 0;
-    for (const handle of [...this.activeCalls.values()]) {
+    for (const handle of Array.from(this.activeCalls.values())) {
       handle.terminate("router_closed", reason);
       terminated++;
     }

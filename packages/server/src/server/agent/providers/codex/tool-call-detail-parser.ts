@@ -258,6 +258,21 @@ function deriveCodexCollabDetail(
   };
 }
 
+const CODEX_COLLAB_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "spawn_agent",
+  "spawnAgent",
+  "send_input",
+  "sendInput",
+  "wait_agent",
+  "waitAgent",
+  "close_agent",
+  "closeAgent",
+  "resume_agent",
+  "resumeAgent",
+  "collab_agent_tool_call",
+  "collabAgentToolCall",
+]);
+
 function deriveKnownCodexToolDetail(
   name: string,
   input: unknown,
@@ -289,21 +304,10 @@ function deriveKnownCodexToolDetail(
       return deriveCodexSearchDetail(input, output, "web_search");
     case "speak":
       return deriveCodexSpeakDetail(input);
-    case "spawn_agent":
-    case "spawnAgent":
-    case "send_input":
-    case "sendInput":
-    case "wait_agent":
-    case "waitAgent":
-    case "close_agent":
-    case "closeAgent":
-    case "resume_agent":
-    case "resumeAgent":
-    case "collab_agent_tool_call":
-    case "collabAgentToolCall":
-      return deriveCodexCollabDetail(name, input, output);
     default:
-      return undefined;
+      return CODEX_COLLAB_TOOL_NAMES.has(name)
+        ? deriveCodexCollabDetail(name, input, output)
+        : undefined;
   }
 }
 

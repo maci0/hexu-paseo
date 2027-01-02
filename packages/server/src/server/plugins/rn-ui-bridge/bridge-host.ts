@@ -75,13 +75,14 @@ export class RnUiBridgeHost {
         id = `${id}-${suffix}`;
       }
       seen.add(id);
-      return {
+      const meta: BridgeScreenMeta = {
         id,
         rawId: screen.id,
         title: screen.title.trim() || config.pluginName,
-        ...(screen.icon ? { icon: screen.icon } : {}),
-        ...(screen.isSettings !== undefined ? { isSettings: screen.isSettings } : {}),
       };
+      if (screen.icon) meta.icon = screen.icon;
+      if (screen.isSettings !== undefined) meta.isSettings = screen.isSettings;
+      return meta;
     });
     if (screens.length === 0) {
       const id = normalizeContributionId(config.pluginId, "screen");

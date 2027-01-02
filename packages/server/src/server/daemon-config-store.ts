@@ -563,31 +563,45 @@ function pickToolsPatch(
   return Object.keys(picked).length > 0 ? { tools: picked } : {};
 }
 
-function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
+// COMPAT(legacyToolsConfig): added in v0.18.2, remove after 2027-06-01.
+function pickLegacyToolsPatch(
+  patch: Pick<MutableDaemonConfigPatch, "mcp" | "browserTools">,
+): Pick<SupportedMutableConfigPatch, "mcp" | "browserTools"> {
   return {
-    ...pickRelayPatch(patch.relay),
-    ...pickToolsPatch(patch.tools),
-    usage: patch.usage,
-    worktrees: patch.worktrees,
     ...(patch.mcp?.injectIntoAgents !== undefined
       ? { mcp: { injectIntoAgents: patch.mcp.injectIntoAgents } }
       : {}),
     ...(patch.browserTools?.enabled !== undefined
       ? { browserTools: { enabled: patch.browserTools.enabled } }
       : {}),
-    ...(patch.git !== undefined
-      ? {
-          git: {
-            ...(patch.git.maxProcessesPerSecond !== undefined
-              ? { maxProcessesPerSecond: patch.git.maxProcessesPerSecond }
-              : {}),
-            ...(patch.git.maxProcessConcurrency !== undefined
-              ? { maxProcessConcurrency: patch.git.maxProcessConcurrency }
-              : {}),
-            ...(patch.git.useUgit !== undefined ? { useUgit: patch.git.useUgit } : {}),
-          },
-        }
-      : {}),
+  };
+}
+
+function pickGitPatch(
+  git: MutableDaemonConfigPatch["git"],
+): Pick<SupportedMutableConfigPatch, "git"> {
+  if (git === undefined) return {};
+  return {
+    git: {
+      ...(git.maxProcessesPerSecond !== undefined
+        ? { maxProcessesPerSecond: git.maxProcessesPerSecond }
+        : {}),
+      ...(git.maxProcessConcurrency !== undefined
+        ? { maxProcessConcurrency: git.maxProcessConcurrency }
+        : {}),
+      ...(git.useUgit !== undefined ? { useUgit: git.useUgit } : {}),
+    },
+  };
+}
+
+function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
+  return {
+    ...pickRelayPatch(patch.relay),
+    ...pickToolsPatch(patch.tools),
+    usage: patch.usage,
+    worktrees: patch.worktrees,
+    ...pickLegacyToolsPatch(patch),
+    ...pickGitPatch(patch.git),
     ...(patch.providers !== undefined ? { providers: patch.providers } : {}),
     ...(patch.removeProviders !== undefined ? { removeProviders: patch.removeProviders } : {}),
     ...pickMetadataGenerationPatch(patch.metadataGeneration),
@@ -800,40 +814,13 @@ export class DaemonConfigStore {
       merged.worktrees = this.readWorktrees(worktrees.root);
     }
     if (workspaceSandbox !== undefined) {
-      const currentWs = this.current.workspaceSandbox ?? { mode: "none" as const };
-      merged.workspaceSandbox = {
-        ...currentWs,
-        ...(workspaceSandbox.mode !== undefined ? { mode: workspaceSandbox.mode } : {}),
-        ...(workspaceSandbox.memory !== undefined ? { memory: workspaceSandbox.memory } : {}),
-        ...(workspaceSandbox.swap !== undefined ? { swap: workspaceSandbox.swap } : {}),
-        ...(workspaceSandbox.cpu !== undefined ? { cpu: workspaceSandbox.cpu } : {}),
-        ...(workspaceSandbox.tasks !== undefined ? { tasks: workspaceSandbox.tasks } : {}),
-      };
+      merged.workspaceSandbox = mergeWorkspaceSandboxPatch(
+        this.current.workspaceSandbox,
+        workspaceSandbox,
+      );
     }
     if (agentIsolation !== undefined) {
-      const currentIso = this.current.agentIsolation ?? { mode: "off" as const };
-      merged.agentIsolation = {
-        ...currentIso,
-        ...(agentIsolation.mode !== undefined ? { mode: agentIsolation.mode } : {}),
-        ...(agentIsolation.egressAudit !== undefined
-          ? { egressAudit: agentIsolation.egressAudit }
-          : {}),
-        ...(agentIsolation.allowFallback !== undefined
-          ? { allowFallback: agentIsolation.allowFallback }
-          : {}),
-        ...(agentIsolation.extraAllowedPaths !== undefined
-          ? { extraAllowedPaths: agentIsolation.extraAllowedPaths }
-          : {}),
-        ...(agentIsolation.extraAllowedEnv !== undefined
-          ? { extraAllowedEnv: agentIsolation.extraAllowedEnv }
-          : {}),
-        ...(agentIsolation.allowedDomains !== undefined
-          ? { allowedDomains: agentIsolation.allowedDomains }
-          : {}),
-        ...(agentIsolation.blockedDomains !== undefined
-          ? { blockedDomains: agentIsolation.blockedDomains }
-          : {}),
-      };
+      merged.agentIsolation = mergeAgentIsolationPatch(this.current.agentIsolation, agentIsolation);
     }
     if (providersPatch !== undefined) {
       merged.providers = mergePatchedProviderOverrides(this.current.providers, providersPatch);
@@ -1224,14 +1211,9 @@ export class DaemonConfigStore {
     });
     const listenChange = await this.listeners?.apply(resolved.listen ?? persisted.daemon?.listen);
     if (listenChange?.applied) appliedPaths.push("daemon.listen");
-    const passwordOverrideControlled = resolved.overrideControlledPaths.some((owner) =>
-      pathBelongsTo("daemon.auth.password", owner),
-    );
-    const passwordChange =
-      this.passwordOwner && !passwordOverrideControlled
-        ? this.passwordOwner.reloadFromPersisted(persisted.daemon?.auth?.password)
-        : null;
-    if (passwordChange?.changed) appliedPaths.push("daemon.auth.password");
+    if (this.reloadPassword(persisted, resolved.overrideControlledPaths)) {
+      appliedPaths.push("daemon.auth.password");
+    }
     const sandboxReload = await this.reloadWorkspaceSandbox(
       persisted,
       changedSinceLastApply,
@@ -1291,6 +1273,18 @@ export class DaemonConfigStore {
       restartRequiredPaths,
       overrideControlledPaths,
     };
+  }
+
+  /** False when the password did not change or a launch override controls it. */
+  private reloadPassword(
+    persisted: PersistedConfig,
+    overrideControlledPaths: readonly string[],
+  ): boolean {
+    const overrideControlled = overrideControlledPaths.some((owner) =>
+      pathBelongsTo("daemon.auth.password", owner),
+    );
+    if (!this.passwordOwner || overrideControlled) return false;
+    return this.passwordOwner.reloadFromPersisted(persisted.daemon?.auth?.password).changed;
   }
 
   /** Null when the workspace sandbox settings did not change. */
@@ -1801,6 +1795,40 @@ function restartRecoveryPatch(patch: SupportedMutableConfigPatch) {
       ? { resumeOnStartup: normalizeResumeOnStartup(patch.resumeOnStartup) }
       : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
+  };
+}
+
+function mergeWorkspaceSandboxPatch(
+  current: MutableDaemonConfig["workspaceSandbox"],
+  patch: NonNullable<SupportedMutableConfigPatch["workspaceSandbox"]>,
+): NonNullable<MutableDaemonConfig["workspaceSandbox"]> {
+  const currentWs = current ?? { mode: "none" as const };
+  return {
+    ...currentWs,
+    ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+    ...(patch.memory !== undefined ? { memory: patch.memory } : {}),
+    ...(patch.swap !== undefined ? { swap: patch.swap } : {}),
+    ...(patch.cpu !== undefined ? { cpu: patch.cpu } : {}),
+    ...(patch.tasks !== undefined ? { tasks: patch.tasks } : {}),
+  };
+}
+
+function mergeAgentIsolationPatch(
+  current: MutableDaemonConfig["agentIsolation"],
+  patch: NonNullable<SupportedMutableConfigPatch["agentIsolation"]>,
+): NonNullable<MutableDaemonConfig["agentIsolation"]> {
+  const currentIso = current ?? { mode: "off" as const };
+  return {
+    ...currentIso,
+    ...(patch.mode !== undefined ? { mode: patch.mode } : {}),
+    ...(patch.egressAudit !== undefined ? { egressAudit: patch.egressAudit } : {}),
+    ...(patch.allowFallback !== undefined ? { allowFallback: patch.allowFallback } : {}),
+    ...(patch.extraAllowedPaths !== undefined
+      ? { extraAllowedPaths: patch.extraAllowedPaths }
+      : {}),
+    ...(patch.extraAllowedEnv !== undefined ? { extraAllowedEnv: patch.extraAllowedEnv } : {}),
+    ...(patch.allowedDomains !== undefined ? { allowedDomains: patch.allowedDomains } : {}),
+    ...(patch.blockedDomains !== undefined ? { blockedDomains: patch.blockedDomains } : {}),
   };
 }
 

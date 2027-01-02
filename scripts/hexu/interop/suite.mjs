@@ -193,8 +193,8 @@ async function protocol(t, daemon) {
       });
       assert.equal(deniedResult.resolution.behavior, "deny");
       await waitFor("denied turn completes without a pending permission", async () => {
-        const { agent } = await client.fetchAgent(session.id);
-        return agent.status === "idle" && agent.pendingPermissions.length === 0;
+        const current = (await client.fetchAgent(session.id)).agent;
+        return current.status === "idle" && current.pendingPermissions.length === 0;
       });
     } finally {
       off();

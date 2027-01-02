@@ -449,6 +449,37 @@ function defineSubagentPlainTextDetail(input: JsonValue): ProviderToolCallDetail
   };
 }
 
+function swarmBatchCount(parsed: AntigravitySwarmInput): number | undefined {
+  return parsed.tasks?.length ?? (parsed.n && parsed.n > 1 ? parsed.n : undefined);
+}
+
+function swarmLabel(parsed: AntigravitySwarmInput, batchCount: number | undefined): string {
+  const target =
+    parsed.action === "channel"
+      ? [parsed.op, parsed.channel ? `#${parsed.channel}` : undefined].filter(Boolean).join(" ")
+      : (parsed.name ?? parsed.title ?? (parsed.channel ? `#${parsed.channel}` : undefined));
+  const batchSuffix =
+    parsed.action === "add" && batchCount && batchCount > 1 ? ` (x${batchCount})` : "";
+  return [parsed.action, target].filter(Boolean).join(" ") + batchSuffix;
+}
+
+function swarmHeaderLines(parsed: AntigravitySwarmInput, batchCount: number | undefined) {
+  return [
+    parsed.action ? `Action: ${parsed.action}` : null,
+    parsed.name ? `Name: ${parsed.name}` : null,
+    batchCount && batchCount > 1 ? `Count: ${batchCount}` : null,
+    parsed.title ? `Title: ${parsed.title}` : null,
+    parsed.model ? `Model: ${parsed.model}` : null,
+    parsed.workspace ? `Workspace: ${parsed.workspace}` : null,
+    parsed.fork ? `Fork: ${parsed.fork}` : null,
+    parsed.channels ? `Channels: ${parsed.channels.map((ch) => `#${ch}`).join(", ")}` : null,
+    parsed.op ? `Op: ${parsed.op}` : null,
+    parsed.channel ? `Channel: #${parsed.channel}` : null,
+    parsed.topic ? `Topic: ${parsed.topic}` : null,
+    parsed.all === true ? "All: true" : null,
+  ].filter(Boolean);
+}
+
 function swarmPlainTextDetail(
   input: JsonValue,
   outputText?: string,
@@ -456,28 +487,9 @@ function swarmPlainTextDetail(
   const parsed = parseSwarmInput(input);
   const trimmedOutput = nonEmpty(outputText);
   if (!parsed && !trimmedOutput) return undefined;
-  const batchCount = parsed?.tasks?.length ?? (parsed?.n && parsed.n > 1 ? parsed.n : undefined);
-  const target =
-    parsed?.action === "channel"
-      ? [parsed.op, parsed.channel ? `#${parsed.channel}` : undefined].filter(Boolean).join(" ")
-      : (parsed?.name ?? parsed?.title ?? (parsed?.channel ? `#${parsed.channel}` : undefined));
-  const batchSuffix =
-    parsed?.action === "add" && batchCount && batchCount > 1 ? ` (x${batchCount})` : "";
-  const label = [parsed?.action, target].filter(Boolean).join(" ") + batchSuffix;
-  const headerLines = [
-    parsed?.action ? `Action: ${parsed.action}` : null,
-    parsed?.name ? `Name: ${parsed.name}` : null,
-    batchCount && batchCount > 1 ? `Count: ${batchCount}` : null,
-    parsed?.title ? `Title: ${parsed.title}` : null,
-    parsed?.model ? `Model: ${parsed.model}` : null,
-    parsed?.workspace ? `Workspace: ${parsed.workspace}` : null,
-    parsed?.fork ? `Fork: ${parsed.fork}` : null,
-    parsed?.channels ? `Channels: ${parsed.channels.map((ch) => `#${ch}`).join(", ")}` : null,
-    parsed?.op ? `Op: ${parsed.op}` : null,
-    parsed?.channel ? `Channel: #${parsed.channel}` : null,
-    parsed?.topic ? `Topic: ${parsed.topic}` : null,
-    parsed?.all === true ? "All: true" : null,
-  ].filter(Boolean);
+  const batchCount = parsed ? swarmBatchCount(parsed) : undefined;
+  const label = parsed ? swarmLabel(parsed, batchCount) : "";
+  const headerLines = parsed ? swarmHeaderLines(parsed, batchCount) : [];
   const tasksSection =
     parsed?.tasks && parsed.tasks.length > 0
       ? `Tasks:\n${parsed.tasks.map((task, idx) => `${idx + 1}. ${task}`).join("\n")}`

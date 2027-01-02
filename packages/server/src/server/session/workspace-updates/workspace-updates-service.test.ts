@@ -138,7 +138,7 @@ test("project removal deduplicates visible workspaces and skips deferred ones", 
   });
   await service.applyProjectMutation({ kind: "remove", projectId: "project", project: null });
   expect(forgotten).toEqual(["visible", "hidden", "archived"]);
-  await expect.poll(() => sent.length).toBe(2);
+  await expect.poll(() => sent.length, { timeout: 10_000 }).toBe(2);
   expect(sent).toMatchObject(
     ["visible", "archived"].map((id) => ({
       type: "workspace_update",

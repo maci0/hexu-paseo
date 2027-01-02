@@ -75,7 +75,7 @@ function buildMinimalUiWasm(options?: {
   const bodies = options?.withStart ? [body0, body1, body2] : [body0, body1];
   const codeSection = section(10, [
     bodies.length,
-    ...bodies.flatMap((b) => [...encodeUleb(b.length), ...b]),
+    ...bodies.flatMap((b) => encodeUleb(b.length).concat(b)),
   ]);
   return new Uint8Array([
     ...header,

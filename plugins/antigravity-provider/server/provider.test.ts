@@ -7117,8 +7117,7 @@ it("steers one turn twice without cancelling its running tool", async () => {
   }
 });
 
-it("maps run_workflow tool calls with bot icon and workflow metadata", async () => {
-  const { mapToolCall } = await import("./tool-calls.js");
+it("maps run_workflow tool calls with bot icon and workflow metadata", () => {
   const mapped = mapToolCall(
     {
       id: "call-wf-1",
@@ -7262,7 +7261,7 @@ describe("antigravity queuedMessages setting", () => {
       launch: {
         command: process.execPath,
         args: [scriptPath, "acp"],
-        env: { ...(resolved.env ?? {}) },
+        env: { ...resolved.env },
       },
       versions: [1],
       capabilities: ["prompt.message", "prompt.steer"],

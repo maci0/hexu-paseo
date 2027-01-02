@@ -116,10 +116,8 @@ function isSecretKey(key: string): boolean {
   return false;
 }
 
-function isSensitiveSecretKeyName(key: string): boolean {
-  const normalized = normalizeKey(key);
-  if (FORBIDDEN_SECRET_KEYS.has(normalized)) return true;
-  if (
+function isTokenCounterKey(normalized: string): boolean {
+  return (
     normalized.includes("token_count") ||
     normalized.includes("tokencount") ||
     normalized.includes("tokens_used") ||
@@ -130,9 +128,13 @@ function isSensitiveSecretKeyName(key: string): boolean {
     normalized.includes("outputtokens") ||
     normalized.includes("cached_tokens") ||
     normalized.includes("cachedtokens")
-  ) {
-    return false;
-  }
+  );
+}
+
+function isSensitiveSecretKeyName(key: string): boolean {
+  const normalized = normalizeKey(key);
+  if (FORBIDDEN_SECRET_KEYS.has(normalized)) return true;
+  if (isTokenCounterKey(normalized)) return false;
   return (
     normalized.endsWith("token") ||
     normalized.endsWith("secret") ||
@@ -170,6 +172,57 @@ function redactString(value: string, strict: boolean): { value: string; redacted
   return { value: out, redacted };
 }
 
+function sanitizeNumber(value: number, strict: boolean): number | null {
+  if (Number.isFinite(value)) return value;
+  if (strict) throw new InvalidEventPayloadError("Event payload cannot contain non-finite numbers");
+  return null;
+}
+
+function sanitizeArray(
+  value: unknown[],
+  depth: number,
+  state: { stripped: boolean },
+  strict: boolean,
+): unknown {
+  const limit = Math.min(value.length, MAX_ARRAY_ITEMS);
+  if (value.length > MAX_ARRAY_ITEMS) state.stripped = true;
+  const result: unknown[] = [];
+  for (let i = 0; i < limit; i++) {
+    result.push(sanitizeValue(value[i], depth + 1, state, strict));
+  }
+  return Object.freeze(result);
+}
+
+function sanitizeObject(
+  value: Record<string, unknown>,
+  depth: number,
+  state: { stripped: boolean },
+  strict: boolean,
+): unknown {
+  const entries = Object.entries(value);
+  const out: Record<string, unknown> = {};
+  let count = 0;
+  for (const [key, entryValue] of entries) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") {
+      state.stripped = true;
+      continue;
+    }
+    if (isSensitiveSecretKeyName(key) || isSecretKey(key) || isForbiddenContentKey(key)) {
+      state.stripped = true;
+      out[key] = "[REDACTED]";
+      continue;
+    }
+    if (count >= MAX_OBJECT_KEYS) {
+      state.stripped = true;
+      break;
+    }
+    if (entryValue === undefined) continue;
+    out[key] = sanitizeValue(entryValue, depth + 1, state, strict);
+    count++;
+  }
+  return Object.freeze(out);
+}
+
 function sanitizeValue(
   value: unknown,
   depth: number,
@@ -180,12 +233,7 @@ function sanitizeValue(
   const kind = typeof value;
   if (kind === "boolean") return value;
   if (kind === "number") {
-    if (!Number.isFinite(value)) {
-      if (strict)
-        throw new InvalidEventPayloadError("Event payload cannot contain non-finite numbers");
-      return null;
-    }
-    return value;
+    return sanitizeNumber(value as number, strict);
   }
   if (kind === "string") {
     const cleaned = redactString(value as string, strict);
@@ -209,37 +257,9 @@ function sanitizeValue(
     return `[REDACTED_BINARY:${value.byteLength}B]`;
   }
   if (Array.isArray(value)) {
-    const limit = Math.min(value.length, MAX_ARRAY_ITEMS);
-    if (value.length > MAX_ARRAY_ITEMS) state.stripped = true;
-    const result = new Array<unknown>(limit);
-    for (let i = 0; i < limit; i++) {
-      result[i] = sanitizeValue(value[i], depth + 1, state, strict);
-    }
-    return Object.freeze(result);
+    return sanitizeArray(value, depth, state, strict);
   }
-  const obj = value as Record<string, unknown>;
-  const entries = Object.entries(obj);
-  const out: Record<string, unknown> = {};
-  let count = 0;
-  for (const [key, entryValue] of entries) {
-    if (key === "__proto__" || key === "constructor" || key === "prototype") {
-      state.stripped = true;
-      continue;
-    }
-    if (isSensitiveSecretKeyName(key) || isSecretKey(key) || isForbiddenContentKey(key)) {
-      state.stripped = true;
-      out[key] = "[REDACTED]";
-      continue;
-    }
-    if (count >= MAX_OBJECT_KEYS) {
-      state.stripped = true;
-      break;
-    }
-    if (entryValue === undefined) continue;
-    out[key] = sanitizeValue(entryValue, depth + 1, state, strict);
-    count++;
-  }
-  return Object.freeze(out);
+  return sanitizeObject(value as Record<string, unknown>, depth, state, strict);
 }
 
 export interface SanitizedPayloadResult {

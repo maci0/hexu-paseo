@@ -7825,7 +7825,7 @@ describe("ACPAgentSession RPC timeouts and settled tool calls", () => {
         const firstPids = (await readFile(pidLog, "utf8")).trim().split("\n").map(Number);
         const hungPid = firstPids.at(-1)!;
         await vi.waitFor(() => {
-          expect(() => process.kill(hungPid, 0)).toThrow();
+          expect(isProcessAlive(hungPid)).toBe(false);
         });
 
         // Once the wedged condition clears, a retry spawns a healthy child and resumes cleanly.
@@ -7892,7 +7892,7 @@ describe("ACPAgentSession RPC timeouts and settled tool calls", () => {
       ).rejects.toBeInstanceOf(ACPRequestTimeoutError);
 
       await vi.waitFor(() => {
-        expect(() => process.kill(firstPid, 0)).toThrow();
+        expect(isProcessAlive(firstPid)).toBe(false);
       });
 
       // Next operation sees the retired session as stale and reloads cleanly.
