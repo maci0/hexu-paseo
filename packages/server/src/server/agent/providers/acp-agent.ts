@@ -1,3 +1,4 @@
+import { composeAgentSystemPrompt } from "../system-prompt.js";
 import { withHistory } from "../session-review.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { parseMcpToolName } from "@getpaseo/protocol/mcp-tool-name";
@@ -1243,12 +1244,14 @@ export class ACPAgentClient implements AgentClient {
 
   resolveCapabilities(providerOptions?: ProviderOptions): AgentCapabilityFlags {
     const parsed = ACPProviderOptionsSchema.safeParse(providerOptions ?? {});
-    if (!parsed.success || parsed.data.supportsMcpServers === undefined) {
+    if (!parsed.success) {
       return this.capabilities;
     }
     return {
       ...this.capabilities,
-      supportsMcpServers: parsed.data.supportsMcpServers,
+      supportsMcpServers: parsed.data.supportsMcpServers ?? this.capabilities.supportsMcpServers,
+      supportsAppendSystemPrompt:
+        parsed.data.supportsAppendSystemPrompt ?? this.capabilities.supportsAppendSystemPrompt,
     };
   }
 
@@ -2369,11 +2372,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       this.connection = spawned.connection;
       this.agentCapabilities = spawned.initialize.agentCapabilities ?? null;
 
+      const promptExtension = "microagent.dev/systemPrompt";
+      const systemPrompt =
+        this.baseCapabilities.supportsAppendSystemPrompt &&
+        this.agentCapabilities?._meta?.[promptExtension] === true
+          ? composeAgentSystemPrompt(this.config)
+          : undefined;
+
       const response = await this.runACPRequest(
         () =>
           this.connection!.newSession({
             cwd: this.config.cwd,
             mcpServers: this.acpMcpServers(),
+            ...(systemPrompt ? { _meta: { [promptExtension]: systemPrompt } } : {}),
           }),
         { timeoutMs: this.initializeTimeoutMs, label: "session/new" },
       );
@@ -3021,11 +3032,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     const modelOption = selection.configOption;
     if (!selection.configChoice || !modelOption) {
       if (selection.availableModel && typeof connection.unstable_setSessionModel === "function") {
-        await this.runACPRequest(() => connection.unstable_setSessionModel({ sessionId, modelId }), {
-          timeoutMs: this.controlRequestTimeoutMs,
-          label: "setSessionModel",
-          retireOnTimeout: true,
-        });
+        await this.runACPRequest(
+          () => connection.unstable_setSessionModel({ sessionId, modelId }),
+          {
+            timeoutMs: this.controlRequestTimeoutMs,
+            label: "setSessionModel",
+            retireOnTimeout: true,
+          },
+        );
         this.currentModel = modelId;
         this.pushEvent({
           type: "model_changed",
@@ -5524,7 +5538,8 @@ function buildInternalSubagentToolDetail(context: MapToolDetailContext): ToolCal
       "agent",
       "name",
       "Name",
-    ]) ?? (snapshot.title.trim() || "Sub-agent");
+    ]) ??
+    (snapshot.title.trim() || "Sub-agent");
   const description = readString(rawInput, [
     "description",
     "Description",

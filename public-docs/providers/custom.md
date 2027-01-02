@@ -169,6 +169,8 @@ Add any agent that speaks [ACP](https://agentclientprotocol.com) over stdio by s
 }
 ```
 
+For microagent builds that advertise the `microagent.dev/systemPrompt` ACP extension, set `options.supportsAppendSystemPrompt` to `true` on the provider to pass profile, daemon and plugin instructions when creating a session. Paseo sends the instructions only when the running agent advertises the extension.
+
 ## Adding or relabeling models
 
 `models` replaces the model list entirely. `additionalModels` merges with runtime-discovered models (for ACP providers) or with `models`. Use `additionalModels` to add an extra entry or relabel a discovered model without redeclaring the full list. An entry whose `id` matches a discovered model updates that entry in place.

@@ -3976,6 +3976,7 @@ describe("ACPAgentSession", () => {
             supportsSessionPersistence: true,
             supportsDynamicModes: true,
             supportsMcpServers: true,
+            supportsAppendSystemPrompt: true,
             supportsReasoningStream: true,
             supportsToolInvocations: true,
           },
@@ -3991,7 +3992,12 @@ describe("ACPAgentSession", () => {
           initialize: {
             protocolVersion: PROTOCOL_VERSION,
             agentCapabilities:
-              this.httpCap === undefined ? {} : { mcpCapabilities: { http: this.httpCap } },
+              this.httpCap === undefined
+                ? {}
+                : {
+                    mcpCapabilities: { http: this.httpCap },
+                    ...(this.httpCap ? { _meta: { "microagent.dev/systemPrompt": true } } : {}),
+                  },
           },
         };
       }
@@ -4009,6 +4015,8 @@ describe("ACPAgentSession", () => {
       provider: "test-acp",
       cwd: "/tmp/paseo-acp-test",
       mcpServers,
+      systemPrompt: "Profile instructions",
+      pluginAppendSystemPrompt: ["Manager instructions"],
     });
     await unsupported.initializeNewSession();
 
@@ -4023,6 +4031,8 @@ describe("ACPAgentSession", () => {
       provider: "test-acp",
       cwd: "/tmp/paseo-acp-test",
       mcpServers,
+      systemPrompt: "Profile instructions",
+      pluginAppendSystemPrompt: ["Manager instructions"],
     });
     await supported.initializeNewSession();
 
@@ -4030,6 +4040,7 @@ describe("ACPAgentSession", () => {
     expect(supported.capabilities.supportsHttpMcpServers).toBe(true);
     expect(newSession).toHaveBeenLastCalledWith({
       cwd: "/tmp/paseo-acp-test",
+      _meta: { "microagent.dev/systemPrompt": "Profile instructions\n\nManager instructions" },
       mcpServers: [
         {
           type: "http",
@@ -7923,7 +7934,9 @@ describe("ACPAgentSession RPC timeouts and settled tool calls", () => {
             event.item.type === "tool_call" &&
             event.item.callId === "dangling-tool",
         )
-        .map((event) => (event.type === "timeline" && event.item.type === "tool_call" ? event.item.status : null));
+        .map((event) =>
+          event.type === "timeline" && event.item.type === "tool_call" ? event.item.status : null,
+        );
       expect(danglingStatuses).toEqual(["running", "canceled"]);
     } finally {
       await session.close();
