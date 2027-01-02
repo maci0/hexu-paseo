@@ -377,13 +377,20 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         return;
       }
       writeLifecycleLog(
-        "Worker did not exit after graceful shutdown request; forcing process tree kill",
+        pendingKeepAgents
+          ? "Worker did not exit after graceful shutdown request; killing only the worker"
+          : "Worker did not exit after graceful shutdown request; forcing process tree kill",
         {
           reason,
           supervisorPid: process.pid,
           workerPid: currentChild.pid ?? null,
         },
       );
+      if (pendingKeepAgents) {
+        // The agents it leaves running are its children, so a tree kill would end them too.
+        currentChild.kill("SIGKILL");
+        return;
+      }
       void signalProcessTree(currentChild, "SIGKILL").catch((error) => {
         writeLifecycleLog("Failed to force-kill worker process tree", {
           error: error instanceof Error ? error.message : String(error),
