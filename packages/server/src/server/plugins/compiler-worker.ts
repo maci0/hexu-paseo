@@ -1,5 +1,6 @@
 import type { ZodIssue } from "zod";
 import { compilePlugin, compileDirectoryPlugin, resolveDirectoryPlugin } from "./compiler-build.js";
+import { compileNativePlugin } from "./compiler-native.js";
 import { runPluginBuild } from "./preparation-build.js";
 import type { CompilerTask } from "./compiler.js";
 
@@ -37,6 +38,9 @@ async function run(task: CompilerTask): Promise<void> {
         break;
       case "directory":
         value = await compileDirectoryPlugin(task.directory, task.version, task.builtinId);
+        break;
+      case "native":
+        value = await compileNativePlugin(task.bundle, task.runtime, task.cache);
         break;
       case "prepare":
         await runPluginBuild(

@@ -1,3 +1,4 @@
+import { measurePromptContributions } from "./context-stats.js";
 import { isDeepStrictEqual } from "node:util";
 import type pino from "pino";
 import type {
@@ -22,6 +23,12 @@ export interface SessionOpenPlugin {
 export interface SessionAttachmentPlugins {
   /** The running plugins that declare `agent.open.before`, in the order a session open runs them. */
   sessionOpenPlugins(): SessionOpenPlugin[];
+  recordContext?(contribution: {
+    pluginId: string;
+    pluginInstanceId: string;
+    systemPromptBytes: number;
+    tools: readonly AttachedAgentTool[];
+  }): void;
   /** Every running plugin process, so a closed session leaves no tool definitions behind. */
   detachEverywhere(agentId: string): void;
 }
@@ -148,6 +155,26 @@ export class SessionAttachments {
     if (!opened) return;
     this.pending.delete(agentId);
     this.attachments.set(agentId, opened);
+    if (!this.plugins.recordContext || opened.launched.length === 0) return;
+    const { capabilities, appendSystemPrompt } = opened.base;
+    const prompts =
+      capabilities?.appendSystemPrompt !== false
+        ? measurePromptContributions(appendSystemPrompt, opened.launched)
+        : undefined;
+    const disabledTools = capabilities?.disabledTools ?? [];
+    for (const { pluginId, pluginInstanceId, tools } of opened.launched) {
+      let injectedTools = tools;
+      if (capabilities?.tools === false) injectedTools = [];
+      else if (disabledTools.length > 0) {
+        injectedTools = tools.filter(({ name }) => !disabledTools.includes(name));
+      }
+      this.plugins.recordContext({
+        pluginId,
+        pluginInstanceId,
+        systemPromptBytes: prompts?.get(pluginId) ?? 0,
+        tools: injectedTools,
+      });
+    }
   }
 
   /** The last open's result never launched. The session that is still running keeps its record. */

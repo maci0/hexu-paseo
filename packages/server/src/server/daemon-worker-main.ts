@@ -5,6 +5,7 @@ import { createPaseoDaemon, formatListenTarget } from "./bootstrap.js";
 import { flushCompileCacheAfterReady } from "./compile-cache.js";
 import { loadConfig } from "./config.js";
 import { resolvePaseoHome } from "./paseo-home.js";
+import { safeMemoryUsage, serializeCrashError } from "./crash-error.js";
 import { createRootLogger } from "./logger.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
@@ -17,6 +18,16 @@ type SupervisorLifecycleMessage =
   | {
       type: "paseo:shutdown";
       reason: string;
+      keepTerminals: boolean;
+      keepAgents: boolean;
+    }
+  | {
+      type: "paseo:standby";
+      listen: string;
+      serverId: string;
+    }
+  | {
+      type: "paseo:quiesced";
       keepTerminals: boolean;
       keepAgents: boolean;
     }
@@ -398,21 +409,10 @@ async function main() {
 
   installSupervisorLivenessGuard();
 
-  try {
-    daemon = await createPaseoDaemon(
-      {
-        ...config,
-        onLifecycleIntent: handleLifecycleIntent,
-      },
-      logger,
-    );
-  } catch (err) {
-    logger.fatal({ err }, "Daemon bootstrap failed");
-    throw err;
-  }
+  const warmStandby = process.env.HEXU_WARM_STANDBY === "1";
 
-  try {
-    await daemon.start();
+  const publishReadyToSupervisor = async () => {
+    if (!daemon) return;
     const listenTarget = daemon.getListenTarget();
     const listen = formatListenTarget(listenTarget);
     if (!listen) {
@@ -439,6 +439,46 @@ async function main() {
       ...(ownerEndpoint ? { ownerEndpoint } : {}),
     });
     flushCompileCacheAfterReady();
+  };
+
+  try {
+    daemon = await createPaseoDaemon(
+      {
+        ...config,
+        warmStandby,
+        onWarmActivated: publishReadyToSupervisor,
+        onWarmQuiesced: () => {
+          sendSupervisorLifecycleMessage({
+            type: "paseo:quiesced",
+            keepTerminals: true,
+            keepAgents: true,
+          });
+        },
+        onLifecycleIntent: handleLifecycleIntent,
+      },
+      logger,
+    );
+  } catch (err) {
+    logger.fatal({ err }, "Daemon bootstrap failed");
+    throw err;
+  }
+
+  try {
+    await daemon.start();
+    if (warmStandby) {
+      const listenTarget = daemon.getListenTarget();
+      const listen = formatListenTarget(listenTarget);
+      if (!listen) {
+        throw new Error("Warm-standby daemon did not expose a listen target after startup");
+      }
+      sendSupervisorLifecycleMessage({
+        type: "paseo:standby",
+        listen,
+        serverId: daemon.getServerId(),
+      });
+    } else {
+      await publishReadyToSupervisor();
+    }
   } catch (err) {
     logger.fatal({ err }, "Daemon failed to start listening");
     throw err;
@@ -447,13 +487,30 @@ async function main() {
   process.on("SIGTERM", () => beginShutdown("SIGTERM"));
   process.on("SIGINT", () => beginShutdown("SIGINT"));
 
-  process.on("uncaughtException", (err) => {
-    logger.fatal({ err }, "Uncaught exception — daemon crashing");
+  process.on("uncaughtException", (err, origin) => {
+    const serialized = serializeCrashError(err);
+    const memory = safeMemoryUsage();
+    logger.fatal(
+      {
+        err: serialized,
+        origin,
+        ...(memory ? { memory } : {}),
+      },
+      "Uncaught exception - daemon crashing",
+    );
     exitAfterPinoFlush();
   });
 
   process.on("unhandledRejection", (reason) => {
-    logger.fatal({ err: reason }, "Unhandled promise rejection — daemon crashing");
+    const serialized = serializeCrashError(reason);
+    const memory = safeMemoryUsage();
+    logger.fatal(
+      {
+        err: serialized,
+        ...(memory ? { memory } : {}),
+      },
+      "Unhandled promise rejection - daemon crashing",
+    );
     exitAfterPinoFlush();
   });
 }

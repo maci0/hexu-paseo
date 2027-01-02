@@ -677,6 +677,59 @@ describe("turbopaseo TP3 protocol", () => {
     try { unlinkSync(sockPath); } catch {}
   });
 
+  it("streams large UTF-8 text frames across surrogate boundaries and contains inbound handler errors", async () => {
+    const sockPath = `/tmp/tp3-chunk-test-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.sock`;
+    try { unlinkSync(sockPath); } catch {}
+    let serverReceived = "";
+    let serverAdapter: Tp3UnixSocketAdapter | null = null;
+    const server = createTp3UnixServer(sockPath, (ws) => {
+      serverAdapter = ws;
+      ws.on("message", (data: string | Buffer) => {
+        if (typeof data === "string") {
+          serverReceived = data;
+          ws.send(data);
+        }
+      });
+    });
+    await new Promise<void>((r) => server.once("listening", r));
+
+    const rawClient = netConnect(sockPath);
+    await new Promise<void>((r) => rawClient.once("connect", r));
+    const client = new Tp3UnixSocketAdapter(rawClient);
+
+    // Place a UTF-16 surrogate pair (rocket emoji) right across the 16384-unit chunk boundary.
+    const prefix = "a".repeat(16383);
+    const largeText = `${prefix}\u{1F680}${"b".repeat(40000)}\u{1F680}`;
+
+    const echoed = await new Promise<string>((resolve) => {
+      client.once("message", (d: string | Buffer) => resolve(String(d)));
+      client.send(largeText);
+    });
+    expect(serverReceived).toBe(largeText);
+    expect(echoed).toBe(largeText);
+
+    // Verify a throwing message listener emits an adapter error and closes only that socket.
+    const adapterErrors: Error[] = [];
+    client.on("error", (err: Error) => adapterErrors.push(err));
+    client.on("message", () => {
+      throw new RangeError("simulated inbound framing failure");
+    });
+    serverAdapter!.send("trigger-inbound-error");
+    await new Promise<void>((resolve) => {
+      if (adapterErrors.length > 0) {
+        resolve();
+        return;
+      }
+      client.once("error", () => resolve());
+    });
+    expect(adapterErrors[0]).toBeInstanceOf(RangeError);
+    expect(client.readyState).toBe(3);
+
+    client.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+    try { unlinkSync(sockPath); } catch {}
+  });
+
   it("encodes native TP3 DIFF_CHUNK (0x27) standalone and inside coalesced super-frames", () => {
     const s = new TurbopaseoServerSession(deflate, 3, { streamDict: false });
     const hunks = new TextEncoder().encode("@@ -1,3 +1,4 @@\n+hello tp3\n");

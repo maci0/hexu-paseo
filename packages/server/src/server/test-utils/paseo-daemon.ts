@@ -23,6 +23,8 @@ interface TestPaseoDaemonOptions {
     Parameters<typeof createPaseoDaemon>[2]
   >["authenticationOptions"];
   daemonVersion?: string;
+  warmStandby?: boolean;
+  handoverToken?: string;
   desktopManaged?: boolean;
   downloadTokenTtlMs?: number;
   corsAllowedOrigins?: string[];
@@ -64,7 +66,7 @@ interface TestPaseoDaemonOptions {
   trustedProxies?: PaseoDaemonConfig["trustedProxies"];
   agentProfiles?: AgentProfile[];
   autoArchiveAfterMerge?: boolean;
-  resumeOnStartup?: boolean;
+  resumeOnStartup?: PaseoDaemonConfig["resumeOnStartup"];
   resumePrompt?: string;
   pluginsEnabled?: PaseoDaemonConfig["pluginsEnabled"];
   pluginRegistryUrl?: PaseoDaemonConfig["pluginRegistryUrl"];
@@ -252,6 +254,8 @@ async function prepareTestDaemonConfig(
     listen,
     paseoHome,
     daemonVersion: options.daemonVersion,
+    warmStandby: options.warmStandby,
+    handoverToken: options.handoverToken,
     desktopManaged: options.desktopManaged,
     corsAllowedOrigins: options.corsAllowedOrigins ?? [],
     hostnames: options.hostnames ?? true,

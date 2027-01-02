@@ -102,6 +102,9 @@ export const CLIENT_CAPS = {
   // The device saves the host password and sends it on every connection, so it needs no saved
   // sign-in from a password.
   keepsHostPassword: "keeps_host_password",
+  // COMPAT(resumeOnStartupModes): clients advertising this accept "off" | "prompt" | "auto" for
+  // MutableDaemonConfig.resumeOnStartup. Clients without it receive legacy booleans.
+  resumeOnStartupModes: "resume_on_startup_modes",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

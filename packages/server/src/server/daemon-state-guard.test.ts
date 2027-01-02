@@ -77,6 +77,24 @@ describe("DaemonStateGuard", () => {
     ).toBe(true);
   });
 
+  test("async checks enforce the same protections for symlinks and missing paths", async () => {
+    const home = createHomeFixture();
+    const cwd = join(home, "workspaces", "wks_0123456789abcdef");
+    symlinkSync(home, join(cwd, "escape"), "junction");
+    for (const owner of [false, true]) {
+      const guard = new DaemonStateGuard({ paseoHome: home, canAccessDaemonState: () => owner });
+      await expect(guard.reachesDaemonStateAsync({ cwd, relativePath: "notes.txt" })).resolves.toBe(
+        false,
+      );
+      await expect(
+        guard.reachesDaemonStateAsync({ cwd, relativePath: join("escape", "missing.json") }),
+      ).resolves.toBe(!owner);
+      await expect(
+        guard.reachesDaemonStateAsync({ cwd, relativePath: join("escape", "client-keypair.json") }),
+      ).resolves.toBe(true);
+    }
+  });
+
   test("allows non-blanket-banned daemon state paths when caller has full access", () => {
     const home = createHomeFixture();
     const guard = new DaemonStateGuard({

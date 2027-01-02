@@ -1,9 +1,11 @@
 import { readFile, symlink, writeFile } from "node:fs/promises";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { readPluginManifest, type PluginManifest } from "./manifest.js";
 import { PluginSettingsStore } from "./settings/index.js";
+import { DaemonEventBus } from "../events/bus.js";
+import type { WasmReply } from "./wasm-server-process.js";
 import { WasmServerHost } from "./wasm-server-host.js";
 
 let dir: string;
@@ -302,4 +304,204 @@ test("aborts execution and bounds shutdown", async () => {
   expect(await guest.call("read", {})).toEqual({ value: 42 });
   await guest.close();
   await expect(guest.call("read", {})).rejects.toThrow("stopped");
+});
+
+test("validates manifest events declarations and preserves managerSummary", async () => {
+  await writeFile(
+    path.join(dir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "probe",
+      wasm: { abi: 1, server: "guest.wasm" },
+      events: {
+        publishes: ["custom.probe.*"],
+        subscribes: [{ pattern: "agent.turn.*", maxBatch: 16 }],
+      },
+      managerSummary: { title: "Probe" },
+    }),
+  );
+  const parsed = await readPluginManifest(dir);
+  expect(parsed.events?.publishes).toEqual(["custom.probe.*"]);
+  expect(parsed.events?.subscribes).toEqual([{ pattern: "agent.turn.*", maxBatch: 16 }]);
+  expect(parsed.managerSummary).toEqual({ title: "Probe" });
+
+  // Reserved namespace publish declaration is rejected fail-closed.
+  await writeFile(
+    path.join(dir, "paseo-plugin.json"),
+    JSON.stringify({
+      id: "probe",
+      wasm: { abi: 1, server: "guest.wasm" },
+      events: { publishes: ["agent.turn.*"] },
+    }),
+  );
+  await expect(readPluginManifest(dir)).rejects.toThrow(/custom\.probe\.\*/);
+});
+
+test("dispatches event micro-batches through hexu_eval_v1 using the standard 1-key output envelope", async () => {
+  const eventReply =
+    '{"output":{"ackSeq":7,"emit":[{"topic":"custom.probe.seen","payload":{"count":1}}]}}';
+  const manifestData = Buffer.from(greeting);
+  const replyData = Buffer.from(eventReply);
+  const answer = (ptr: number, len: number) => i64(ptr * 2 ** 32 + len);
+  // Check byte at input+2: '{"method":...' has 'm' (109), '{"kind":"event"...' has 'k' (107).
+  const keyChar = [...i32(16384 + 2), 0x2d, 0, 0];
+  const evalBody = body(
+    ...keyChar,
+    ...i32(107),
+    0x46,
+    0x04,
+    0x40, // k: kind=event
+    ...answer(manifestData.length, replyData.length),
+    0x0f,
+    0x0b,
+    ...answer(0, manifestData.length),
+  );
+  const wasmBytes = Uint8Array.from([
+    0,
+    97,
+    115,
+    109,
+    1,
+    0,
+    0,
+    0,
+    ...section(1, 3, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e, 0x60, 0, 0),
+    ...section(3, 3, 0, 1, 2),
+    ...section(5, 1, 1, 1, 2),
+    ...section(
+      7,
+      4,
+      ...name("memory"),
+      2,
+      0,
+      ...name("hexu_input_v1"),
+      0,
+      0,
+      ...name("hexu_eval_v1"),
+      0,
+      1,
+      ...name("hexu_server_shutdown"),
+      0,
+      2,
+    ),
+    ...section(10, 3, ...body(...i32(16384)), ...evalBody, ...body()),
+    ...section(11, 1, 0, ...i32(0), 0x0b, ...vector([...manifestData, ...replyData])),
+  ]);
+
+  const guest = await load(wasmBytes);
+  const result = await guest.dispatchEvents("sub-1", [
+    {
+      seq: 7,
+      eventId: "evt_7",
+      topic: "agent.turn.finished",
+      source: { kind: "daemon" },
+      occurredAtMs: 1700000000000,
+      schemaVersion: 1,
+      redaction: "metadata_only",
+      payload: { status: "idle" },
+    },
+  ]);
+
+  expect(result.ackSeq).toBe(7);
+  expect(result.emit).toEqual([{ topic: "custom.probe.seen", payload: { count: 1 } }]);
+
+  // Rejects ackSeq exceeding batch max seq (7 > 5) fail-closed before committing KV state.
+  await expect(
+    guest.dispatchEvents("sub-1", [
+      {
+        seq: 5,
+        eventId: "evt_5",
+        topic: "agent.turn.finished",
+        source: { kind: "daemon" },
+        occurredAtMs: 1700000000000,
+        schemaVersion: 1,
+        redaction: "metadata_only",
+        payload: { status: "idle" },
+      },
+    ]),
+  ).rejects.toThrow(/must acknowledge an event in the batch/);
+
+  // Explicit lag control delivery works via the same single serial lane.
+  const lagResult = await guest.dispatchLagControl("sub-1", {
+    kind: "lagged",
+    reason: "slow_consumer",
+    busEpoch: "epoch-1",
+    dropped: 3,
+    nextSeq: 8,
+    resyncRequired: true,
+    lagCounter: 1,
+    resyncToken: "tok-1",
+  });
+  expect(lagResult.ackSeq).toBe(7);
+});
+
+test.each([
+  ["missing ACK", { emit: [] }, undefined, /ackSeq/],
+  ["zero progress", { ackSeq: 6 }, undefined, /ackSeq/],
+  ["invalid topic", { ackSeq: 7, emit: [{ topic: "bad.*" }] }, undefined, /Invalid segment/],
+  [
+    "oversize emit",
+    {
+      ackSeq: 7,
+      emit: [{ topic: "custom.probe.large", payload: Array(20).fill("é".repeat(900)) }],
+    },
+    undefined,
+    /size|bytes/i,
+  ],
+  [
+    "stale incarnation",
+    { ackSeq: 7 },
+    () => {
+      throw new Error("incarnation changed");
+    },
+    /incarnation/,
+  ],
+  [
+    "hop limit",
+    { ackSeq: 7, emit: [{ topic: "custom.probe.deep" }] },
+    () => {
+      const bus = new DaemonEventBus({ maxCausalDepth: 1 });
+      bus.registerPluginPolicy("probe", { publishes: ["custom.probe.>"] });
+      bus.validatePublish({
+        topic: "custom.probe.deep",
+        source: { kind: "plugin", pluginId: "probe" },
+        causalDepth: 2,
+      });
+    },
+    /causal hop depth/i,
+  ],
+] as const)("leaves KV unchanged after %s", async (_label, output, validate, error) => {
+  const statePath = path.join(dir, "wasm-kv.json");
+  const originalState = '[["count","1"]]';
+  await writeFile(statePath, originalState);
+  const guest = await load(binary());
+  const exchange = vi
+    .spyOn(guest as unknown as { exchange: () => Promise<WasmReply> }, "exchange")
+    .mockResolvedValue({
+      response: JSON.stringify({ output }),
+      state: '[["count","2"]]',
+    });
+  try {
+    await expect(
+      guest.dispatchEvents(
+        "sub-1",
+        [
+          {
+            seq: 7,
+            eventId: "evt_7",
+            topic: "agent.turn.finished",
+            source: { kind: "daemon" },
+            occurredAtMs: 0,
+            schemaVersion: 1,
+            redaction: "metadata_only",
+            payload: {},
+          },
+        ],
+        undefined,
+        validate,
+      ),
+    ).rejects.toThrow(error);
+    expect(await readFile(statePath, "utf8")).toBe(originalState);
+  } finally {
+    exchange.mockRestore();
+  }
 });

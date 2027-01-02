@@ -39,6 +39,11 @@ export type WorkspaceBackingDisposeResult =
 
 export interface WorkspaceBackingPrepareDisposalOptions {
   teardownTargets: ReadonlyArray<{ workspaceId: string; cwd: string }>;
+  /**
+   * Check trust as usual but leave the commands to the workspace that still works in the same
+   * folder: running them now could delete what it uses, such as a database.
+   */
+  teardownLater?: boolean;
   checkoutWorkspaceIds: readonly string[];
   requestId: string;
   checkpoint: () => void;
@@ -271,7 +276,9 @@ class PaseoWorktreeBacking implements WorkspaceBacking {
       Boolean(await this.dependencies.isCheckoutUntrusted(this.path));
 
     try {
-      for (const teardownTarget of uniqueTeardownTargets(teardownPlan.allowedTargets)) {
+      for (const teardownTarget of uniqueTeardownTargets(
+        options.teardownLater ? [] : teardownPlan.allowedTargets,
+      )) {
         options.checkpoint();
         await runWorktreeTeardownCommands({
           worktreePath: this.path,

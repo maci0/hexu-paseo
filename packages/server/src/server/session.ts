@@ -1,7 +1,20 @@
 import { McpImportSession } from "../mcp/session.js";
 // New session subsystems live under `session/<domain>/`, not in this file.
+import {
+  workspaceScopeFromIds,
+  type DaemonEventBridge,
+  type DaemonEventBus,
+} from "./events/index.js";
+import { EventsSession, isEventsRequest } from "./session/events/events-session.js";
 import { SourceTransportClosedError } from "./websocket/source-transport-closed.js";
 import { managePluginStorage } from "./plugins/storage.js";
+import {
+  DEFAULT_TRAFFIC_RECENT_LIMIT,
+  type AuthenticatedTrafficContext,
+  type ForwardDispatchResult,
+  type TrafficInspector,
+  type TrafficInterceptorReplySink,
+} from "./traffic-inspector.js";
 import {
   findCheckoutWorkspace,
   listCheckoutCandidates,
@@ -10,6 +23,10 @@ import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { WorkspaceSandboxManager } from "./workspace-sandbox/index.js";
+import {
+  AGENT_ISOLATION_METADATA_KEY,
+  type AgentIsolationManager,
+} from "./agent/isolation/index.js";
 import {
   projectAgentMessageReceipt,
   type AgentPromptSource,
@@ -68,7 +85,11 @@ import {
 } from "./agent/background-work/index.js";
 import { WorkspaceSetupObservation } from "./workspace-setup-observation.js";
 import { ensureDirectory } from "./ensure-directory.js";
-import { SessionDelivery, type OwnedSubscription } from "./session/owned-subscriptions/index.js";
+import {
+  SessionDelivery,
+  type OwnedSubscription,
+  type RequestTrafficSource,
+} from "./session/owned-subscriptions/index.js";
 import { handleSteerQueueRequest } from "./session/steer-queue.js";
 import {
   createAgentQueueBackend,
@@ -161,6 +182,7 @@ import {
   type WorkspaceScriptsService,
 } from "./session/workspace-scripts/workspace-scripts-service.js";
 import { toWireDaemonConfig, type DaemonConfigStore } from "./daemon-config-store.js";
+import type { RestartRecoveryController } from "./agent/restart-recovery/index.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { workspaceStatusForClient } from "./workspace-waiting-status-compat.js";
@@ -760,6 +782,8 @@ export interface SessionOptions {
   lanRuntime?: LanSessionRuntime;
   tunnelManager?: TunnelManager;
   mcpServer?: PaseoMcpServer;
+  eventBus?: DaemonEventBus;
+  eventBridge?: DaemonEventBridge;
   sourceId?: string;
   routed?: boolean;
   principalId?: string;
@@ -823,6 +847,7 @@ export interface SessionOptions {
   workspaceRuntimeStore: WorkspaceRuntimeStore;
   workspaceAutoName: WorkspaceAutoName;
   workspaceSandbox?: WorkspaceSandboxManager;
+  agentIsolation?: AgentIsolationManager;
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
@@ -943,6 +968,24 @@ export interface SessionOptions {
     currentPassword?: string;
   }) => Promise<DaemonPasswordChangeOutcome>;
   compactDatabase?: DaemonSessionOptions["compactDatabase"];
+  trafficInspection?: SessionTrafficInspection;
+  restartRecovery?: RestartRecoveryController;
+}
+
+export interface SessionTrafficInspection {
+  readonly inspector: TrafficInspector;
+  readonly isCurrentEpoch: (sessionEpoch: number) => boolean;
+  readonly resolveContext: (
+    source: object | undefined,
+    meta: {
+      readonly method: string;
+      readonly requestId?: string;
+      readonly workspaceId?: string;
+      readonly payloadBytes: number;
+      readonly getLivePermissions: () => readonly DaemonPermission[];
+    },
+  ) => AuthenticatedTrafficContext | null;
+  readonly isDisconnected?: (source: object | undefined) => boolean;
 }
 
 export type SessionLifecycleIntent =
@@ -993,6 +1036,27 @@ function sessionRequestId(message: SessionInboundMessage): string | null {
     return message.payload.requestId;
   }
   return null;
+}
+
+function extractMessageWorkspaceId(message: SessionInboundMessage): string | undefined {
+  if (
+    "workspaceId" in message &&
+    typeof message.workspaceId === "string" &&
+    message.workspaceId.length > 0
+  ) {
+    return message.workspaceId;
+  }
+  if (
+    "payload" in message &&
+    typeof message.payload === "object" &&
+    message.payload !== null &&
+    "workspaceId" in message.payload &&
+    typeof message.payload.workspaceId === "string" &&
+    message.payload.workspaceId.length > 0
+  ) {
+    return message.payload.workspaceId;
+  }
+  return undefined;
 }
 
 type RegistryTransition = "created" | "unarchived" | "existing";
@@ -1105,11 +1169,7 @@ export class Session {
     this.routed = routed;
   }
   readonly delivery = new SessionDelivery(
-    (source, message) => {
-      if (!this.authorization.allowsOutbound(message)) return;
-      if (this.onMessageToSource) return this.onMessageToSource(source, message);
-      this.onMessage(message);
-    },
+    (source, message) => this.sendOwnedMessage(source, message),
     (source, frame) => {
       if (this.onBinaryMessageToSource) {
         return this.onBinaryMessageToSource(source, frame);
@@ -1159,6 +1219,7 @@ export class Session {
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
+  private readonly trafficInspection: SessionTrafficInspection | null;
   private readonly rewindInitiators = new Map<string, object | undefined>();
   private readonly historySearches = new WeakMap<object, Map<string, AbortController>>();
 
@@ -1175,11 +1236,13 @@ export class Session {
   private readonly workspaceRuntimeStore: WorkspaceRuntimeStore;
   private readonly workspaceAutoName: WorkspaceAutoName;
   private readonly workspaceSandbox: WorkspaceSandboxManager | undefined;
+  private readonly agentIsolation: AgentIsolationManager | undefined;
   private readonly gitMutation: GitMutationService;
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
   private workspaceBaseBranch: WorkspaceBaseBranchService | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
+  private readonly restartRecovery: RestartRecoveryController | undefined;
   private readonly pushNotifications: PushRegistrar;
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   // What worktree setup and teardown commands run through: the plugins' hooks, or none.
@@ -1257,6 +1320,9 @@ export class Session {
   private readonly agentConfigSession: AgentConfigSession;
   private readonly projectConfigSession: ProjectConfigSession;
   private readonly daemonSession: DaemonSession;
+  private readonly eventBus?: DaemonEventBus;
+  private readonly eventBridge?: DaemonEventBridge;
+  private readonly eventsSession?: EventsSession;
   private readonly getSourceLocalEndpoint?: (source: object) => string | undefined;
   private readonly isSourceOnRelay?: (source: object | undefined) => boolean;
   private readonly hubExecutionController: HubExecutionController | null;
@@ -1402,7 +1468,9 @@ export class Session {
       canAccessDaemonState,
     });
     this.pluginRuntime = pluginRuntime;
+    this.restartRecovery = options.restartRecovery;
     this.orchestrationSkills = orchestrationSkills;
+    this.trafficInspection = options.trafficInspection ?? null;
     this.sessionLogger = logger.child({
       module: "session",
       clientId: this.clientId,
@@ -1721,6 +1789,23 @@ export class Session {
     this.publishClipboardSync = publishClipboardSync;
     this.getSourceLocalEndpoint = options.getSourceLocalEndpoint;
     this.isSourceOnRelay = options.isSourceOnRelay;
+    this.eventBus = options.eventBus;
+    this.eventBridge = options.eventBridge;
+    if (this.eventBus) {
+      this.eventsSession = new EventsSession({
+        eventBus: this.eventBus,
+        delivery: this.delivery,
+        emit: (msg) => this.emit(msg),
+        emitForSource: (msg, source) => this.emitForSource(msg, source),
+        getPermissions: () => this.getPermissions(),
+        getPluginId: () => this.pluginId,
+        getPrincipalId: () => options.principalId ?? this.clientId,
+        getWorkspaceScope: () => {
+          const scope = this.authorization.getScope();
+          return workspaceScopeFromIds(scope?.workspaceIds ?? null);
+        },
+      });
+    }
     this.daemonSession = new DaemonSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -1766,6 +1851,7 @@ export class Session {
       getPermissions: () => this.getPermissions(),
       hubRelationships: options.hubRelationships,
       reloadConfig: () => daemonConfigStore.reload(),
+      getAgentIsolationStatus: () => options.agentIsolation?.getStatus() ?? null,
       compactDatabase: options.compactDatabase,
     });
     this.hubExecutionController = options.hubExecutionAgents
@@ -1778,6 +1864,7 @@ export class Session {
       : null;
     this.daemonConfigStore = daemonConfigStore;
     this.workspaceSandbox = options.workspaceSandbox;
+    this.agentIsolation = options.agentIsolation;
     this.terminalManager = terminalManager;
     this.terminalController = new TerminalSessionController({
       terminalManager,
@@ -3191,6 +3278,21 @@ export class Session {
       payload.backgroundWork = this.agentManager.getAgentBackgroundWorkSummary(payload.id);
       payload.waitingOn = this.agentManager.getAgentWaitingOn(payload.id);
       payload.localWaitingOn = this.agentManager.getAgentLocalWaitingOn(payload.id);
+      const isolation = this.agentIsolation?.getAgentIsolationStatus(payload.id);
+      if (isolation) {
+        payload.metadata = {
+          ...(payload.metadata ?? {}),
+          [AGENT_ISOLATION_METADATA_KEY]: {
+            mode: isolation.mode,
+            backend: isolation.backend,
+            fallback: isolation.fallback,
+            egressAuditEnabled: isolation.egressAuditEnabled,
+            egressDomainCount: isolation.egressDomains.length,
+            totalEgressAllowed: isolation.totalEgressAllowed,
+            totalEgressBlocked: isolation.totalEgressBlocked,
+          },
+        };
+      }
     }
     return payload;
   }
@@ -3335,11 +3437,199 @@ export class Session {
   /**
    * Main entry point for processing session messages
    */
-  public async handleMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
-    return this.delivery.request(source, msg, () => this.handleRequest(msg, source));
+  public async handleMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+    payloadBytes = 0,
+  ): Promise<void> {
+    const trafficCtx = this.resolveTrafficContext(source, {
+      method: msg.type,
+      requestId: sessionRequestId(msg) ?? undefined,
+      workspaceId: extractMessageWorkspaceId(msg),
+      payloadBytes,
+    });
+    const trafficSource = trafficCtx ? { sessionEpoch: trafficCtx.sessionEpoch } : undefined;
+    return this.delivery.request(
+      source,
+      msg,
+      () => this.handleRequest(msg, source, trafficCtx, trafficSource),
+      trafficSource,
+    );
   }
 
-  private async handleRequest(msg: SessionInboundMessage, source?: object): Promise<void> {
+  private resolveTrafficContext(
+    source: object | undefined,
+    meta: {
+      readonly method: string;
+      readonly requestId?: string;
+      readonly workspaceId?: string;
+      readonly payloadBytes: number;
+    },
+  ): AuthenticatedTrafficContext | null {
+    if (!this.trafficInspection) {
+      return null;
+    }
+    return this.trafficInspection.resolveContext(source, {
+      ...meta,
+      getLivePermissions: () => this.authorization.listPermissions(),
+    });
+  }
+
+  private createTrafficReplySink(msg: SessionInboundMessage): TrafficInterceptorReplySink {
+    const requestId = sessionRequestId(msg);
+    return {
+      send: (message) => {
+        if (message.type === "protocol_diagnostic") {
+          this.delivery.sendRequestDiagnostic(message);
+        } else {
+          this.emit(message);
+        }
+      },
+      sendError: (error, code = "interceptor_error") => {
+        if (requestId) {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: msg.type,
+              error,
+              code,
+            },
+          });
+        }
+      },
+    };
+  }
+
+  private createBinaryTrafficReplySink(): TrafficInterceptorReplySink {
+    return {
+      send: (message) => {
+        this.emit(message);
+      },
+      sendError: () => {
+        // Binary frames carry no correlated JSON requestId reply envelope.
+      },
+    };
+  }
+
+  private rejectTrafficRequest(
+    context: AuthenticatedTrafficContext | null,
+    reply: TrafficInterceptorReplySink,
+    reason: string,
+    code: string,
+  ): string {
+    const inspector = this.trafficInspection?.inspector;
+    if (context && inspector?.rejectDuplicate(context, reply)) return "duplicate_request_id";
+    reply.sendError(reason, code);
+    if (context) inspector?.recordTerminalRejection(context, code);
+    return code;
+  }
+
+  private async executeAuthorizedInboundMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<ForwardDispatchResult> {
+    try {
+      if (isEventsRequest(msg)) {
+        if (this.eventsSession) {
+          this.eventsSession.handle(msg, source);
+        } else {
+          this.emitForSource(
+            {
+              type: "rpc_error",
+              payload: {
+                requestId: msg.requestId,
+                requestType: msg.type,
+                error: "Event bus is unavailable on this daemon",
+                code: "unavailable",
+              },
+            },
+            source,
+          );
+          return { status: "error", errorCode: "unavailable" };
+        }
+      } else if (isAuthenticationRequest(msg)) {
+        await this.authenticationSession.handle(msg, source);
+      } else {
+        await this.dispatchInboundMessage(msg, source);
+      }
+      if (this.trafficInspection?.isDisconnected?.(source) === true) {
+        return { status: "disconnected" };
+      }
+      if (this.delivery.requestSignal.aborted) {
+        return { status: "cancelled" };
+      }
+      return { status: "ok" };
+    } catch (error) {
+      if (error instanceof PluginAccessDeniedError) {
+        this.emitAccessDenied({
+          operation: `plugin.rpc:${error.pluginId}.${error.method}`,
+          requirement: { kind: "any_permission", permissions: error.requiredPermissions },
+          reason: error.message,
+        });
+        const requestId = sessionRequestId(msg);
+        if (requestId) {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: msg.type,
+              error: error.message,
+              code: error.code,
+            },
+          });
+        }
+        return { status: "error", errorCode: error.code };
+      }
+      const err = error instanceof Error ? error : new Error(String(error));
+      this.sessionLogger.error({ err }, "Error handling message");
+
+      const requestId =
+        "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
+      if (typeof requestId === "string") {
+        try {
+          this.emit({
+            type: "rpc_error",
+            payload: {
+              requestId,
+              requestType: msg.type,
+              error: `Request failed: ${err.message}`,
+              code: "handler_error",
+            },
+          });
+        } catch (emitError) {
+          this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
+        }
+      }
+
+      this.emit({
+        type: "activity_log",
+        payload: {
+          id: uuidv4(),
+          timestamp: new Date(),
+          type: "error",
+          content: `Error: ${err.message}`,
+        },
+      });
+      if (this.trafficInspection?.isDisconnected?.(source) === true) {
+        return { status: "disconnected" };
+      }
+      if (err.name === "AbortError") {
+        return { status: "cancelled" };
+      }
+      return { status: "error", errorCode: "handler_error" };
+    }
+  }
+
+  private async handleRequest(
+    msg: SessionInboundMessage,
+    source: object | undefined,
+    trafficCtx: AuthenticatedTrafficContext | null,
+    trafficSource: RequestTrafficSource | undefined,
+  ): Promise<void> {
+    const rpcStartedAt = this.eventBridge ? performance.now() : 0;
+    let rpcOk = true;
+    let rpcErrorCode: string | undefined;
     this.inflightRequests++;
     if (this.inflightRequests > this.peakInflightRequests) {
       this.peakInflightRequests = this.inflightRequests;
@@ -3354,113 +3644,87 @@ export class Session {
           },
           "agent.session.inbound",
         );
+      const inspector = this.trafficInspection?.inspector;
+      const reply = this.createTrafficReplySink(msg);
       const accessCheck = this.authorization.checkInbound(msg);
       if (!accessCheck.allowed) {
-        const requestId = sessionRequestId(msg);
+        rpcOk = false;
+        const errorCode = msg.type.startsWith("hosts.") ? "permission_denied" : "access_denied";
         this.emitAccessDenied({
           operation: msg.type,
           requirement: requirementFromPermissionRequirement(accessCheck.requirement),
           reason: `Session is not authorized for ${msg.type}`,
         });
-        if (requestId) {
-          this.emit({
-            type: "rpc_error",
-            payload: {
-              requestId,
-              requestType: msg.type,
-              error: `Session is not authorized for ${msg.type}`,
-              code: msg.type.startsWith("hosts.") ? "permission_denied" : "access_denied",
-            },
-          });
-        }
+        rpcErrorCode = this.rejectTrafficRequest(
+          trafficCtx,
+          reply,
+          `Session is not authorized for ${msg.type}`,
+          errorCode,
+        );
         return;
       }
       if (this.authorization.hasScope() && needsScopeCheck(msg)) {
         await this.scopeResolver.refresh();
         const scopeCheck = await checkInboundScope(msg, this.scopeResolver);
+        if (trafficCtx && !this.trafficInspection?.isCurrentEpoch(trafficCtx.sessionEpoch)) {
+          rpcOk = false;
+          rpcErrorCode = "disconnected";
+          return;
+        }
         if (!scopeCheck.allowed) {
+          rpcOk = false;
           this.emitAccessDenied({
             operation: msg.type,
             requirement: SCOPE_DENIAL_REQUIREMENT,
             reason: scopeCheck.reason,
           });
-          const requestId = sessionRequestId(msg);
-          if (requestId) {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: msg.type,
-                error: scopeCheck.reason,
-                code: "access_denied",
-              },
-            });
-          }
+          rpcErrorCode = this.rejectTrafficRequest(
+            trafficCtx,
+            reply,
+            scopeCheck.reason,
+            "access_denied",
+          );
           return;
         }
       }
-      try {
-        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
-        else await this.dispatchInboundMessage(msg, source);
-      } catch (error) {
-        if (error instanceof PluginAccessDeniedError) {
-          this.emitAccessDenied({
-            operation: `plugin.rpc:${error.pluginId}.${error.method}`,
-            requirement: { kind: "any_permission", permissions: error.requiredPermissions },
-            reason: error.message,
-          });
-          const requestId = sessionRequestId(msg);
-          if (requestId) {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: msg.type,
-                error: error.message,
-                code: error.code,
+      // Post-hello, post-auth, post-per-message-permission, and post-workspace-scope dispatch seam.
+      const dispatchResult =
+        trafficCtx && inspector && trafficSource
+          ? await inspector.dispatch({
+              context: trafficCtx,
+              message: msg,
+              forward: () => this.executeAuthorizedInboundMessage(msg, source),
+              reply,
+              onReserved: (attemptToken) => {
+                trafficSource.attemptToken = attemptToken;
               },
-            });
-          }
-          return;
-        }
-        const err = error instanceof Error ? error : new Error(String(error));
-        this.sessionLogger.error({ err }, "Error handling message");
-
-        const requestId =
-          "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
-        if (typeof requestId === "string") {
-          try {
-            this.emit({
-              type: "rpc_error",
-              payload: {
-                requestId,
-                requestType: msg.type,
-                error: `Request failed: ${err.message}`,
-                code: "handler_error",
-              },
-            });
-          } catch (emitError) {
-            this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
-          }
-        }
-
-        this.emit({
-          type: "activity_log",
-          payload: {
-            id: uuidv4(),
-            timestamp: new Date(),
-            type: "error",
-            content: `Error: ${err.message}`,
-          },
-        });
+              isDisconnected: () =>
+                !this.trafficInspection?.isCurrentEpoch(trafficCtx.sessionEpoch) ||
+                this.trafficInspection.isDisconnected?.(source) === true,
+            })
+          : await this.executeAuthorizedInboundMessage(msg, source);
+      if (dispatchResult.status !== "ok") {
+        rpcOk = false;
+        rpcErrorCode =
+          dispatchResult.status === "error" ? dispatchResult.errorCode : dispatchResult.status;
       }
     } finally {
       this.inflightRequests--;
+      if (this.eventBridge) {
+        this.eventBridge.onRpcCompleted({
+          method: msg.type,
+          durationMs: performance.now() - rpcStartedAt,
+          ok: rpcOk,
+          ...(rpcErrorCode ? { errorCode: rpcErrorCode } : {}),
+          callerKind: this.pluginId ? "plugin" : "client",
+        });
+      }
     }
   }
 
   public setPermissions(permissions: readonly DaemonPermission[]): void {
     this.authorization.replacePermissions(permissions);
+    this.eventsSession?.revokeOnAuthChange();
     this.projectIcons.clear();
     this.connectedHostSession?.revoke();
     if (!this.authorization.allowsPermission("workspace.write")) {
@@ -3495,6 +3759,7 @@ export class Session {
   }
 
   public async applyScope(scope: SessionScope | null | undefined): Promise<void> {
+    this.eventsSession?.revokeOnAuthChange();
     // Mutate scope synchronously before the first await so in-flight checks observe it immediately.
     this.authorization.replaceScope(scope);
     this.projectIcons.clear();
@@ -3831,7 +4096,7 @@ export class Session {
       this.dispatchAgentObservationMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchCreationMessage(msg, source) ??
-      this.dispatchAgentDiscoveryMessage(msg) ??
+      this.dispatchAgentDiscoveryMessage(msg, source) ??
       this.dispatchAgentLifecycleMessage(msg) ??
       this.dispatchConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
@@ -4071,13 +4336,7 @@ export class Session {
       const caller = this.getPluginRpcCaller;
       if (!caller) throw new Error("Missing plugin RPC caller identity");
       return this.pluginRuntime
-        .invokePluginRpc(
-          msg.pluginId,
-          msg.method,
-          msg.input,
-          caller,
-          this.delivery.requestSignal,
-        )
+        .invokePluginRpc(msg.pluginId, msg.method, msg.input, caller, this.delivery.requestSignal)
         .then(({ output, requiredPermissions }) =>
           this.replyPluginRpc(msg, output, requiredPermissions),
         );
@@ -4382,6 +4641,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.workspace.move.request":
+        return this.handleAgentWorkspaceMoveRequest(msg.agentId, msg.requestId);
       default:
         return undefined;
     }
@@ -4495,7 +4756,10 @@ export class Session {
     }
   }
 
-  private dispatchAgentDiscoveryMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentDiscoveryMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "fetch_agents_request":
         return this.handleFetchAgents(msg);
@@ -4505,6 +4769,10 @@ export class Session {
         return this.handleFetchRecentProviderSessions(msg);
       case "fetch_agent_request":
         return this.handleFetchAgent(msg.agentId, msg.requestId);
+      case "agents.listInterrupted":
+        return this.handleAgentsListInterrupted(msg, source);
+      case "agents.resolveInterrupted":
+        return this.handleAgentsResolveInterrupted(msg, source);
       default:
         return undefined;
     }
@@ -4564,6 +4832,8 @@ export class Session {
         return this.agentConfigSession.handleSetAgentThinkingRequest(msg);
       case "agent.config.apply.request":
         return this.agentConfigSession.handleAgentConfigApplyRequest(msg);
+      case "agent.isolation.get.request":
+        return this.handleAgentIsolationGetRequest(msg);
       case "get_daemon_config_request":
         this.emit({
           type: "get_daemon_config_response",
@@ -4595,6 +4865,23 @@ export class Session {
       default:
         return this.dispatchDaemonMessage(msg, source);
     }
+  }
+
+  private async handleAgentIsolationGetRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.isolation.get.request" }>,
+  ): Promise<void> {
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    const agentId = resolved.ok ? resolved.agentId : msg.agentId;
+    const isolation = this.agentIsolation?.getAgentIsolationStatus(agentId) ?? null;
+    this.emit({
+      type: "agent.isolation.get.response",
+      payload: {
+        requestId: msg.requestId,
+        agentId,
+        isolation,
+        error: null,
+      },
+    });
   }
 
   private dispatchDaemonMessage(
@@ -4638,6 +4925,10 @@ export class Session {
         return this.handleLiveSessions(msg);
       case "resources.snapshot.request":
         return this.daemonSession.handleResourcesSnapshotRequest(msg);
+      case "gateway.traffic.stats.request":
+      case "gateway.traffic.recent.request":
+        this.handleGatewayTrafficRequest(msg);
+        return undefined;
       case "daemon.update.request":
         return this.daemonSession.handleUpdateRequest(msg);
       case "clipboard.sync.publish":
@@ -4646,6 +4937,44 @@ export class Session {
       default:
         return undefined;
     }
+  }
+
+  private handleGatewayTrafficRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "gateway.traffic.stats.request" | "gateway.traffic.recent.request" }
+    >,
+  ): void {
+    const inspector = this.trafficInspection?.inspector;
+    if (!inspector) {
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: "Traffic inspector is unavailable",
+          code: "traffic_inspector_unavailable",
+        },
+      });
+      return;
+    }
+    if (msg.type === "gateway.traffic.stats.request") {
+      this.emit({
+        type: "gateway.traffic.stats.response",
+        payload: {
+          requestId: msg.requestId,
+          ...inspector.getStats(),
+        },
+      });
+      return;
+    }
+    this.emit({
+      type: "gateway.traffic.recent.response",
+      payload: {
+        requestId: msg.requestId,
+        ...inspector.getRecent(msg.limit ?? DEFAULT_TRAFFIC_RECENT_LIMIT),
+      },
+    });
   }
 
   private handleClipboardSyncPublish(msg: ClipboardSyncPublishMessage, source?: object): void {
@@ -5012,6 +5341,7 @@ export class Session {
   public async handleBinaryFrame(
     binaryFrame: Exclude<BinaryFrame, { kind: "plugin" }>,
     source: object,
+    payloadBytes = 0,
   ): Promise<void> {
     if (binaryFrame.kind === "host_route") {
       this.connectedHostSession?.binary(binaryFrame.frame, source);
@@ -5020,13 +5350,29 @@ export class Session {
     if (!this.authorization.allowsPermission("workspace.write")) {
       return;
     }
-    if (binaryFrame.kind === "file_transfer") {
-      await this.workspaceFilesSession.handleFileTransferFrame(binaryFrame.frame, source);
+    const runBinary = async (): Promise<void> => {
+      if (binaryFrame.kind === "file_transfer") {
+        await this.workspaceFilesSession.handleFileTransferFrame(binaryFrame.frame, source);
+        return;
+      }
+      if (binaryFrame.kind === "terminal") {
+        this.terminalController.handleBinaryFrame(binaryFrame.frame, source);
+      }
+    };
+    const trafficCtx = this.resolveTrafficContext(source, {
+      method: `binary.${binaryFrame.kind}`,
+      payloadBytes,
+    });
+    if (trafficCtx && this.trafficInspection) {
+      await this.trafficInspection.inspector.dispatch({
+        context: trafficCtx,
+        forward: runBinary,
+        reply: this.createBinaryTrafficReplySink(),
+        isDisconnected: () => this.trafficInspection?.isDisconnected?.(source) === true,
+      });
       return;
     }
-    if (binaryFrame.kind === "terminal") {
-      this.terminalController.handleBinaryFrame(binaryFrame.frame, source);
-    }
+    await runBinary();
   }
 
   private async handleRestartServerRequest(
@@ -5316,6 +5662,49 @@ export class Session {
         },
       });
     }
+  }
+
+  private async handleAgentWorkspaceMoveRequest(agentId: string, requestId: string): Promise<void> {
+    const respond = (workspace: WorkspaceDescriptorPayload | null, error: string | null) =>
+      this.emit({
+        type: "agent.workspace.move.response",
+        payload: { requestId, agentId, workspace, error },
+      });
+    try {
+      const workspace = await this.moveAgentToNewWorkspace(agentId);
+      respond(await this.describeWorkspaceRecord(workspace), null);
+    } catch (error) {
+      this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to move agent");
+      respond(null, getErrorMessageOr(error, "Failed to move agent"));
+    }
+  }
+
+  private async moveAgentToNewWorkspace(agentId: string): Promise<PersistedWorkspaceRecord> {
+    const sourceId = (await this.agentStorage.get(agentId))?.workspaceId;
+    if (!sourceId) throw new Error(`Agent not found in a workspace: ${agentId}`);
+    // The checkout gate keeps an archive of the old workspace from running half way through: it would
+    // archive the agent, or delete the directory before the new workspace holds on to it.
+    return this.withWorkspaceCheckout(sourceId, async () => {
+      const source = await this.workspaceRegistry.get(sourceId);
+      if (!source || source.archivedAt) throw new Error(`Workspace not found: ${sourceId}`);
+      if (source.background) throw new Error("An agent in a background workspace cannot be moved");
+      const created = await this.agentManager.moveAgentToNewWorkspace(agentId, {
+        create: async (agent) => {
+          if (agent.workspaceId !== sourceId) throw new Error("The agent changed workspace");
+          return this.workspaceProvisioning.createWorkspaceForDirectory(
+            source.cwd,
+            agent.title,
+            source.projectId ?? undefined,
+            { caller: this.currentCaller() },
+          );
+        },
+        remove: ({ workspaceId }) => this.workspaceRegistry.remove(workspaceId),
+      });
+      this.workspaceObservation.touchWorkspace(created.workspaceId);
+      await this.agentUpdates.flushAgentUpdates(agentId);
+      await this.publishWorkspaceArchiveUpdates([sourceId, created.workspaceId]);
+      return created;
+    });
   }
 
   private async handleCloseItemsRequest(msg: CloseItemsRequest): Promise<void> {
@@ -6703,6 +7092,7 @@ export class Session {
       // `snapshot` predates the initial prompt; subscribers keep the last state they receive.
       await this.agentUpdates.forwardLiveAgent(
         this.agentManager.getAgent(snapshot.id) ?? liveSnapshot,
+        { waitForWorkspace: false },
       );
       if (resolvedIntent.createdDirectoryWorkspace && hasInitialCreationPrompt(msg)) {
         this.workspaceAutoName.scheduleForDirectory(
@@ -8661,8 +9051,8 @@ export class Session {
       });
 
       if (subscription) {
-        await this.workspaceObservation.reconcileNow();
         subscription.goLive();
+        this.workspaceObservation.scheduleReconcile();
       }
     } catch (error) {
       await owner?.release();
@@ -10643,6 +11033,57 @@ export class Session {
     }
   }
 
+  private async handleAgentsListInterrupted(
+    msg: Extract<SessionInboundMessage, { type: "agents.listInterrupted" }>,
+    source?: object,
+  ): Promise<void> {
+    const batch = this.restartRecovery
+      ? await this.restartRecovery.listInterrupted()
+      : { batchId: null, interruptedAt: null, sessions: [] };
+    this.emitForSource(
+      {
+        type: "agents.listInterrupted.response",
+        payload: {
+          requestId: msg.requestId,
+          ...batch,
+        },
+      },
+      source,
+    );
+  }
+
+  private async handleAgentsResolveInterrupted(
+    msg: Extract<SessionInboundMessage, { type: "agents.resolveInterrupted" }>,
+    source?: object,
+  ): Promise<void> {
+    const result = this.restartRecovery
+      ? await this.restartRecovery.resolveInterrupted({
+          batchId: msg.batchId,
+          restoreIds: msg.restoreIds,
+          dismissIds: msg.dismissIds,
+          dismissAll: msg.dismissAll,
+          prompt: msg.prompt,
+        })
+      : {
+          batchId: null,
+          interruptedAt: null,
+          restoredIds: [],
+          dismissedIds: [],
+          failed: [],
+          sessions: [],
+        };
+    this.emitForSource(
+      {
+        type: "agents.resolveInterrupted.response",
+        payload: {
+          requestId: msg.requestId,
+          ...result,
+        },
+      },
+      source,
+    );
+  }
+
   private async handleProviderSubagentListRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.provider_subagents.list.request" }>,
   ): Promise<void> {
@@ -12300,12 +12741,18 @@ export class Session {
     const supportsProjectless = source
       ? this.supportsForSource(CLIENT_CAPS.projectlessWorkspaces, source)
       : this.supports(CLIENT_CAPS.projectlessWorkspaces);
-    return workspaceProjectlessForClient(
-      workspaceStatusForClient(
-        this.workspaceSetupMessageForClient(message, source),
-        supportsWaiting,
+    const supportsResumeModes = source
+      ? this.supportsForSource(CLIENT_CAPS.resumeOnStartupModes, source)
+      : this.supports(CLIENT_CAPS.resumeOnStartupModes);
+    return daemonConfigResumeModeForClient(
+      workspaceProjectlessForClient(
+        workspaceStatusForClient(
+          this.workspaceSetupMessageForClient(message, source),
+          supportsWaiting,
+        ),
+        supportsProjectless,
       ),
-      supportsProjectless,
+      supportsResumeModes,
     );
   }
 
@@ -12372,10 +12819,30 @@ export class Session {
     return pending;
   }
 
+  private sendOwnedMessage(source: object, message: SessionOutboundMessage): void | Promise<void> {
+    if (!this.authorization.allowsOutbound(message)) return;
+    const request = this.delivery.replyTrafficSource(message);
+    if (request && this.trafficInspection) {
+      const { inspector, isCurrentEpoch } = this.trafficInspection;
+      const current = isCurrentEpoch(request.sessionEpoch);
+      if (request.attemptToken !== undefined || !current) {
+        const kind = inspector.observeOutboundFrame(
+          request.sessionEpoch,
+          message,
+          request.attemptToken,
+          current,
+        );
+        if (kind === "stale_reply") return;
+      }
+    }
+    if (this.onMessageToSource) return this.onMessageToSource(source, message);
+    this.onMessage(message);
+  }
+
   private emitForSource(msg: SessionOutboundMessage, source?: object): void {
     if (source && this.onMessageToSource) {
       const authorized = this.delivery.authorizeReply(msg, source);
-      if (authorized) this.onMessageToSource(source, authorized);
+      if (authorized) this.sendOwnedMessage(source, authorized);
       return;
     }
     this.emit(msg);
@@ -12387,6 +12854,7 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
+    this.eventsSession?.close();
     this.unsubscribeSetupObservation();
     await this.delivery.close();
     this.timelineSubscriptions.clear();
@@ -12538,6 +13006,7 @@ function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubs
     case "hub.execution.agent.update":
     case "hub.execution.agent.stream":
     case "clipboard.sync.update":
+    case "agents.interrupted.changed":
       return message.type;
     case "status":
       return statusEventCategory(message.payload.status);
@@ -12564,12 +13033,52 @@ function legacyWantsEvent(
     // Old apps parse outbound messages strictly and do not know this type.
     case "agent.background_work.update":
     case "plugin.notification":
+    case "agents.interrupted.changed":
     // Older apps poll usage instead; this event only reaches sources that ask for it.
     case "status.usage_report_changed":
       return false;
     default:
       return true;
   }
+}
+
+// COMPAT(resumeOnStartupModes): clients without resume_on_startup_modes validate
+// MutableDaemonConfig.resumeOnStartup as a boolean.
+function daemonConfigResumeModeForClient(
+  message: SessionOutboundMessage,
+  supportsResumeModes: boolean,
+): SessionOutboundMessage {
+  if (supportsResumeModes) return message;
+  const downgrade = (config: import("@getpaseo/protocol/messages").MutableDaemonConfig) => {
+    if (typeof config.resumeOnStartup !== "string") return config;
+    return { ...config, resumeOnStartup: config.resumeOnStartup === "auto" };
+  };
+  if (message.type === "get_daemon_config_response") {
+    const config = downgrade(message.payload.config);
+    return config === message.payload.config
+      ? message
+      : { ...message, payload: { ...message.payload, config } };
+  }
+  if (message.type === "set_daemon_config_response" && message.payload.config) {
+    const config = downgrade(message.payload.config);
+    return config === message.payload.config
+      ? message
+      : { ...message, payload: { ...message.payload, config } };
+  }
+  if (
+    message.type === "status" &&
+    message.payload.status === "daemon_config_changed" &&
+    typeof message.payload.config === "object" &&
+    message.payload.config !== null
+  ) {
+    const rawConfig = message.payload
+      .config as import("@getpaseo/protocol/messages").MutableDaemonConfig;
+    const config = downgrade(rawConfig);
+    return config === rawConfig
+      ? message
+      : { ...message, payload: { ...message.payload, config } };
+  }
+  return message;
 }
 
 function createHostSession(options: SessionOptions, session: Session): ConnectedHostSession | null {

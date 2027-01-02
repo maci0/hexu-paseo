@@ -30,6 +30,7 @@ import {
 import { applyRecordPatch } from "../record-patch.js";
 import { AGENT_IDENTITY_ENV } from "../paseo-env.js";
 import type { WorkspaceSandboxManager } from "../workspace-sandbox/index.js";
+import type { AgentIsolationManager } from "./isolation/index.js";
 import type {
   PluginSessionOpenCapabilities,
   PluginSessionOpenRequest,
@@ -860,6 +861,8 @@ export interface AgentManagerOptions {
   pluginSessions?: PluginSessionsRuntime;
   /** Per-workspace process containment. */
   workspaceSandbox?: Pick<WorkspaceSandboxManager, "prepareLaunch" | "hasShadows">;
+  /** Experimental per-agent OS isolation and egress audit proxy. */
+  agentIsolation?: Pick<AgentIsolationManager, "enabled" | "prepareLaunch" | "releaseAgent">;
   paseoToolsEnabled?: boolean;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
@@ -1255,8 +1258,8 @@ interface WriteLabelsResult {
 
 interface AgentMetadataPatch {
   title?: string;
+  workspaceId?: string;
   labels?: AgentLabelPatch;
-  metadata?: Record<string, JsonValue | null>;
 }
 
 export type SessionEventQueueItem =
@@ -1911,6 +1914,9 @@ export class AgentManager {
   private readonly launchingAgents = new Set<string>();
   private readonly pluginSessions: PluginSessionsRuntime | undefined;
   private readonly workspaceSandbox: AgentManagerOptions["workspaceSandbox"];
+  private readonly agentIsolation:
+    | Pick<AgentIsolationManager, "enabled" | "prepareLaunch" | "releaseAgent">
+    | undefined;
   private paseoToolsEnabled = true;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private hasActiveVoiceTools: (agentId: string) => boolean = () => false;
@@ -1942,6 +1948,7 @@ export class AgentManager {
     this.pluginLifecycle = options.pluginLifecycle;
     this.pluginSessions = options.pluginSessions;
     this.workspaceSandbox = options.workspaceSandbox;
+    this.agentIsolation = options.agentIsolation;
     this.timeline = options.timeline ?? new AgentTimeline();
     this.providerSubagents = new ProviderSubagentStore(this.timeline);
     this.idFactory = options.idFactory ?? (() => randomUUID());
@@ -4936,6 +4943,7 @@ export class AgentManager {
       },
     });
     if (!closedAgent) return null;
+    await this.agentIsolation?.releaseAgent(agentId);
     this.emitClosedAgent(closedAgent, {
       emitState: persistError !== undefined ? true : options?.emitState,
       caller: options?.caller,
@@ -5887,14 +5895,20 @@ export class AgentManager {
     return this.runLifecycleMutation(agentId, async () => {
       const liveAgent = this.agents.get(agentId);
       if (liveAgent) {
-        await this.persistAndEmitState(liveAgent, {
-          pendingFields: { metadata: applyRecordPatch<JsonValue>(liveAgent.metadata, patch) },
-        });
+        const metadata = applyRecordPatch<JsonValue>(liveAgent.metadata, patch);
+        if (isDeepStrictEqual(metadata, liveAgent.metadata)) return liveAgent.metadata;
+        await this.persistAndEmitState(liveAgent, { pendingFields: { metadata } });
         return liveAgent.metadata;
       }
-      const record = await this.writeStoredMetadata(agentId, { metadata: patch });
-      if (!record.internal) this.dispatchStoredAgentUpdated(record);
-      return record.metadata;
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (!record) throw new Error(`Agent not found: ${agentId}`);
+      const metadata = applyRecordPatch<JsonValue>(record.metadata, patch);
+      if (isDeepStrictEqual(metadata, record.metadata)) return record.metadata;
+      const nextRecord = { ...record, metadata, updatedAt: this.nextStoredUpdatedAt(record) };
+      await registry.upsert(nextRecord);
+      if (!nextRecord.internal) this.dispatchStoredAgentUpdated(nextRecord);
+      return metadata;
     });
   }
 
@@ -5925,8 +5939,8 @@ export class AgentManager {
     const nextRecord = {
       ...record,
       ...(patch.title ? { title: patch.title } : {}),
+      ...(patch.workspaceId ? { workspaceId: patch.workspaceId } : {}),
       ...(patch.labels ? { labels: applyRecordPatch(record.labels, patch.labels) } : {}),
-      ...(patch.metadata ? { metadata: applyRecordPatch(record.metadata, patch.metadata) } : {}),
       updatedAt: this.nextStoredUpdatedAt(record),
     };
     await registry.upsert(nextRecord);
@@ -5995,6 +6009,103 @@ export class AgentManager {
       await this.onAgentDetached(agentId);
     } catch (error) {
       this.logger.warn({ err: error, agentId }, "onAgentDetached callback failed");
+    }
+  }
+
+  /**
+   * Moves a root agent, and the subagents that share its workspace, into the workspace `create`
+   * returns. Only the ownership stamp changes: the runtime, its turn, its queue and its permission
+   * requests are never touched. If this rejects, every agent is back in its old workspace.
+   */
+  async moveAgentToNewWorkspace<T extends { workspaceId: string }>(
+    agentId: string,
+    workspace: {
+      create: (agent: StoredAgentRecord) => Promise<T>;
+      remove: (created: T) => Promise<void>;
+    },
+  ): Promise<T> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      if (!record) throw new Error(`Agent not found: ${agentId}`);
+      const from = record.workspaceId;
+      if (!from) throw new Error("The agent has no workspace to move out of");
+      if (record.archivedAt) throw new Error("An archived agent cannot be moved");
+      if (getParentAgentIdFromLabels(record.labels)) {
+        throw new Error("A subagent stays in the workspace of its parent. Detach it first");
+      }
+      if (record.background || record.owner) {
+        throw new Error("This agent belongs to background work and cannot be moved");
+      }
+      const family = await this.listFamilyInWorkspace(agentId, from);
+      const othersStay = (await registry.listActive()).some(
+        (other) => other.workspaceId === from && !other.background && !family.includes(other.id),
+      );
+      if (!othersStay) throw new Error("The agent is already alone in its workspace");
+
+      const created = await workspace.create(record);
+      const setWorkspace = (id: string, workspaceId: string) =>
+        id === agentId
+          ? this.setAgentWorkspace(id, workspaceId)
+          : this.runLifecycleMutation(id, () => this.setAgentWorkspace(id, workspaceId));
+      const moved = [agentId];
+      try {
+        // The parent goes first: a subagent it creates from here on starts in the new workspace.
+        await setWorkspace(agentId, created.workspaceId);
+        for (const childId of await this.listFamilyInWorkspace(agentId, from)) {
+          if (childId === agentId) continue;
+          moved.push(childId);
+          await setWorkspace(childId, created.workspaceId);
+        }
+        return created;
+      } catch (error) {
+        try {
+          for (const id of moved) await setWorkspace(id, from);
+          await workspace.remove(created);
+        } catch (rollbackError) {
+          // The new workspace stays: an agent may still be in it.
+          this.logger.error(
+            { err: rollbackError, agentId, from, to: created.workspaceId },
+            "Failed to undo a failed workspace move",
+          );
+        }
+        throw error;
+      }
+    });
+  }
+
+  /** `rootId`, then its subagents at any depth, as far as they are in `workspaceId`. */
+  private async listFamilyInWorkspace(rootId: string, workspaceId: string): Promise<string[]> {
+    // Internal agents are never stored, so the live ones are read as well.
+    const agents = [...(await this.requireRegistry().listActive()), ...this.agents.values()].filter(
+      (agent) => agent.workspaceId === workspaceId,
+    );
+    const family = new Set([rootId]);
+    for (const parentId of family) {
+      for (const agent of agents) {
+        if (getParentAgentIdFromLabels(agent.labels) === parentId) family.add(agent.id);
+      }
+    }
+    return [...family];
+  }
+
+  private async setAgentWorkspace(agentId: string, workspaceId: string): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      // An internal helper that ended in the meantime left no record.
+      if (!(await this.requireRegistry().get(agentId))) return;
+      const record = await this.writeStoredMetadata(agentId, { workspaceId });
+      if (!record.internal) this.dispatchStoredAgentUpdated(record);
+      return;
+    }
+    const previous = agent.workspaceId;
+    agent.workspaceId = workspaceId;
+    this.touchUpdatedAt(agent);
+    try {
+      await this.persistAndEmitState(agent);
+    } catch (error) {
+      agent.workspaceId = previous;
+      throw error;
     }
   }
 
@@ -8255,6 +8366,7 @@ export class AgentManager {
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
+    await this.agentIsolation?.releaseAgent(agentId);
     await this.discardRetainedAgentState(agentId);
   }
 
@@ -11181,6 +11293,10 @@ export class AgentManager {
       // launchAgent discards this open when the wrap is refused, so a running session keeps its tools.
       if (wrap) await requireLaunchWrap(client);
     }
+    ({ wrap, env: effectiveEnv } = await this.isolateLaunch(agentId, client, cwd, {
+      wrap,
+      env: effectiveEnv,
+    }));
     ({ wrap, env: effectiveEnv } = await this.containLaunch(client, opening?.workspaceId, {
       wrap,
       env: effectiveEnv,
@@ -11217,6 +11333,27 @@ export class AgentManager {
     if (this.workspaceSandbox.hasShadows(workspaceId) && !launch.wrap) await requireLaunchWrap(client);
     if (client.supportsLaunchWrap !== true) return launch;
     return this.workspaceSandbox.prepareLaunch(workspaceId, launch);
+  }
+
+  /** Applies experimental per-agent OS isolation and optional loopback egress audit proxy. */
+  private async isolateLaunch(
+    agentId: string,
+    client: AgentClient,
+    cwd: string,
+    launch: { wrap?: AgentLaunchContext["wrap"]; env: Record<string, string> | undefined },
+  ): Promise<typeof launch> {
+    if (!this.agentIsolation || !this.agentIsolation.enabled) return launch;
+    if (client.supportsLaunchWrap !== true) {
+      await requireLaunchWrap(client);
+    }
+    const prepared = await this.agentIsolation.prepareLaunch({
+      agentId,
+      provider: client.provider,
+      cwd,
+      wrap: launch.wrap,
+      env: launch.env,
+    });
+    return { wrap: prepared.wrap, env: prepared.env };
   }
 
   private async attachProjectResourceApproval(

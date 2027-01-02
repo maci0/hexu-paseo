@@ -17,6 +17,7 @@ import { WebSocket } from "ws";
 import { createPaseoDaemon, parseListenString, type PaseoDaemonConfig } from "./bootstrap.js";
 import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
 import { loadConfig } from "./config.js";
+import { ScheduleService } from "./schedule/service.js";
 import {
   FileBackedProjectRegistry,
   createPersistedProjectRecord,
@@ -2214,3 +2215,25 @@ export default function contribute(server: { registerProvider(p: ProviderRegistr
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("failed schedule stop prevents a successful warm quiesce response", async () => {
+  const { close, port } = await createTestPaseoDaemon({ handoverToken: "test-handover" });
+  onTestFinished(close);
+  const stop = vi
+    .spyOn(ScheduleService.prototype, "stop")
+    .mockRejectedValueOnce(new Error("schedule stop failed"));
+  onTestFinished(() => {
+    stop.mockRestore();
+  });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await fetch(`http://127.0.0.1:${port}/api/internal/warm-quiesce`, {
+      method: "POST",
+      headers: { "x-hexu-handover-token": "test-handover" },
+    });
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({
+      quiesced: false,
+      error: expect.stringContaining("schedule stop failed"),
+    });
+  }
+});

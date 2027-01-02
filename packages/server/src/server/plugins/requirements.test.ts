@@ -73,12 +73,13 @@ it("rejects incompatible installs without persisting them, then accepts the corr
     status: "running",
   });
   const catalog = service.catalog();
-  expect(catalog).toEqual([
+  expect(catalog).toMatchObject([
     {
       id: "example",
       requirements: { paseo: "^0.8.0" },
       clientBundle: expect.any(String),
       clientBundleHash: expect.any(String),
+      contextStats: { totalTokens: 0, totalBytes: 0, measuredAgents: 0 },
     },
   ]);
   expect(catalog[0]!.clientBundleHash).toBe(

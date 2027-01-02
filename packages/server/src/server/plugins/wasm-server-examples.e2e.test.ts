@@ -48,7 +48,14 @@ test.skipIf(!examples)("loads real Rust and C modules through PluginService", as
   const service = await start();
   for (const lang of ["rust", "c"]) {
     const id = "wasm-server-" + lang;
-    await service.installDirectory({ path: path.join(examples!, id) });
+    const plugin = await service.installDirectory({ path: path.join(examples!, id) });
+    expect(plugin.contextStats).toMatchObject({
+      systemPromptBytes: 0,
+      toolCount: 2,
+      totalBytes: expect.any(Number),
+      measuredAgents: 0,
+    });
+    expect(plugin.contextStats?.totalBytes).toBeGreaterThan(0);
   }
   const agent = {
     id: "test",

@@ -40,20 +40,27 @@ describe("server config", () => {
     expect(blockingMs).toBeLessThan(50);
   });
 
-  test.each([undefined, false, true])(
-    "restart recovery requires explicit opt-in (%s)",
-    async (enabled) => {
+  test.each([
+    [undefined, "prompt"],
+    [false, "off"],
+    [true, "auto"],
+    ["off", "off"],
+    ["prompt", "prompt"],
+    ["auto", "auto"],
+  ] as const)(
+    "restart recovery normalizes %s to %s",
+    async (configured, expected) => {
       const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-recovery-"));
       roots.push(paseoHome);
       await writeFile(
         path.join(paseoHome, "config.json"),
         JSON.stringify({
           version: 1,
-          agents: { resumeOnStartup: enabled, resumePrompt: "Continue exactly.\n" },
+          agents: { resumeOnStartup: configured, resumePrompt: "Continue exactly.\n" },
         }),
       );
       const config = loadConfig(paseoHome, { env: {} });
-      expect(config.resumeOnStartup).toBe(enabled === true);
+      expect(config.resumeOnStartup).toBe(expected);
       expect(config.resumePrompt).toBe("Continue exactly.\n");
     },
   );

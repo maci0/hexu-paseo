@@ -147,6 +147,9 @@ export interface AcpOptions {
     /**
      * Allow up to two concurrent `session/prompt` requests when a steer joins the running turn,
      * dispatching additional steers in submission order once earlier responses and updates drain.
+     * Permission and question requests hold follow-ups until their answers are written and
+     * the running prompt drains. An explicit busy rejection of a concurrent steer gets one
+     * serial retry ahead of later follow-ups.
      * Only enable this for agents that accept a follow-up before answering the previous prompt.
      *
      * Turn-settlement guarantees when enabled:
@@ -154,10 +157,11 @@ export interface AcpOptions {
      *   draining, and emits failure notices for accepted steers that were never sent.
      * - Turn-level failures (including `turnEnd` transformer failures and transport exits) fail
      *   the turn and emit failure notices for unsent queued steers; an individual steer RPC
-     *   rejection notifies only that steer and lets the turn continue.
+     *   rejection that cannot be retried notifies only that steer and lets the turn continue.
      * - Among successful steer replies, the latest by submission order decides between normal
      *   completion and a non-`end_turn` limit (such as `max_tokens`). A limit on the original
-     *   prompt stands. Cancellation and turn-level failures take precedence over both.
+     *   prompt stands unless a follow-up is waiting for the wire to become idle.
+     *   Cancellation and turn-level failures take precedence over both.
      */
     steerPendingPrompt?: boolean;
   };

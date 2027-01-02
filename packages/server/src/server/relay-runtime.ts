@@ -66,6 +66,7 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
   let connection: Connection | null = null;
   let scheduledSwitch: NodeJS.Immediate | null = null;
   let startError: string | null = null;
+  let retirementFailure: Error | null = null;
 
   function connectionServes(target: RelayRuntimeConfig): boolean {
     if (!connection) return !target.enabled;
@@ -103,6 +104,9 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
     const stopped = transport
       .stop()
       .catch((error) => {
+        retirementFailure ??= new Error("Failed to stop retiring relay transport", {
+          cause: error,
+        });
         options.logger.warn({ err: error }, "Failed to stop relay transport");
       })
       .finally(() => retiring.delete(stopped));
@@ -140,6 +144,7 @@ export function createRelayRuntime(options: RelayRuntimeOptions): RelayRuntime {
     const current = connection;
     connection = null;
     await Promise.all([current?.transport.stop(), ...retiring]);
+    if (retirementFailure) throw retirementFailure;
   }
 
   return {

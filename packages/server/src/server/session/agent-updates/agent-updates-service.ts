@@ -69,7 +69,7 @@ export interface AgentUpdatesService {
   clearSubscription(subscriptionId: string): void;
   hasSubscription(): boolean;
   includesLiveAgent(agent: ManagedAgent, subscriptionIds?: ReadonlySet<string>): Promise<boolean>;
-  forwardLiveAgent(agent: ManagedAgent): Promise<void>;
+  forwardLiveAgent(agent: ManagedAgent, options?: { waitForWorkspace?: boolean }): Promise<void>;
   forwardStoredAgent(record: StoredAgentRecord): Promise<void>;
   emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload | null>;
   removeAgent(agentId: string): Promise<void>;
@@ -519,9 +519,12 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     agentId: string,
     workspaceId: string | undefined,
     projectPayload: () => AgentSnapshotPayload | null | Promise<AgentSnapshotPayload | null>,
+    waitForWorkspace = true,
   ): Promise<void> {
     if (!hasSubscription()) {
-      return workspaceId ? triggerWorkspaceUpdate(workspaceId) : Promise.resolve();
+      const update = workspaceId ? triggerWorkspaceUpdate(workspaceId) : undefined;
+      if (!waitForWorkspace) return Promise.resolve();
+      return update ?? Promise.resolve();
     }
     // Keep workspace broadcasts off the per-agent queue so a slow workspace rebuild cannot
     // stall a subsequent agent_update (for example, running -> idle) or agent_stream frame.
@@ -532,16 +535,19 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
         workspaceUpdate = triggerWorkspaceUpdate(workspaceId);
       }
     });
-    return agentUpdate.then(() => workspaceUpdate ?? undefined);
+    return waitForWorkspace ? agentUpdate.then(() => workspaceUpdate ?? undefined) : agentUpdate;
   }
 
-  function forwardLiveAgent(agent: ManagedAgent): Promise<void> {
-    if (!hasSubscription()) {
-      return agent.workspaceId ? triggerWorkspaceUpdate(agent.workspaceId) : Promise.resolve();
-    }
-    const payload = toAgentPayload(agent);
-    return forwardWithWorkspaceUpdate(payload.id, payload.workspaceId, () =>
-      deps.enrichAgentPayload(payload),
+  function forwardLiveAgent(
+    agent: ManagedAgent,
+    options?: { waitForWorkspace?: boolean },
+  ): Promise<void> {
+    const payload = hasSubscription() ? toAgentPayload(agent) : null;
+    return forwardWithWorkspaceUpdate(
+      agent.id,
+      agent.workspaceId,
+      () => (payload ? deps.enrichAgentPayload(payload) : null),
+      options?.waitForWorkspace,
     );
   }
 

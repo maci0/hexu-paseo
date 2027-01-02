@@ -1,7 +1,10 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import type { Logger } from "pino";
-import { readRepositoryRootGitDir } from "../../utils/git-repository-discovery.js";
+import {
+  logGitWorktreeDiscoveryFailure,
+  readRepositoryRootGitDir,
+} from "../../utils/git-repository-discovery.js";
 import { parseGitTopologyRevParse } from "../../utils/git-rev-parse-path.js";
 import {
   resolveManagedWorkspaceScopeAsync,
@@ -148,10 +151,6 @@ async function looksLikeBareRepository(dir: string): Promise<boolean> {
   ]);
   return Boolean(objects?.isDirectory() && (refs?.isDirectory() || reftable?.isDirectory()));
 }
-function isNotGitRepositoryError(error: unknown): boolean {
-  return error instanceof Error && /not a git repository/i.test(error.message);
-}
-
 /**
  * Checks whether any external relocating env var (including external `GIT_CEILING_DIRECTORIES`)
  * makes cached topology discovery unsafe.
@@ -361,12 +360,7 @@ async function runColdRevParseTopology(
       commonDir: ownRetainedString(commonDir),
     };
   } catch (error) {
-    if (!isNotGitRepositoryError(error)) {
-      logger?.warn(
-        { err: error, cwd },
-        "Git worktree discovery failed; treating directory as non-Git",
-      );
-    }
+    await logGitWorktreeDiscoveryFailure(error, cwd, logger);
     return null;
   }
 }

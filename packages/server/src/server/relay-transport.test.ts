@@ -1,3 +1,5 @@
+import { once } from "node:events";
+import { WebSocketServer } from "ws";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import pino from "pino";
 import { startRelayTransport } from "./relay-transport";
@@ -17,7 +19,11 @@ function createMockLogger() {
 
 type TestLogger = ReturnType<typeof createMockLogger>;
 
-function hasLogMessage(logger: TestLogger, level: "info" | "warn", message: string): boolean {
+function hasLogMessage(
+  logger: TestLogger,
+  level: "debug" | "info" | "warn",
+  message: string,
+): boolean {
   return logger.messages.some((entry) => {
     return entry.level === level && entry.args.some((arg) => arg === message);
   });
@@ -152,6 +158,45 @@ describe("relay-transport control lifecycle", () => {
     controllers.length = 0;
     vi.useRealTimers();
   });
+
+  test("retries a legacy relay that omits the requested subprotocol without warning", async () => {
+    const server = new WebSocketServer({
+      port: 0,
+      host: "127.0.0.1",
+      handleProtocols: () => false,
+    });
+    const offers: Array<string | undefined> = [];
+    server.on("connection", (socket, request) => {
+      offers.push(request.headers["sec-websocket-protocol"]);
+      if (!request.headers["sec-websocket-protocol"]) {
+        socket.send(JSON.stringify({ type: "pong" }));
+      }
+    });
+
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected a TCP address");
+    const logger = createMockLogger();
+    const controller = startRelayTransport({
+      logger: logger as unknown as pino.Logger,
+      relayEndpoint: `127.0.0.1:${address.port}`,
+      relayUseTls: false,
+      serverId: "test-server",
+      attachSocket: async () => {},
+    });
+
+    try {
+      await expect
+        .poll(() => controller.status(), { timeout: 5_000 })
+        .toEqual({ state: "connected", lastError: null });
+      expect(offers).toEqual(["turbopaseo", undefined]);
+      expect(hasLogMessage(logger, "debug", "relay_legacy_subprotocol_fallback")).toBe(true);
+      expect(hasLogMessage(logger, "warn", "relay_error")).toBe(false);
+    } finally {
+      await controller.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }, 10_000);
 
   test("logs relay_control_connected only after first valid control message", () => {
     const logger = createMockLogger();

@@ -4034,6 +4034,191 @@ test.each(["goose", "hermes", "mistral-vibe", "microagent", "grok"])(
   },
 );
 
+test.each(["unblocked", "permission", "full-access", "busy rejection"] as const)(
+  "delivers an ACP follow-up through AgentManager with %s",
+  async (scenario) => {
+    const logger = createTestLogger();
+    const home = await mkdtemp(join(tmpdir(), "paseo-acp-steer-"));
+    const storage = new AgentStorage(join(home, "agents"), logger);
+    const events: AgentStreamEvent[] = [];
+    const prompts: string[] = [];
+    let cancelCount = 0;
+    let finishInitial: (() => void) | undefined;
+    let answerReceived: unknown;
+    const permissionId = 100;
+    const fullAccess = scenario === "full-access";
+    const withPermission = fullAccess || scenario === "permission";
+    const registration = runAcpProvider({
+      id: "acp-steer-test",
+      label: "ACP steer test",
+      acpOptions: {
+        deferTurnOnRunningTools: { steerPendingPrompt: true },
+        ...(fullAccess
+          ? {
+              autoAcceptMode: {
+                mode: { id: "full-access", label: "Full access" },
+                nativeMode: "default",
+                default: true,
+              },
+            }
+          : {}),
+      },
+      connector() {
+        let send!: (message: AcpStreamMessage) => void;
+        const readable = new ReadableStream<AcpStreamMessage>({
+          start(controller) {
+            send = (message) => controller.enqueue(message);
+          },
+        });
+        const writable = new WritableStream<AcpStreamMessage>({
+          write(message) {
+            if (!("method" in message)) {
+              if (message.id === permissionId && "result" in message) {
+                answerReceived = message.result;
+              }
+              return;
+            }
+            if (message.method === "session/cancel") cancelCount++;
+            if (!("id" in message)) return;
+            const respond = (result: unknown) => send({ jsonrpc: "2.0", id: message.id, result });
+            if (message.method === "initialize") {
+              respond({ protocolVersion: 1, agentCapabilities: {} });
+            } else if (message.method === "session/new") {
+              respond({
+                sessionId: "acp-s1",
+                modes: {
+                  currentModeId: "default",
+                  availableModes: [{ id: "default", name: "Default" }],
+                },
+              });
+            } else if (message.method === "session/prompt") {
+              const { prompt } = message.params as { prompt: Array<{ text: string }> };
+              prompts.push(prompt[0]!.text);
+              if (prompts.length === 1) {
+                finishInitial = () => respond({ stopReason: "end_turn" });
+                if (withPermission) {
+                  send({
+                    jsonrpc: "2.0",
+                    id: permissionId,
+                    method: "session/request_permission",
+                    params: {
+                      sessionId: "acp-s1",
+                      toolCall: { toolCallId: "tool-1", title: "Run a tool" },
+                      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+                    },
+                  });
+                }
+              } else if (scenario === "busy rejection" && prompts.length === 2) {
+                send({
+                  jsonrpc: "2.0",
+                  id: message.id,
+                  error: {
+                    code: -32603,
+                    message: "The running prompt is waiting for a permission or question answer",
+                  },
+                });
+              } else {
+                respond({ stopReason: "end_turn" });
+              }
+            }
+          },
+        });
+        return { readable, writable };
+      },
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([registration]);
+    const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
+    const unsubscribe = manager.subscribe((event) => {
+      if (event.type === "agent_stream") events.push(event.event);
+    });
+    try {
+      const agent = await manager.createAgent(
+        {
+          provider: registration.id,
+          cwd: home,
+        },
+        undefined,
+        { workspaceId: undefined },
+      );
+      const first = await sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "initial",
+        logger,
+      });
+      if (first.disposition !== "turn_started")
+        throw new Error("Expected the initial turn to start");
+      await first.started;
+      await expect.poll(() => prompts).toEqual(["initial"]);
+      if (scenario === "permission") {
+        await expect.poll(() => manager.getPendingPermissions(agent.id)).toHaveLength(1);
+      } else if (fullAccess) {
+        await expect.poll(() => answerReceived).toBeDefined();
+        expect(manager.getPendingPermissions(agent.id)).toEqual([]);
+      }
+      const followUp = await sendPreparedPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "continue",
+        activeTurnBehavior: "steer",
+        runOptions: { clientMessageId: "follow-up" },
+        logger,
+      });
+      expect(followUp.disposition).toBe("steered");
+      if (scenario === "permission") {
+        const [permission] = manager.getPendingPermissions(agent.id);
+        await manager.respondToPermission(agent.id, permission!.id, { behavior: "allow" });
+      }
+      if (withPermission) {
+        await expect
+          .poll(() => answerReceived)
+          .toEqual({
+            outcome: { outcome: "selected", optionId: "allow" },
+          });
+        expect(prompts).toEqual(["initial"]);
+      } else {
+        await expect.poll(() => prompts).toEqual(["initial", "continue"]);
+      }
+      finishInitial!();
+      await expect.poll(() => manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      expect(prompts).toEqual(
+        scenario === "busy rejection"
+          ? ["initial", "continue", "continue"]
+          : ["initial", "continue"],
+      );
+      expect(cancelCount).toBe(0);
+      expect(eventsOfType(events, "turn_started")).toHaveLength(1);
+      expect(eventsOfType(events, "turn_completed")).toHaveLength(1);
+      expect(
+        events.filter(
+          (event) =>
+            event.type === "timeline" &&
+            event.item.type === "user_message" &&
+            event.item.clientMessageId === "follow-up",
+        ),
+      ).toHaveLength(1);
+      expect(events).not.toContainEqual(
+        expect.objectContaining({
+          type: "timeline",
+          item: expect.objectContaining({
+            type: "notification",
+            message: expect.stringContaining("Follow-up prompt failed"),
+          }),
+        }),
+      );
+    } finally {
+      unsubscribe();
+      await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+      await plugins.shutdown();
+      await storage.flush();
+      await rm(home, { recursive: true, force: true });
+    }
+  },
+);
+
 test("preserves a deferred ACP background job on steer and cancels it on explicit Stop through AgentManager", async () => {
   const logger = createTestLogger();
   const home = await mkdtemp(join(tmpdir(), "paseo-acp-deferred-daemon-"));

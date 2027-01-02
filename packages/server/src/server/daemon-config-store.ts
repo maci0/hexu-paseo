@@ -1,3 +1,5 @@
+import { watchFile, unwatchFile, type Stats } from "node:fs";
+import { getDaemonConfigPath } from "./daemon-config-layout.js";
 import type { createDaemonListeners } from "./listeners.js";
 import {
   loadPersistedConfig,
@@ -19,8 +21,12 @@ import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import {
   MutableDaemonConfigSchema,
   MutableDaemonConfigPatchSchema,
+  normalizeResumeOnStartup,
 } from "@getpaseo/protocol/messages";
-import type { AgentSkillSelection } from "@getpaseo/protocol/messages";
+import type {
+  AgentSkillSelection,
+  ResumeOnStartupValue,
+} from "@getpaseo/protocol/messages";
 import type { SpeechSettingsPatch } from "@getpaseo/protocol/speech/rpc-schemas";
 import { mergeSpeechSettingsPatch, type SpeechSettingsOwner } from "./speech/speech-settings.js";
 import {
@@ -65,7 +71,7 @@ interface SupportedMutableConfigPatch {
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
   autoArchiveAfterMerge?: boolean;
   idleRuntimeCleanup?: boolean;
-  resumeOnStartup?: boolean;
+  resumeOnStartup?: ResumeOnStartupValue;
   resumePrompt?: string;
   agentShell?: string | null;
   appendSystemPrompt?: string;
@@ -77,6 +83,7 @@ interface SupportedMutableConfigPatch {
   plugins?: MutableDaemonConfig["plugins"];
   features?: SpeechSettingsPatch;
   workspaceSandbox?: MutableDaemonConfigPatch["workspaceSandbox"];
+  agentIsolation?: MutableDaemonConfigPatch["agentIsolation"];
 }
 
 const SPEECH_PERSISTED_PATHS = ["features.dictation", "features.voiceMode"];
@@ -84,6 +91,7 @@ const SPEECH_PERSISTED_PATHS = ["features.dictation", "features.voiceMode"];
 interface LoggerLike {
   child(bindings: Record<string, unknown>): LoggerLike;
   info(...args: unknown[]): void;
+  warn?(...args: unknown[]): void;
 }
 
 export interface DaemonConfigChangeDetails {
@@ -592,7 +600,9 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.autoArchiveAfterMerge !== undefined
       ? { autoArchiveAfterMerge: patch.autoArchiveAfterMerge }
       : {}),
-    ...(patch.resumeOnStartup !== undefined ? { resumeOnStartup: patch.resumeOnStartup } : {}),
+    ...(patch.resumeOnStartup !== undefined
+      ? { resumeOnStartup: normalizeResumeOnStartup(patch.resumeOnStartup) }
+      : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
     ...(patch.idleRuntimeCleanup !== undefined
       ? { idleRuntimeCleanup: patch.idleRuntimeCleanup }
@@ -612,6 +622,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
     ...(patch.features !== undefined ? { features: patch.features } : {}),
     ...(patch.workspaceSandbox !== undefined ? { workspaceSandbox: patch.workspaceSandbox } : {}),
+    ...(patch.agentIsolation !== undefined ? { agentIsolation: patch.agentIsolation } : {}),
   };
 }
 
@@ -678,6 +689,13 @@ export interface DaemonWorkspaceSandboxReloadOwner {
   getWireConfig(): NonNullable<MutableDaemonConfig["workspaceSandbox"]>;
 }
 
+export interface DaemonAgentIsolationReloadOwner {
+  reloadFromPersisted(
+    persisted: NonNullable<PersistedConfig["daemon"]>["agentIsolation"],
+  ): Promise<{ changed: boolean }>;
+  getWireConfig(): NonNullable<MutableDaemonConfig["agentIsolation"]>;
+}
+
 export class DaemonConfigStore {
   private mutations: Promise<unknown> = Promise.resolve();
   private current: MutableDaemonConfig;
@@ -692,8 +710,12 @@ export class DaemonConfigStore {
   private readonly speechOwner: SpeechSettingsOwner | undefined;
   private passwordOwner?: DaemonPasswordReloadOwner;
   private workspaceSandboxOwner?: DaemonWorkspaceSandboxReloadOwner;
+  private agentIsolationOwner?: DaemonAgentIsolationReloadOwner;
   private listeners?: ReturnType<typeof createDaemonListeners>;
   private lastKnownPersisted: PersistedConfig;
+  private stopConfigWatch?: () => Promise<void>;
+  private readonly watchedAppliedPaths = new Set<string>();
+  private readonly watchedOverrideControlledPaths = new Set<string>();
 
   constructor(
     paseoHome: string,
@@ -719,6 +741,7 @@ export class DaemonConfigStore {
       worktrees: this.readWorktrees(this.startupPersisted.worktrees?.root),
       ...this.readSpeech(this.startupPersisted),
       workspaceSandbox: this.readWorkspaceSandbox(this.startupPersisted),
+      agentIsolation: this.readAgentIsolation(this.startupPersisted),
     });
   }
 
@@ -772,6 +795,7 @@ export class DaemonConfigStore {
       providers: providersPatch,
       worktrees,
       workspaceSandbox,
+      agentIsolation,
       ...configPatch
     } = patch;
     const merged = deepMerge(this.current, configPatch);
@@ -787,6 +811,31 @@ export class DaemonConfigStore {
         ...(workspaceSandbox.swap !== undefined ? { swap: workspaceSandbox.swap } : {}),
         ...(workspaceSandbox.cpu !== undefined ? { cpu: workspaceSandbox.cpu } : {}),
         ...(workspaceSandbox.tasks !== undefined ? { tasks: workspaceSandbox.tasks } : {}),
+      };
+    }
+    if (agentIsolation !== undefined) {
+      const currentIso = this.current.agentIsolation ?? { mode: "off" as const };
+      merged.agentIsolation = {
+        ...currentIso,
+        ...(agentIsolation.mode !== undefined ? { mode: agentIsolation.mode } : {}),
+        ...(agentIsolation.egressAudit !== undefined
+          ? { egressAudit: agentIsolation.egressAudit }
+          : {}),
+        ...(agentIsolation.allowFallback !== undefined
+          ? { allowFallback: agentIsolation.allowFallback }
+          : {}),
+        ...(agentIsolation.extraAllowedPaths !== undefined
+          ? { extraAllowedPaths: agentIsolation.extraAllowedPaths }
+          : {}),
+        ...(agentIsolation.extraAllowedEnv !== undefined
+          ? { extraAllowedEnv: agentIsolation.extraAllowedEnv }
+          : {}),
+        ...(agentIsolation.allowedDomains !== undefined
+          ? { allowedDomains: agentIsolation.allowedDomains }
+          : {}),
+        ...(agentIsolation.blockedDomains !== undefined
+          ? { blockedDomains: agentIsolation.blockedDomains }
+          : {}),
       };
     }
     if (providersPatch !== undefined) {
@@ -858,6 +907,22 @@ export class DaemonConfigStore {
         throw error;
       }
     }
+    if (patch.agentIsolation !== undefined && this.agentIsolationOwner) {
+      try {
+        await this.agentIsolationOwner.reloadFromPersisted(
+          this.lastKnownPersisted.daemon?.agentIsolation,
+        );
+        this.current = MutableDaemonConfigSchema.parse({
+          ...this.current,
+          agentIsolation: this.agentIsolationOwner.getWireConfig(),
+        });
+      } catch (error) {
+        await savePersistedConfigAsync(this.paseoHome, knownBefore, this.logger).catch(() => {});
+        this.lastKnownPersisted = knownBefore;
+        this.applyReplacement(previousCurrent, { removedProviders: [] });
+        throw error;
+      }
+    }
     if (this.speechPersistedChanged(knownBefore, this.lastKnownPersisted)) {
       this.speechOwner?.apply(this.lastKnownPersisted);
     }
@@ -878,6 +943,25 @@ export class DaemonConfigStore {
       swap: ws?.swap ?? null,
       cpu: ws?.cpu ?? null,
       tasks: ws?.tasks ?? null,
+    };
+  }
+
+  private readAgentIsolation(
+    persisted: PersistedConfig,
+  ): NonNullable<MutableDaemonConfig["agentIsolation"]> {
+    if (this.agentIsolationOwner) {
+      return this.agentIsolationOwner.getWireConfig();
+    }
+    const iso = persisted.daemon?.agentIsolation;
+    const mode = iso?.mode ?? "off";
+    return {
+      mode,
+      egressAudit: mode === "strict" ? true : iso?.egressAudit === true,
+      allowFallback: iso?.allowFallback === true,
+      extraAllowedPaths: iso?.extraAllowedPaths ?? [],
+      extraAllowedEnv: iso?.extraAllowedEnv ?? [],
+      allowedDomains: iso?.allowedDomains ?? [],
+      blockedDomains: iso?.blockedDomains ?? [],
     };
   }
 
@@ -926,9 +1010,17 @@ export class DaemonConfigStore {
     });
   }
 
+  public attachAgentIsolationOwner(owner: DaemonAgentIsolationReloadOwner): void {
+    this.agentIsolationOwner = owner;
+    this.current = MutableDaemonConfigSchema.parse({
+      ...this.current,
+      agentIsolation: owner.getWireConfig(),
+    });
+  }
+
   public persistAuthPasswordHash(hash: string | null): Promise<void> {
     return this.enqueue(async () => {
-      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const persisted = await this.readPersisted();
       const nextPersisted = applyAuthPasswordHashToPersisted(persisted, hash);
       const knownNext = applyAuthPasswordHashToPersisted(this.lastKnownPersisted, hash);
       await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
@@ -944,7 +1036,7 @@ export class DaemonConfigStore {
     return this.enqueue(async () => {
       const listeners = this.listeners;
       if (!listeners) throw new Error("Tailscale is unavailable");
-      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const persisted = await this.readPersisted();
       const change = listeners.prepareTailscaleChange(
         persisted.daemon?.listen,
         enabled,
@@ -963,6 +1055,10 @@ export class DaemonConfigStore {
         this.logger,
       );
       await change.apply();
+      this.lastKnownPersisted = {
+        ...this.lastKnownPersisted,
+        daemon: { ...this.lastKnownPersisted.daemon, listen: change.listen },
+      };
       return { confirmationRequired: false, ...listeners.status(localEndpoint) };
     });
   }
@@ -1001,16 +1097,91 @@ export class DaemonConfigStore {
     });
   }
 
-  public reload(): Promise<DaemonConfigReloadResult> {
-    return this.enqueue(() => this.reloadPersisted());
+  private readPersisted(): Promise<PersistedConfig> {
+    return loadPersistedConfigAsync(this.paseoHome, this.logger, { initializeIfMissing: false });
   }
 
-  private async reloadPersisted(): Promise<DaemonConfigReloadResult> {
+  public startWatching(): void {
+    if (this.stopConfigWatch || !this.reloadSource) return;
+    const configPath = getDaemonConfigPath(this.paseoHome);
+    let active = true;
+    let pending: Promise<void> | undefined;
+    let dirty = false;
+
+    const schedule = () => {
+      dirty = true;
+      if (pending) return;
+      pending = this.enqueue(async () => {
+        if (!active) return;
+        dirty = false;
+        try {
+          const candidate = await this.readPersisted();
+          if (active && !isEqualValue(candidate, this.lastKnownPersisted)) {
+            const { appliedPaths, overrideControlledPaths } = await this.reloadPersisted(candidate);
+            for (const path of appliedPaths) this.watchedAppliedPaths.add(path);
+            for (const path of overrideControlledPaths)
+              this.watchedOverrideControlledPaths.add(path);
+          }
+        } catch (error) {
+          this.logger?.warn?.(
+            { err: error },
+            "Daemon config reload failed; keeping the active config",
+          );
+        }
+      }).finally(() => {
+        pending = undefined;
+        if (active && dirty) schedule();
+      });
+    };
+    const onChange = (current: Stats, previous: Stats) => {
+      // Ignore metadata-only changes, including the permission fix made by the reader.
+      if (
+        current.mtimeMs !== previous.mtimeMs ||
+        current.size !== previous.size ||
+        current.ino !== previous.ino ||
+        current.nlink !== previous.nlink
+      ) {
+        schedule();
+      }
+    };
+    // Poll the path so an editor can replace the underlying file with an atomic rename.
+    watchFile(configPath, { interval: 500, persistent: false }, onChange);
+    this.stopConfigWatch = async () => {
+      active = false;
+      unwatchFile(configPath, onChange);
+      await pending;
+    };
+    schedule();
+  }
+
+  public async stopWatching(): Promise<void> {
+    await this.stopConfigWatch?.();
+    this.stopConfigWatch = undefined;
+  }
+
+  public reload(): Promise<DaemonConfigReloadResult> {
+    return this.enqueue(async () => {
+      const result = await this.reloadPersisted();
+      // Config commands write to disk before asking for a reload. Report edits
+      // the watcher already handled so those commands still explain the outcome.
+      const appliedPaths = [
+        ...new Set([...this.watchedAppliedPaths, ...result.appliedPaths]),
+      ].sort();
+      const overrideControlledPaths = [
+        ...new Set([...this.watchedOverrideControlledPaths, ...result.overrideControlledPaths]),
+      ].sort();
+      this.watchedAppliedPaths.clear();
+      this.watchedOverrideControlledPaths.clear();
+      return { ...result, appliedPaths, overrideControlledPaths };
+    });
+  }
+
+  private async reloadPersisted(candidate?: PersistedConfig): Promise<DaemonConfigReloadResult> {
     if (!this.reloadSource) {
       throw new Error("Daemon config reload is unavailable for this daemon instance");
     }
 
-    const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+    const persisted = candidate ?? (await this.readPersisted());
     const resolved = this.reloadSource.resolve(persisted);
     // Plugin source changes require the plugin lifecycle operation or a daemon
     // restart. The global switch is independently reloadable.
@@ -1024,6 +1195,7 @@ export class DaemonConfigStore {
       worktrees: this.readWorktrees(persisted.worktrees?.root),
       ...this.readSpeech(persisted),
       workspaceSandbox: this.readWorkspaceSandbox(persisted),
+      agentIsolation: this.readAgentIsolation(persisted),
     });
     assertPluginsDisableAllowed(desired);
     const changedSinceLastApply = diffPaths(this.lastKnownPersisted, persisted);
@@ -1072,12 +1244,22 @@ export class DaemonConfigStore {
       desired.workspaceSandbox = sandboxReload.config;
       appliedPaths.push(...sandboxReload.appliedPaths);
     }
+    const isolationReload = await this.reloadAgentIsolation(
+      persisted,
+      changedSinceLastApply,
+      resolved.overrideControlledPaths,
+    );
+    if (isolationReload) {
+      desired.agentIsolation = isolationReload.config;
+      appliedPaths.push(...isolationReload.appliedPaths);
+    }
     const restartRequiredPaths = compactOwnedPaths(
       diffPaths(this.startupPersisted, persisted).filter((path) => {
         if (path === "daemon.listen" && listenChange) return false;
         if (this.passwordOwner && pathBelongsTo(path, "daemon.auth.password")) return false;
         if (this.workspaceSandboxOwner && pathBelongsTo(path, "daemon.workspaceSandbox"))
           return false;
+        if (this.agentIsolationOwner && pathBelongsTo(path, "daemon.agentIsolation")) return false;
         if (path === "$schema" || path === "version") return false;
         if (RELOADABLE_PATHS.some((owner) => pathBelongsTo(path, owner))) return false;
         if (this.speechOwner && SPEECH_PERSISTED_PATHS.some((owner) => pathBelongsTo(path, owner)))
@@ -1131,6 +1313,29 @@ export class DaemonConfigStore {
     if (!result.changed) return null;
     return {
       config: this.workspaceSandboxOwner.getWireConfig(),
+      appliedPaths: changed.filter(
+        (path) => !overrideControlledPaths.some((owner) => pathBelongsTo(path, owner)),
+      ),
+    };
+  }
+
+  /** Null when the agent isolation settings did not change. */
+  private async reloadAgentIsolation(
+    persisted: PersistedConfig,
+    changedPaths: readonly string[],
+    overrideControlledPaths: readonly string[],
+  ): Promise<{
+    config: MutableDaemonConfig["agentIsolation"];
+    appliedPaths: string[];
+  } | null> {
+    const changed = changedPaths.filter((path) => pathBelongsTo(path, "daemon.agentIsolation"));
+    if (!this.agentIsolationOwner || changed.length === 0) return null;
+    const result = await this.agentIsolationOwner.reloadFromPersisted(
+      persisted.daemon?.agentIsolation,
+    );
+    if (!result.changed) return null;
+    return {
+      config: this.agentIsolationOwner.getWireConfig(),
       appliedPaths: changed.filter(
         (path) => !overrideControlledPaths.some((owner) => pathBelongsTo(path, owner)),
       ),
@@ -1256,7 +1461,7 @@ export class DaemonConfigStore {
     change: (current: DaemonMcpServerConfig) => DaemonMcpServerConfig,
   ): Promise<void> {
     return this.enqueue(async () => {
-      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const persisted = await this.readPersisted();
       const config = change(persisted.daemon?.mcpServer ?? {});
       const withMcpServer = (source: PersistedConfig): PersistedConfig => ({
         ...source,
@@ -1268,10 +1473,13 @@ export class DaemonConfigStore {
   }
 
   public readServicePorts(): Promise<NonNullable<PersistedConfig["worktrees"]>["servicePorts"]> {
-    return this.enqueue(
-      async () =>
-        (await loadPersistedConfigAsync(this.paseoHome, this.logger)).worktrees?.servicePorts,
-    );
+    return this.enqueue(async () => {
+      try {
+        return (await this.readPersisted()).worktrees?.servicePorts;
+      } catch {
+        return this.lastKnownPersisted.worktrees?.servicePorts;
+      }
+    });
   }
 
   /** The config.json edit that saves a client's patch. */
@@ -1297,7 +1505,7 @@ export class DaemonConfigStore {
    * throws or returns false. Edits someone made to the file by hand stay pending until a reload.
    */
   private async commit(edit: PersistedConfigEdit, apply: () => boolean): Promise<boolean> {
-    const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+    const persisted = await this.readPersisted();
     const nextPersisted = edit(persisted);
     const knownNext = edit(this.lastKnownPersisted);
     await savePersistedConfigAsync(this.paseoHome, nextPersisted, this.logger);
@@ -1491,6 +1699,39 @@ function mergeWorkspaceSandboxDaemonPatch(
   else delete next.workspaceSandbox;
 }
 
+function mergeAgentIsolationDaemonPatch(
+  next: NonNullable<PersistedConfig["daemon"]>,
+  patch: SupportedMutableConfigPatch["agentIsolation"],
+): void {
+  if (patch === undefined) return;
+  const merged: NonNullable<typeof next.agentIsolation> = { ...next.agentIsolation };
+  if (patch.mode !== undefined) {
+    if (patch.mode === "off") delete merged.mode;
+    else merged.mode = patch.mode;
+  }
+  if (patch.egressAudit !== undefined) {
+    if (!patch.egressAudit) delete merged.egressAudit;
+    else merged.egressAudit = true;
+  }
+  if (patch.allowFallback !== undefined) {
+    if (!patch.allowFallback) delete merged.allowFallback;
+    else merged.allowFallback = true;
+  }
+  for (const key of [
+    "extraAllowedPaths",
+    "extraAllowedEnv",
+    "allowedDomains",
+    "blockedDomains",
+  ] as const) {
+    if (patch[key] === undefined) continue;
+    const cleaned = patch[key].map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+    if (cleaned.length === 0) delete merged[key];
+    else merged[key] = cleaned;
+  }
+  if (Object.keys(merged).length > 0) next.agentIsolation = merged;
+  else delete next.agentIsolation;
+}
+
 function mergeMutableDaemonPatch(
   persistedDaemon: PersistedConfig["daemon"],
   patch: Omit<SupportedMutableConfigPatch, "removeProviders">,
@@ -1516,6 +1757,7 @@ function mergeMutableDaemonPatch(
   if (patch.terminalProfiles !== undefined) next.terminalProfiles = patch.terminalProfiles;
   if (patch.agentProfiles !== undefined) next.agentProfiles = patch.agentProfiles;
   mergeWorkspaceSandboxDaemonPatch(next, patch.workspaceSandbox);
+  mergeAgentIsolationDaemonPatch(next, patch.agentIsolation);
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
@@ -1555,7 +1797,9 @@ function hasRestartRecoveryPatch(patch: SupportedMutableConfigPatch) {
 }
 function restartRecoveryPatch(patch: SupportedMutableConfigPatch) {
   return {
-    ...(patch.resumeOnStartup !== undefined ? { resumeOnStartup: patch.resumeOnStartup } : {}),
+    ...(patch.resumeOnStartup !== undefined
+      ? { resumeOnStartup: normalizeResumeOnStartup(patch.resumeOnStartup) }
+      : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
   };
 }

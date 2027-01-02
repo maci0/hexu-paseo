@@ -281,7 +281,13 @@ async function resolveAccessHttpIdentity(
   return { accountId: admission.accountId, authMethod: admission.authMethod };
 }
 
-const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);
+const SELF_AUTHENTICATING_ROUTES = new Set([
+  "/api/files/download",
+  "/_internal/mcp/agents",
+  "/api/internal/warm-status",
+  "/api/internal/warm-activate",
+  "/api/internal/warm-quiesce",
+]);
 
 function isBearerFreeRoute(path: string): boolean {
   return path === "/api/health" || SELF_AUTHENTICATING_ROUTES.has(path);

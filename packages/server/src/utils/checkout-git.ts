@@ -1,3 +1,4 @@
+import { logGitWorktreeDiscoveryFailure } from "./git-repository-discovery.js";
 import { awaitLater } from "./await-later.js";
 import {
   resolveBaseRefBranch,
@@ -1418,7 +1419,7 @@ export interface MergeFromBaseOptions {
 export interface CheckoutContext {
   paseoHome?: string;
   worktreesRoot?: string;
-  logger?: Pick<Logger, "trace" | "warn">;
+  logger?: Pick<Logger, "trace" | "warn"> & Partial<Pick<Logger, "debug">>;
   facts?: CheckoutSnapshotFacts | null;
   readSession?: CheckoutReadSession;
   runGitCommand?: RunGitCommand;
@@ -1482,10 +1483,6 @@ export type CheckoutSnapshotFacts =
       pushTarget: PushTarget | null;
       pullRequestLookupTarget: PullRequestStatusLookupTarget | null;
     };
-
-function isNotGitRepositoryError(error: unknown): boolean {
-  return error instanceof Error && /not a git repository/i.test(error.message);
-}
 
 /** The time left for one operation someone is waiting on, shared by all of its Git commands. */
 interface UserOperationDeadline {
@@ -1663,12 +1660,7 @@ async function getWorktreeRoot(cwd: string, context?: CheckoutContext): Promise<
     });
     return parseGitRevParsePath(stdout);
   } catch (error) {
-    if (!isNotGitRepositoryError(error)) {
-      context?.logger?.warn(
-        { err: error, cwd },
-        "Git worktree discovery failed; treating directory as non-Git",
-      );
-    }
+    await logGitWorktreeDiscoveryFailure(error, cwd, context?.logger);
     return null;
   }
 }

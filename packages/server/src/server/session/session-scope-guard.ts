@@ -457,6 +457,12 @@ export const INBOUND_SCOPE_CHECKERS: {
   "access.account.upsert_external.request": "unrestricted",
   "access.session.evict.request": "unrestricted",
   "access.session.set_scope.request": "unrestricted",
+  "events.catalog.request": "unrestricted",
+  "events.list.request": "unrestricted",
+  "events.subscribe.request": "unrestricted",
+  "events.unsubscribe.request": "unrestricted",
+  "events.ack.request": "unrestricted",
+  "events.emit.request": "unrestricted",
   "hosts.list.request": "unrestricted",
   "hosts.add.request": "unrestricted",
   "hosts.update.request": "unrestricted",
@@ -487,9 +493,22 @@ export const INBOUND_SCOPE_CHECKERS: {
   abort_request: "unrestricted",
   "agent.config.apply.request": loc,
   "agent.detach.request": loc,
+  // The workspace it creates would be outside the scope.
+  "agent.workspace.move.request": "deny_scoped",
   "agent.fork_context.request": loc,
   "agent.provider_subagents.list.request": loc,
   "agent.provider_subagents.archive.request": loc,
+  "agents.listInterrupted": "unrestricted",
+  "agents.resolveInterrupted": async (msg, ctx) => {
+    if (msg.dismissAll === true) {
+      return {
+        allowed: false,
+        reason: "Cannot dismiss all interrupted sessions from a scoped session",
+      };
+    }
+    const ids = [...(msg.restoreIds ?? []), ...(msg.dismissIds ?? [])];
+    return checkAllIds(ids, (id) => ctx.allowsAgentId(id), "Agent");
+  },
   "agent.background_work.list.request": loc,
   "agent.background_work.stop.request": loc,
   "agent.queue.sync.request": (msg, ctx) => checkTypedLocation(msg.args, ctx, true),
@@ -596,6 +615,8 @@ export const INBOUND_SCOPE_CHECKERS: {
   "sessions.live.discover.request": "deny_scoped",
   "sessions.live.handoff.request": "deny_scoped",
   "resources.snapshot.request": "deny_scoped",
+  "gateway.traffic.stats.request": "deny_scoped",
+  "gateway.traffic.recent.request": "deny_scoped",
   dictation_stream_cancel: "unrestricted",
   dictation_stream_chunk: "unrestricted",
   dictation_stream_finish: "unrestricted",
@@ -603,6 +624,7 @@ export const INBOUND_SCOPE_CHECKERS: {
   directory_suggestions_request: loc,
   fetch_agent_history_request: "unrestricted",
   fetch_agent_request: loc,
+  "agent.isolation.get.request": loc,
   fetch_agent_timeline_request: loc,
   fetch_agents_request: "unrestricted",
   fetch_recent_provider_sessions_request: loc,
@@ -923,6 +945,14 @@ const OUTBOUND_FILTERS: {
   "access.session.evict.response": "unrestricted",
   "access.session.set_scope.response": "unrestricted",
   "access.status.get.response": "unrestricted",
+  "events.catalog.response": "handled_elsewhere",
+  "events.list.response": "handled_elsewhere",
+  "events.subscribe.response": "handled_elsewhere",
+  "events.unsubscribe.response": "unrestricted",
+  "events.ack.response": "unrestricted",
+  "events.emit.response": "handled_elsewhere",
+  "events.event": "handled_elsewhere",
+  "events.control": "unrestricted",
   activity_log: "unrestricted",
   "agent.archive.sync.response": "handled_elsewhere",
   "agent.archive.update": "handled_elsewhere",
@@ -933,11 +963,48 @@ const OUTBOUND_FILTERS: {
   "agent.create.response": "unrestricted",
   "agent.create.update": (msg, ctx) => (allowsCreationSnapshot(msg.payload, ctx) ? msg : null),
   "agent.detach.response": "unrestricted",
+  "agent.workspace.move.response": "unrestricted",
   "agent.fork_context.response": "unrestricted",
   "agent.metadata.update.response": "unrestricted",
   "agent.provider.switch.response": "unrestricted",
   "agent.provider_subagents.archive.response": "unrestricted",
   "agent.provider_subagents.list.response": "unrestricted",
+  "agents.listInterrupted.response": (msg, ctx) => {
+    const sessions = msg.payload.sessions.filter((entry) => ctx.allowsAgentIdSync(entry.agentId));
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        batchId: sessions.length > 0 ? msg.payload.batchId : null,
+        interruptedAt: sessions.length > 0 ? msg.payload.interruptedAt : null,
+        sessions,
+      },
+    };
+  },
+  "agents.resolveInterrupted.response": (msg, ctx) => {
+    const sessions = msg.payload.sessions.filter((entry) => ctx.allowsAgentIdSync(entry.agentId));
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        batchId: sessions.length > 0 ? msg.payload.batchId : null,
+        interruptedAt: sessions.length > 0 ? msg.payload.interruptedAt : null,
+        sessions,
+      },
+    };
+  },
+  "agents.interrupted.changed": (msg, ctx) => {
+    const sessions = msg.payload.sessions.filter((entry) => ctx.allowsAgentIdSync(entry.agentId));
+    return {
+      ...msg,
+      payload: {
+        ...msg.payload,
+        batchId: sessions.length > 0 ? msg.payload.batchId : null,
+        interruptedAt: sessions.length > 0 ? msg.payload.interruptedAt : null,
+        sessions,
+      },
+    };
+  },
   "agent.provider_subagents.timeline.get.response": "unrestricted",
   "agent.provider_subagents.update": (msg, ctx) => {
     const parentAgentId =
@@ -1073,6 +1140,8 @@ const OUTBOUND_FILTERS: {
   "sessions.live.discover.response": "unrestricted",
   "sessions.live.handoff.response": "unrestricted",
   "resources.snapshot.response": "unrestricted",
+  "gateway.traffic.stats.response": "unrestricted",
+  "gateway.traffic.recent.response": "unrestricted",
   dictation_stream_ack: "unrestricted",
   dictation_stream_error: "unrestricted",
   dictation_stream_final: "unrestricted",
@@ -1082,6 +1151,7 @@ const OUTBOUND_FILTERS: {
   directory_suggestions_response: "handled_elsewhere",
   fetch_agent_history_response: filterAgentList,
   fetch_agent_response: "unrestricted",
+  "agent.isolation.get.response": "unrestricted",
   fetch_agent_timeline_response: "unrestricted",
   fetch_agents_response: filterAgentList,
   fetch_recent_provider_sessions_response: (msg, ctx) => ({
@@ -1266,6 +1336,7 @@ const OUTBOUND_FILTERS: {
   read_project_config_response: "unrestricted",
   refresh_providers_snapshot_response: "unrestricted",
   rpc_error: "unrestricted",
+  protocol_diagnostic: "unrestricted",
   "schedule/create/response": "unrestricted",
   "schedule/delete/response": "unrestricted",
   "schedule/inspect/response": "unrestricted",

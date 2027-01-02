@@ -21,9 +21,15 @@ interface DeliveryOwner {
   active: boolean;
   allow?: () => boolean;
 }
+export interface RequestTrafficSource {
+  readonly sessionEpoch: number;
+  attemptToken?: number;
+}
+
 interface RequestOwner extends DeliveryOwner {
   scope: object;
   request: SessionInboundMessage;
+  trafficSource?: RequestTrafficSource;
 }
 function isRequestOwner(owner: DeliveryOwner): owner is RequestOwner {
   return "request" in owner;
@@ -302,17 +308,34 @@ export class SessionDelivery {
     socket: object | undefined,
     request: SessionInboundMessage,
     run: () => Promise<void>,
+    trafficSource?: RequestTrafficSource,
   ): Promise<void> {
     if (this.closing) throw new Error("Session delivery is closed");
     socket ??= this.defaultSource;
     if (!this.sources.has(socket)) this.attach(socket, false);
     const source = this.sources.get(socket)!;
-    const owner: RequestOwner = { scope: this.scope, source, request, active: true };
+    const owner: RequestOwner = { scope: this.scope, source, request, active: true, trafficSource };
     try {
       await requests.run(owner, run);
     } finally {
       owner.active = false;
     }
+  }
+
+  sendRequestDiagnostic(
+    message: Extract<SessionOutboundMessage, { type: "protocol_diagnostic" }>,
+  ): void {
+    const owner = this.currentRequest;
+    if (owner?.active && owner.source.active) {
+      this.sendOwned(owner, message);
+    }
+  }
+
+  replyTrafficSource(message: SessionOutboundMessage): RequestTrafficSource | undefined {
+    const owner = this.proofs.get(message);
+    return owner && isRequestOwner(owner) && message.type !== "protocol_diagnostic"
+      ? owner.trafficSource
+      : undefined;
   }
 
   protocolFailure(
@@ -343,7 +366,8 @@ export class SessionDelivery {
     message: SessionOutboundMessage,
   ): { requestId: string; requestType: SessionInboundMessage["type"] } | undefined {
     const owner = this.proofs.get(message);
-    if (!owner || !isRequestOwner(owner)) return undefined;
+    if (!owner || !isRequestOwner(owner) || message.type === "protocol_diagnostic")
+      return undefined;
     const { request } = owner;
     if (!("requestId" in request) || !request.requestId) return undefined;
     return { requestId: request.requestId, requestType: request.type };
@@ -353,13 +377,10 @@ export class SessionDelivery {
     const projected = this.project(socket, message);
     if (!projected) return null;
     const owner = this.currentRequest;
-    if (
-      owner?.active &&
-      owner.source.active &&
-      owner.source.socket === socket &&
-      isReply(owner.request, projected)
-    )
+    if (owner?.source.socket === socket && isReply(owner.request, projected)) {
+      if (!owner.active || !owner.source.active) return null;
       this.proofs.set(projected, owner);
+    }
     return projected;
   }
 

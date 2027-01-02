@@ -1,17 +1,65 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { constants } from "node:fs";
-import { open, realpath } from "node:fs/promises";
+import { open, realpath, rename } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import {
+  EVENT_TOPIC_MAX_BYTES,
+  type EventEnvelope,
+  type EventLaggedFrame,
+} from "@getpaseo/protocol/events";
+import { sanitizeEventPayload } from "../events/redaction.js";
+import { validateEventTopic } from "../events/topics.js";
 import { writeFileAtomic } from "../atomic-file.js";
 import { agentToolMetadataSchema, type AgentToolMetadata } from "./agent-tools.js";
-import type { PluginManifest } from "./manifest.js";
+import { hasLoopbackHttpManifestPermission, type PluginManifest } from "./manifest.js";
 import { isNativeBuild } from "./native-sidecar.js";
 import { spawnWasmHelper } from "./wasm-native.js";
 import { stringMap, registerMap } from "./wasm-settings.js";
+import {
+  loopbackHttpCapabilitySchema,
+  WasmLoopbackHttpController,
+  type WasmLoopbackHttpBridge,
+} from "./wasm-loopback-http.js";
 import type { PluginSettingsStore } from "./settings/index.js";
 import type { WasmReply, WasmRequest } from "./wasm-server-process.js";
+
+const WASM_REQUEST_MAX_BYTES = 512 * 1024;
+export const WASM_EVENT_BATCH_MAX_BYTES = WASM_REQUEST_MAX_BYTES - 4 * 1024;
+
+export function encodeWasmEventBatch(
+  subscriptionId: string,
+  events: readonly EventEnvelope[],
+): string {
+  return JSON.stringify({ kind: "event", subscriptionId, events });
+}
+
+const wasmEventEmitSchema = z.object({
+  topic: z.string().min(1).max(EVENT_TOPIC_MAX_BYTES),
+  payload: z.unknown().optional(),
+  workspaceId: z.string().min(1).max(128).optional(),
+  agentId: z.string().min(1).max(128).optional(),
+  schemaVersion: z.number().int().positive().optional(),
+});
+
+const wasmEventEvalOutputSchema = z.object({
+  ackSeq: z.number().int().nonnegative().optional(),
+  emit: z.array(wasmEventEmitSchema).max(32).optional(),
+});
+
+export interface WasmEventEmitItem {
+  readonly topic: string;
+  readonly payload?: unknown;
+  readonly workspaceId?: string;
+  readonly agentId?: string;
+  readonly schemaVersion?: number;
+}
+
+export interface WasmEventEvalResult {
+  readonly ackSeq?: number;
+  readonly emit: readonly WasmEventEmitItem[];
+}
 
 const method = z
   .string()
@@ -108,11 +156,16 @@ export class WasmServerHost {
   private readonly validators = new Map<string, z.ZodType>();
   private child?: ChildProcess;
   private native?: ReturnType<typeof spawnWasmHelper>;
+  private loopbackHttpController?: WasmLoopbackHttpController;
   settings?: ReturnType<typeof registerMap>;
   private state = "[]";
   private stopped = false;
   private tail: Promise<void> = Promise.resolve();
   private queued = 0;
+
+  get loopbackHttpPort(): number | null {
+    return this.loopbackHttpController?.boundPort ?? null;
+  }
 
   private constructor(
     private readonly binary: string,
@@ -126,6 +179,7 @@ export class WasmServerHost {
     dataDir?: string,
     log: Log = () => {},
     settings?: PluginSettingsStore,
+    loopbackHttp?: WasmLoopbackHttpBridge,
   ) {
     const entry = manifest.wasm?.server;
     if (!entry) return undefined;
@@ -152,11 +206,61 @@ export class WasmServerHost {
       }
       const reply = await host.exchange('{"method":"hexu.manifest"}');
       host.register(manifest, reply, settings);
+      await host.registerCapabilities(manifest, loopbackHttp);
       return host;
     } catch (error) {
+      await host.loopbackHttpController?.close().catch(() => undefined);
       host.kill();
       throw error;
     }
+  }
+
+  private async registerCapabilities(
+    manifest: PluginManifest,
+    loopbackHttp?: WasmLoopbackHttpBridge,
+  ) {
+    const reply = await this.exchange('{"method":"hexu.capabilities"}').catch(() => undefined);
+    if (!reply) return;
+    let parsed: ReturnType<typeof parseReply>;
+    try {
+      parsed = parseReply(reply);
+    } catch {
+      return;
+    }
+    if ("error" in parsed || !parsed.output || typeof parsed.output !== "object") return;
+    if (!Object.hasOwn(parsed.output, "loopbackHttp")) return;
+    const cap = loopbackHttpCapabilitySchema.parse(Reflect.get(parsed.output, "loopbackHttp"));
+    for (const requiredMethod of [cap.configMethod, cap.requestMethod, cap.continueMethod]) {
+      if (!this.methods.has(requiredMethod)) {
+        throw new Error(`WASM loopbackHttp references unregistered method: ${requiredMethod}`);
+      }
+    }
+    // Fail-closed dual capability gate: require BOTH explicit manifest permission declaration
+    // ("loopback_http" or "network") AND an explicit host-side daemon config grant.
+    if (!hasLoopbackHttpManifestPermission(manifest)) {
+      this.log(
+        2,
+        `Denied loopbackHttp capability for WASM plugin "${manifest.id}": manifest.permissions does not declare "loopback_http" or "network"`,
+      );
+      return;
+    }
+    if (!loopbackHttp) return;
+    const grant = loopbackHttp.resolveGrant?.(manifest.id) ?? null;
+    if (!grant || !grant.enabled) {
+      this.log(
+        2,
+        `Denied loopbackHttp capability for WASM plugin "${manifest.id}": no explicit host grant enabled in daemon config`,
+      );
+      return;
+    }
+    this.loopbackHttpController = new WasmLoopbackHttpController(
+      cap,
+      grant,
+      (name, input, signal) => this.invokeGuest(name, input, signal),
+      loopbackHttp,
+      this.log,
+    );
+    await this.loopbackHttpController.reconcile();
   }
 
   private register(manifest: PluginManifest, reply: WasmReply, store?: PluginSettingsStore) {
@@ -193,10 +297,97 @@ export class WasmServerHost {
         }
       }
     }
-    if (!this.methods.size) throw new Error("Empty WASM manifest");
+    if (!this.methods.size && !manifest.events?.subscribes?.length) {
+      throw new Error("Empty WASM manifest");
+    }
     for (const [name, shape] of this.methods) {
       if (shape) this.validators.set(name, z.fromJSONSchema(shape));
     }
+  }
+
+  async dispatchEvents(
+    subscriptionId: string,
+    events: readonly EventEnvelope[],
+    signal?: AbortSignal,
+    validate?: (emits: readonly WasmEventEmitItem[]) => void,
+  ): Promise<WasmEventEvalResult & { readonly ackSeq: number }> {
+    return this.dispatchEventRequest(
+      encodeWasmEventBatch(subscriptionId, events),
+      (ackSeq) => {
+        if (ackSeq === undefined || !events.some((event) => event.seq === ackSeq)) {
+          throw new Error(`WASM ackSeq ${ackSeq} must acknowledge an event in the batch`);
+        }
+        return ackSeq;
+      },
+      signal,
+      validate,
+    );
+  }
+
+  async dispatchLagControl(
+    subscriptionId: string,
+    lagged: EventLaggedFrame,
+    signal?: AbortSignal,
+    validate?: (emits: readonly WasmEventEmitItem[]) => void,
+  ): Promise<WasmEventEvalResult> {
+    return this.dispatchEventRequest(
+      JSON.stringify({ kind: "control", subscriptionId, control: lagged }),
+      (ackSeq) => ackSeq,
+      signal,
+      validate,
+    );
+  }
+
+  private async dispatchEventRequest<T extends number | undefined>(
+    request: string,
+    validateAck: (ackSeq: number | undefined) => T,
+    signal?: AbortSignal,
+    validate?: (emits: readonly WasmEventEmitItem[]) => void,
+  ): Promise<{ ackSeq: T; emit: readonly WasmEventEmitItem[] }> {
+    if (this.stopped || this.queued >= 32) throw new Error("WASM plugin stopped or busy");
+    if (Buffer.byteLength(request) > WASM_REQUEST_MAX_BYTES) {
+      throw new Error("WASM event request too large");
+    }
+
+    this.queued++;
+    const task = this.tail.then(async () => {
+      if (this.stopped) throw new Error("WASM plugin stopped");
+      signal?.throwIfAborted();
+      const reply = await this.exchange(request, signal);
+      const result = parseReply(reply);
+      if ("error" in result) throw new Error(result.error);
+      const parsed = wasmEventEvalOutputSchema.parse(result.output);
+      const ackSeq = validateAck(parsed.ackSeq);
+      const emit = parsed.emit ?? [];
+      for (const emitted of emit) {
+        validateEventTopic(emitted.topic);
+        sanitizeEventPayload(emitted.payload, { strictSizeCap: true });
+      }
+      const assertCommitAllowed = () => {
+        if (this.stopped) throw new Error("WASM plugin stopped");
+        signal?.throwIfAborted();
+        validate?.(emit);
+      };
+      assertCommitAllowed();
+      if (reply.state && this.statePath && reply.state !== this.state) {
+        await writeFileAtomic(this.statePath, reply.state, {
+          open: (file) => open(file, "wx", 0o600),
+          rename: (source, destination) => {
+            assertCommitAllowed();
+            return rename(source, destination);
+          },
+        });
+        this.state = reply.state;
+      }
+      return { ackSeq, emit };
+    });
+    this.tail = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task.finally(() => {
+      this.queued--;
+    });
   }
 
   async tool(name: string, input: unknown, signal?: AbortSignal) {
@@ -207,12 +398,26 @@ export class WasmServerHost {
   }
 
   async call(name: string, input: unknown, signal?: AbortSignal) {
+    const output = await this.invokeGuest(name, input, signal);
+    if (this.loopbackHttpController) {
+      await this.loopbackHttpController.reconcile().catch((error: unknown) => {
+        this.log(
+          3,
+          `Failed to reconcile WASM loopback HTTP listener: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    }
+    return output;
+  }
+
+  private async invokeGuest(name: string, input: unknown, signal?: AbortSignal) {
     if (!this.methods.has(name)) throw new Error("Unknown WASM method");
     if (this.stopped || this.queued >= 32) throw new Error("WASM plugin stopped or busy");
     const handler = this.settings?.handlers.get(name);
     // Host settings validate the map itself, without a guest RPC envelope.
     const request = handler ? "" : JSON.stringify({ method: name, input: input ?? {} });
-    if (Buffer.byteLength(request) > 512 * 1024) throw new Error("WASM request too large");
+    if (Buffer.byteLength(request) > WASM_REQUEST_MAX_BYTES)
+      throw new Error("WASM request too large");
     this.validators.get(name)?.parse(input ?? {});
     this.queued++;
     const task = this.tail.then(async () => {
@@ -242,6 +447,8 @@ export class WasmServerHost {
 
   async close() {
     this.stopped = true;
+    await this.loopbackHttpController?.close().catch(() => undefined);
+    this.loopbackHttpController = undefined;
     if (this.queued) this.kill();
     await this.tail;
     if (this.child) {

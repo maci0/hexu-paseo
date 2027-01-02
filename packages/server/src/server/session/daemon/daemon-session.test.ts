@@ -2,7 +2,8 @@ import { createFixedRelayControl } from "../../test-utils/relay-control.js";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import * as terminalReaper from "../../../terminal/terminal-worker-reaper.js";
 import pino from "pino";
 import {
   DaemonSession,
@@ -389,6 +390,30 @@ describe("DaemonSession", () => {
         },
       },
     ]);
+  });
+
+  test("overlapping status requests share a cleanup scan and later requests read again", async () => {
+    const { subsystem, emitted } = makeSubsystem({});
+    const reads = vi.spyOn(terminalReaper, "readUnconfirmedTerminalCleanup");
+    try {
+      const status = (requestId: string) =>
+        subsystem.handleGetStatusRequest({
+          type: "daemon.get_status.request",
+          requestId,
+          includeProviders: false,
+        });
+      await Promise.all([status("first"), status("second")]);
+      expect(reads).toHaveBeenCalledTimes(1);
+      await status("third");
+      expect(reads).toHaveBeenCalledTimes(2);
+      expect(
+        emitted.flatMap((message) =>
+          message.type === "daemon.get_status.response" ? [message.payload.requestId] : [],
+        ),
+      ).toEqual(expect.arrayContaining(["first", "second", "third"]));
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   test("status forwards forceRefresh to listProviderAvailability", async () => {

@@ -15,6 +15,12 @@ import type {
 } from "@getpaseo/plugin/server";
 import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { DaemonEventBus } from "../events/bus.js";
+import {
+  encodeWasmEventBatch,
+  WASM_EVENT_BATCH_MAX_BYTES,
+  WasmServerHost,
+} from "./wasm-server-host.js";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import {
@@ -54,6 +60,10 @@ async function readTextIfPresent(filePath: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+function eventBatchSequences(events: readonly { seq: number }[]): number[] {
+  return events.map((event) => event.seq);
 }
 
 function pluginMessages(runtime: PluginRuntime, pluginId: string): string[] {
@@ -508,6 +518,72 @@ afterEach(async () => {
 });
 
 describe("PluginRuntime", () => {
+  it.each(["split", "permanent failure", "zero progress"] as const)(
+    "handles WASM event delivery with %s",
+    async (mode) => {
+      const eventBus = new DaemonEventBus();
+      const runtime = createTestRuntime({ eventBus });
+      const directory = await createPlugin("probe", "");
+      await writeFile(
+        path.join(directory, "paseo-plugin.json"),
+        JSON.stringify({
+          id: "probe",
+          wasm: { abi: 1, server: "guest.wasm" },
+          events: {
+            subscribes: [{ pattern: "agent.>", maxBatch: 64 }],
+            permissions: ["workspace.read"],
+          },
+        }),
+      );
+      const batches: number[][] = [];
+      let attempts = 0;
+      const dispatchEvents = vi.fn<WasmServerHost["dispatchEvents"]>(async (id, events) => {
+        // Allow eventual success so that a retry regression cannot starve this test.
+        if (++attempts > 5) return { ackSeq: events.at(-1)!.seq, emit: [] };
+        expect(Buffer.byteLength(encodeWasmEventBatch(id, events))).toBeLessThanOrEqual(
+          WASM_EVENT_BATCH_MAX_BYTES,
+        );
+        batches.push(eventBatchSequences(events));
+        if (mode === "permanent failure") throw new Error("WASM guest failed");
+        return { ackSeq: mode === "zero progress" ? 0 : events.at(-1)!.seq, emit: [] };
+      });
+      const load = vi.spyOn(WasmServerHost, "load").mockResolvedValue({
+        methods: new Map(),
+        tools: [],
+        dispatchEvents,
+        close: async () => {},
+      } as unknown as WasmServerHost);
+      const publish = () =>
+        eventBus.publish({
+          topic: "agent.turn.finished",
+          source: { kind: "daemon" },
+          payload: Array(8).fill("é".repeat(1000)),
+        });
+      try {
+        await runtime.startPlugin("probe", directory);
+        for (let i = 0; i < 64; i++) publish();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (mode === "split") {
+          expect(batches.length).toBeGreaterThan(1);
+          expect(batches.flat()).toEqual(Array.from({ length: 64 }, (_, index) => index + 1));
+        } else {
+          expect(dispatchEvents).toHaveBeenCalledTimes(1);
+          expect(
+            pluginMessages(runtime, "probe").filter((message) =>
+              message.includes("delivery parked"),
+            ),
+          ).toHaveLength(1);
+          publish();
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(dispatchEvents).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        load.mockRestore();
+        await runtime.stopPluginById("probe");
+      }
+    },
+  );
+
   it("reports a spent create budget without blaming a manager it did not call", async () => {
     const first = await createPlugin(
       "first-manager",

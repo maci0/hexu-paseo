@@ -13,6 +13,7 @@ import {
   loadPersistedConfig,
   LogFormatSchema,
   LogLevelSchema,
+  normalizeResumeOnStartup,
   type PersistedConfig,
 } from "./persisted-config.js";
 import type { AgentProvider } from "./agent/agent-sdk-types.js";
@@ -34,6 +35,7 @@ import type { RelayLaunchSources } from "./relay-settings.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { normalizeDaemonToolGroups, type ResolvedDaemonToolsConfig } from "./tools-config.js";
 import { resolveWorkspaceSandboxConfig } from "./workspace-sandbox/config.js";
+import { resolveAgentIsolationConfig } from "./agent/isolation/config.js";
 
 export {
   loadPersistedConfig,
@@ -764,6 +766,10 @@ export function resolveConfigFromPersisted(
       persisted: persisted.daemon?.workspaceSandbox,
       env,
     }).config,
+    agentIsolation: resolveAgentIsolationConfig({
+      persisted: persisted.daemon?.agentIsolation,
+      env,
+    }).config,
     agentProviderSettings: extractAgentProviderSettings(settings.providerOverrides),
     log: resolveLogConfigFromEnv(env, persisted),
     configReload: {
@@ -849,6 +855,7 @@ function resolveDaemonOverrideControlledPaths(
   return [
     ...resolveCoreDaemonOverridePaths(env, cli),
     ...resolveWorkspaceSandboxOverridePaths(env),
+    ...resolveAgentIsolationOverridePaths(env),
     ...resolveLanPairingOverridePaths(env),
     ...Object.keys(resolveRelayLaunchSources(env, cli)).map((key) => `daemon.relay.${key}`),
     ...resolveServiceAndWebUiOverridePaths(env, cli),
@@ -897,6 +904,17 @@ const WORKSPACE_SANDBOX_OVERRIDES = [
 
 function resolveWorkspaceSandboxOverridePaths(env: NodeJS.ProcessEnv): string[] {
   return WORKSPACE_SANDBOX_OVERRIDES.filter(([key]) => env[key]?.trim()).map(([, owned]) => owned);
+}
+
+const AGENT_ISOLATION_OVERRIDES = [
+  ["PASEO_AGENT_ISOLATION_MODE", "daemon.agentIsolation.mode"],
+  ["PASEO_AGENT_ISOLATION", "daemon.agentIsolation.mode"],
+  ["PASEO_AGENT_ISOLATION_EGRESS_AUDIT", "daemon.agentIsolation.egressAudit"],
+  ["PASEO_AGENT_ISOLATION_ALLOW_FALLBACK", "daemon.agentIsolation.allowFallback"],
+] as const;
+
+function resolveAgentIsolationOverridePaths(env: NodeJS.ProcessEnv): string[] {
+  return AGENT_ISOLATION_OVERRIDES.filter(([key]) => env[key]?.trim()).map(([, owned]) => owned);
 }
 
 /** Only "1" and "0" override the saved setting. */
@@ -973,7 +991,7 @@ function resolveSpeechOverrideControlledPaths(
 
 function resolveRestartRecoveryConfig(agents: PersistedConfig["agents"]) {
   return {
-    resumeOnStartup: agents?.resumeOnStartup ?? false,
+    resumeOnStartup: normalizeResumeOnStartup(agents?.resumeOnStartup, "prompt"),
     resumePrompt: agents?.resumePrompt ?? "Resume working.",
   };
 }

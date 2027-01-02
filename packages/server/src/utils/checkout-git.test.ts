@@ -630,23 +630,43 @@ describe("checkout git utilities", () => {
     }
   });
 
-  it("warns when git discovery fails unexpectedly", async () => {
+  it("treats a deleted working directory as non-Git and logs at debug level", async () => {
     const missingDir = join(tempDir, "missing-git-cwd");
     const records: unknown[] = [];
     const logger = pino(
-      { level: "warn" },
-      {
-        write(line: string) {
-          records.push(JSON.parse(line));
-        },
-      },
+      { level: "debug" },
+      { write: (line: string) => records.push(JSON.parse(line)) },
     );
 
     await expect(getCheckoutStatus(missingDir, { logger })).resolves.toEqual({ isGit: false });
     expect(records).toEqual([
       expect.objectContaining({
-        level: 40,
+        level: 20,
         cwd: missingDir,
+        msg: "Git worktree directory is missing",
+      }),
+    ]);
+  });
+
+  it("warns when Git cannot spawn and the working directory still exists", async () => {
+    const records: unknown[] = [];
+    const logger = pino(
+      { level: "warn" },
+      { write: (line: string) => records.push(JSON.parse(line)) },
+    );
+    const missingGit = async () => {
+      throw Object.assign(new Error("Git executable is missing"), { code: "ENOENT" });
+    };
+
+    await expect(
+      getCheckoutStatus(tempDir, { logger, runGitCommand: missingGit }),
+    ).resolves.toEqual({
+      isGit: false,
+    });
+    expect(records).toEqual([
+      expect.objectContaining({
+        level: 40,
+        cwd: tempDir,
         msg: "Git worktree discovery failed; treating directory as non-Git",
       }),
     ]);

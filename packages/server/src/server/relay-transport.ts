@@ -377,6 +377,17 @@ export function startRelayTransport({
     socket.on("error", (err) => {
       if (controlWs !== socket) return;
       failure ??= describeSocketError(err);
+      // COMPAT(legacy-relay): ws rejects a 101 without the offered subprotocol before open.
+      // The close handler retries this probe without a subprotocol.
+      if (
+        offeredTurbopaseo &&
+        !controlConnected &&
+        err instanceof Error &&
+        err.message === "Server sent no subprotocol"
+      ) {
+        relayLogger.debug({ connectionId }, "relay_legacy_subprotocol_fallback");
+        return;
+      }
       relayLogger.warn({ err, connectionId }, "relay_error");
       // close event will schedule reconnect
     });

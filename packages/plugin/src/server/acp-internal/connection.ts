@@ -738,6 +738,7 @@ interface ActivePrompt {
   unansweredPrompts: number;
   wireUnansweredPrompts: number;
   steerSequence: number;
+  serializeSteers: boolean;
   latestSteerReply: { sequence: number; outcome: DeferredTurnOutcome | null } | null;
   waitingSteers: Array<{ prompt: ContentBlock[]; clientMessageId: string }>;
   onDrained?: () => void;
@@ -903,6 +904,7 @@ class AcpRuntime {
   private readonly sessionUpdateWireSeqs: number[] = [];
   private sessionUpdateWireSeqHead = 0;
   private readonly afterUpdate = new Map<number, Array<() => void>>();
+  private readonly pendingWireAnswers = new Set<string | number>();
   private readonly pendingWirePromptIds = new Set<string | number>();
   private autoAccept = false;
   private activePrompt: ActivePrompt | null = null;
@@ -1107,6 +1109,7 @@ class AcpRuntime {
               }
             }
           : undefined,
+        this.steerPendingPrompt ? (message) => this.onWireAnswerWritten(message) : undefined,
       ),
     );
     this.processExited = new Promise<never>((_resolve, reject) => {
@@ -1493,7 +1496,11 @@ class AcpRuntime {
     }
     const active = this.activePrompt;
     if (active) {
-      if (active.deferred && active.wirePromptsInFlight === 0) {
+      if (
+        active.deferred &&
+        active.wirePromptsInFlight === 0 &&
+        active.waitingSteers.length === 0
+      ) {
         // Wire session/prompt already resolved; finish the deferred turn without sending
         // session/cancel so running background tools stay alive into the follow-up turn.
         this.finishDeferredTurn(active, { type: "complete", terminalizeTools: false });
@@ -1531,6 +1538,7 @@ class AcpRuntime {
       unansweredPrompts: 0,
       wireUnansweredPrompts: 0,
       steerSequence: 0,
+      serializeSteers: this.pendingWireAnswers.size > 0,
       latestSteerReply: null,
       waitingSteers: [],
       unnamedMessages: 0,
@@ -2494,6 +2502,16 @@ class AcpRuntime {
   private observeWireMessage(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
     const record = message as Record<string, unknown>;
+    if (
+      this.steerPendingPrompt &&
+      (record.method === "session/request_permission" || record.method === "elicitation/create") &&
+      (typeof record.id === "number" || typeof record.id === "string")
+    ) {
+      this.pendingWireAnswers.add(record.id);
+      // Writing the answer does not tell us when the peer has processed it.
+      // Wait for the running prompt to drain before sending another prompt.
+      if (this.activePrompt) this.activePrompt.serializeSteers = true;
+    }
     if (record.method === "session/update") {
       this.sessionUpdateWireSeqs.push(++this.incomingWireSeq);
       return;
@@ -2517,6 +2535,16 @@ class AcpRuntime {
         }
       }
       return;
+    }
+  }
+
+  private onWireAnswerWritten(message: AcpStreamMessage): void {
+    if ("method" in message || message.id == null || !this.pendingWireAnswers.delete(message.id)) {
+      return;
+    }
+    const active = this.activePrompt;
+    if (active && !this.closing && !this.processFailed && this.pendingWireAnswers.size === 0) {
+      this.finishPromptDrain(active);
     }
   }
 
@@ -3340,10 +3368,17 @@ class AcpRuntime {
 
   private settlePendingWork(failureMessage?: string): void {
     this.pendingWirePromptIds.clear();
+    const wasWaitingForAnswer = this.pendingWireAnswers.size > 0;
+    this.pendingWireAnswers.clear();
     this.cancelPendingPermissions();
-    this.activePrompt?.steerAbort.abort(new Error(failureMessage ?? "ACP session closed"));
-    if (failureMessage && this.activePrompt && this.steerPendingPrompt) {
-      this.rejectUnsentSteers(this.activePrompt);
+    const active = this.activePrompt;
+    active?.steerAbort.abort(new Error(failureMessage ?? "ACP session closed"));
+    if (failureMessage && active && this.steerPendingPrompt) {
+      this.rejectUnsentSteers(active);
+    }
+    if (wasWaitingForAnswer && active && active.wirePromptsInFlight === 0 && !active.deferred) {
+      if (failureMessage) active.outcome = { type: "fail", error: { message: failureMessage } };
+      active.onDrained?.();
     }
     if (this.activePrompt?.deferred) {
       this.finishDeferredTurn(
@@ -3482,7 +3517,13 @@ class AcpRuntime {
     if (
       !active ||
       !this.options.options.acpOptions?.deferTurnOnRunningTools ||
-      (!active.deferred && (!this.steerPendingPrompt || active.wirePromptsInFlight === 0))
+      (!active.deferred &&
+        (!this.steerPendingPrompt ||
+          (active.wirePromptsInFlight === 0 && active.waitingSteers.length === 0))) ||
+      active.cancelling ||
+      active.outcome ||
+      this.closing ||
+      this.processFailed
     ) {
       this.emit({
         type: "session.prompt_result",
@@ -3500,6 +3541,7 @@ class AcpRuntime {
       return;
     }
     if (input.clearPendingPermissions) this.finishTurnPermissions(active.turnId);
+    // The connection owns delivery once it acknowledges the steer.
     const prompt = this.acceptPrompt(input, active.turnId);
     active.waitingSteers.push({ prompt, clientMessageId: input.clientMessageId });
     this.dispatchSteers(active);
@@ -3513,12 +3555,19 @@ class AcpRuntime {
 
   private dispatchSteers(active: ActivePrompt): void {
     if (active.cancelling || this.closing || this.processFailed) return;
-    if (active.outcome) return this.rejectUnsentSteers(active);
+    if (active.outcome) {
+      // A concurrent steer can still return a busy refusal that needs a serial retry.
+      if (active.outcome.type !== "complete" || active.wirePromptsInFlight === 0) {
+        this.rejectUnsentSteers(active);
+      }
+      return;
+    }
+    if (this.pendingWireAnswers.size > 0) return;
     // A reply already read from the wire may cancel the turn while its updates drain.
     if (active.wirePromptsInFlight > active.unansweredPrompts) return;
     // agy hands off by answering the older request. Sending several new prompts
     // together can reorder them in its history, even though the SDK writes in order.
-    const limit = this.steerPendingPrompt ? 2 : 1;
+    const limit = this.steerPendingPrompt && !active.serializeSteers ? 2 : 1;
     while (active.wirePromptsInFlight < limit) {
       const next = active.waitingSteers.shift();
       if (!next) return;
@@ -3531,6 +3580,7 @@ class AcpRuntime {
     prompt: ContentBlock[],
     steerId?: string,
   ): Promise<void> {
+    const concurrentSteer = steerId !== undefined && active.wirePromptsInFlight > 0;
     const sequence = steerId === undefined ? 0 : ++active.steerSequence;
     active.wirePromptsInFlight += 1;
     active.unansweredPrompts += 1;
@@ -3554,7 +3604,19 @@ class AcpRuntime {
     } catch (error) {
       if (active.retired || this.closing) return;
       if (steerId !== undefined && !this.processFailed && !this.connection.signal.aborted) {
-        this.emitSteerFailure(steerId, describeError(error));
+        if (
+          this.steerPendingPrompt &&
+          concurrentSteer &&
+          !active.cancelling &&
+          isAcpSteerBusy(error)
+        ) {
+          // This RPC was refused before accepting the prompt. Retry it ahead of
+          // later follow-ups once the other wire prompt completes.
+          active.serializeSteers = true;
+          active.waitingSteers.unshift({ prompt, clientMessageId: steerId });
+        } else {
+          this.emitSteerFailure(steerId, describeError(error));
+        }
       } else {
         active.outcome = mergeTurnOutcome(active.outcome, {
           type: "fail",
@@ -3601,8 +3663,27 @@ class AcpRuntime {
 
   private releasePrompt(active: ActivePrompt): void {
     active.wirePromptsInFlight -= 1;
+    this.finishPromptDrain(active);
+  }
+
+  private finishPromptDrain(active: ActivePrompt): void {
+    // A successful stop reason such as max_tokens must not strand a follow-up
+    // that we held specifically to send once the wire became idle.
+    if (
+      active.serializeSteers &&
+      active.waitingSteers.length > 0 &&
+      active.wirePromptsInFlight === 0 &&
+      active.outcome?.type === "complete"
+    ) {
+      active.outcome = null;
+    }
     this.dispatchSteers(active);
-    if (active.wirePromptsInFlight > 0) return;
+    if (
+      active.wirePromptsInFlight > 0 ||
+      (active.waitingSteers.length > 0 && this.pendingWireAnswers.size > 0)
+    ) {
+      return;
+    }
     active.wireUnansweredPrompts = 0;
     active.lastPromptResponseWireSeq ??= this.incomingWireSeq;
     const latest = active.latestSteerReply;
@@ -3676,6 +3757,7 @@ class AcpRuntime {
       (this.activePrompt?.wirePromptsInFlight ?? 0) > 0 ||
       this.hasQualifyingOpenTools() ||
       this.permissions.size > 0 ||
+      (this.pendingWireAnswers.size > 0 && (this.activePrompt?.waitingSteers.length ?? 0) > 0) ||
       this.pendingCompactions.size > 0
     );
   }
@@ -3999,21 +4081,24 @@ function routeIncomingMessages(
   receiveNotification: (method: string, params: unknown) => "forward" | "consumed",
   observeWire: (message: unknown) => void,
   observeOutgoing?: (message: AcpStreamMessage) => void,
+  observeWritten?: (message: AcpStreamMessage) => void,
 ): Stream {
   return {
-    writable: observeOutgoing
-      ? new WritableStream({
-          async write(message) {
-            observeOutgoing(message);
-            const writer = stream.writable.getWriter();
-            try {
-              await writer.write(message);
-            } finally {
-              writer.releaseLock();
-            }
-          },
-        })
-      : stream.writable,
+    writable:
+      observeOutgoing || observeWritten
+        ? new WritableStream({
+            async write(message) {
+              observeOutgoing?.(message);
+              const writer = stream.writable.getWriter();
+              try {
+                await writer.write(message);
+                observeWritten?.(message);
+              } finally {
+                writer.releaseLock();
+              }
+            },
+          })
+        : stream.writable,
     readable: stream.readable.pipeThrough(
       new TransformStream({
         transform(message, controller) {
@@ -4445,6 +4530,15 @@ function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {
 
 // `ProviderError` crosses the wire, so the JSON-RPC error behind one is kept beside it.
 const errorContexts = new WeakMap<ProviderError, AcpErrorContext>();
+
+function isAcpSteerBusy(error: unknown): boolean {
+  return (
+    isAcpJsonRpcError(error) &&
+    /waiting for (?:a )?(?:permission|question)|(?:another|a) prompt is (?:already )?(?:active|running|in progress)|(?:cannot|can't|unable to) steer|steer(?:ing)? (?:is )?not (?:allowed|available)|(?:session|agent) is (?:currently )?busy/i.test(
+      error.message,
+    )
+  );
+}
 
 function toProviderError(error: unknown): ProviderError {
   if (!isAcpJsonRpcError(error)) return { message: describeError(error) };

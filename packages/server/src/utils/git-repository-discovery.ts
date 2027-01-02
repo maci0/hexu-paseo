@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
+import type { Logger } from "pino";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { isGitVersionAtLeast, parseGitVersion, readGitVersion } from "./git-version.js";
 
@@ -188,4 +189,29 @@ async function isDirectory(path: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function logGitWorktreeDiscoveryFailure(
+  error: unknown,
+  cwd: string,
+  logger?: Pick<Logger, "warn"> & Partial<Pick<Logger, "debug">>,
+): Promise<void> {
+  if (!logger || (error instanceof Error && /not a git repository/i.test(error.message))) return;
+
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "ENOENT" || code === "ENOTDIR") {
+    // spawn uses the same error code for a missing executable and a missing working directory.
+    let missingDirectory: boolean;
+    try {
+      missingDirectory = !(await stat(cwd)).isDirectory();
+    } catch (statError) {
+      const statCode = (statError as NodeJS.ErrnoException).code;
+      missingDirectory = statCode === "ENOENT" || statCode === "ENOTDIR";
+    }
+    if (missingDirectory) {
+      logger.debug?.({ cwd }, "Git worktree directory is missing");
+      return;
+    }
+  }
+  logger.warn({ err: error, cwd }, "Git worktree discovery failed; treating directory as non-Git");
 }

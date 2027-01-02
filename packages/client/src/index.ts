@@ -1,3 +1,4 @@
+import type { EventSequence } from "@getpaseo/protocol/events";
 export type { TerminalReplayEvent, TerminalStreamEvent } from "./terminal-stream-router.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
@@ -158,6 +159,11 @@ import type {
   AgentSnapshotPayload,
   CreationSnapshot,
   CreateAgentRequestMessage,
+  EventCatalogTopic,
+  EventCursor,
+  EventEnvelope,
+  EventLaggedFrame,
+  EventRingStats,
   FetchWorkspacesRequestMessage,
   FetchWorkspacesResponseMessage,
   GetProvidersSnapshotResponseMessage,
@@ -1178,12 +1184,93 @@ export interface PaseoAccessActions {
   };
 }
 
+export interface PaseoEventBusSubscribeOptions {
+  readonly sinceSeq?: EventSequence;
+  readonly afterSeq?: EventSequence;
+  readonly busEpoch?: string;
+  readonly scopeFilterFingerprint?: string;
+  readonly cursor?: EventCursor;
+  readonly workspaceId?: string;
+  readonly agentId?: string;
+  readonly onLagged?: (lagged: EventLaggedFrame, cursor?: EventCursor) => void;
+  readonly signal?: AbortSignal;
+}
+
+export interface PaseoEventBusSubscription {
+  readonly ready: Promise<{
+    readonly subscriptionId: string;
+    readonly busEpoch: string;
+    readonly generation: number;
+    readonly scopeFilterFingerprint: string;
+    readonly patterns: readonly string[];
+    readonly cursor?: EventCursor;
+    readonly ring: EventRingStats;
+  }>;
+  ack(
+    deliveredSeq: EventSequence,
+    options?: { readonly resyncComplete?: boolean; readonly resyncToken?: string },
+  ): Promise<EventCursor>;
+  unsubscribe(): Promise<void>;
+}
+
+export interface PaseoEventsActions {
+  catalog(): Promise<{
+    readonly busEpoch: string;
+    readonly topics: readonly EventCatalogTopic[];
+    readonly ring: EventRingStats;
+    readonly activeSubscriptions: number;
+  }>;
+  list(options?: {
+    readonly pattern?: string;
+    readonly sinceSeq?: EventSequence;
+    readonly afterSeq?: EventSequence;
+    readonly busEpoch?: string;
+    readonly scopeFilterFingerprint?: string;
+    readonly cursor?: EventCursor;
+    readonly limit?: number;
+    readonly workspaceId?: string;
+    readonly agentId?: string;
+  }): Promise<{
+    readonly busEpoch: string;
+    readonly scopeFilterFingerprint: string;
+    readonly events: readonly EventEnvelope[];
+    readonly ring: EventRingStats;
+    readonly lagged?: EventLaggedFrame;
+  }>;
+  subscribe(
+    pattern: string | readonly string[],
+    handler: (event: EventEnvelope) => void,
+    options?: PaseoEventBusSubscribeOptions,
+  ): PaseoEventBusSubscription;
+  ack(input: {
+    readonly subscriptionId: string;
+    readonly busEpoch: string;
+    readonly generation: number;
+    readonly scopeFilterFingerprint?: string;
+    readonly deliveredSeq: EventSequence;
+    readonly resyncComplete?: boolean;
+    readonly resyncToken?: string;
+  }): Promise<EventCursor>;
+  emit(
+    topic: string,
+    payload?: unknown,
+    options?: {
+      readonly workspaceId?: string;
+      readonly agentId?: string;
+      readonly schemaVersion?: number;
+      readonly correlationId?: string;
+    },
+  ): Promise<EventEnvelope>;
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
   readonly authentication: DaemonClient["authentication"];
   readonly access: PaseoAccessActions;
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
+  /** First-class pub/sub event bus (`events.bus` v1 / `events.subscriptions` v1). */
+  readonly events: PaseoEventsActions;
   readonly terminals: PaseoTerminalActions;
   readonly workspaces: PaseoWorkspaceActions;
   readonly projects: PaseoProjectActions;
@@ -1392,6 +1479,111 @@ export function createPaseoApi(
   const observeEvents: DaemonClient["observeEvents"] = (events, options) =>
     ownObservation(() => daemonClient.observeEvents(events, options));
 
+  const events: PaseoEventsActions = {
+    catalog: () => daemonClient.eventsCatalog(),
+    list: (options) => daemonClient.eventsList(options),
+    subscribe: (pattern, handler, options) => {
+      const patterns = Array.isArray(pattern) ? [...pattern] : [pattern];
+      let resumeCursor = options?.cursor;
+      let cursorRevision = 0;
+      const observation = ownObservation(() =>
+        daemonClient.observeEventBus({
+          patterns,
+          sinceSeq: options?.sinceSeq,
+          afterSeq: options?.afterSeq,
+          busEpoch: options?.busEpoch,
+          scopeFilterFingerprint: options?.scopeFilterFingerprint,
+          cursor: options?.cursor,
+          getResumeCursor: () => resumeCursor,
+          workspaceId: options?.workspaceId,
+          agentId: options?.agentId,
+          signal: options?.signal,
+        }),
+      );
+      let activeEpoch: string | null = null;
+      let activeSubId: string | null = null;
+      let activeGeneration: number | null = null;
+      let activeFingerprint: string | null = null;
+      const stopListening = observation.subscribe({
+        snapshot: (snap) => {
+          resumeCursor = snap.cursor ?? resumeCursor;
+          cursorRevision++;
+          activeEpoch = snap.busEpoch;
+          activeSubId = snap.subscriptionId;
+          activeGeneration = snap.generation;
+          activeFingerprint = snap.scopeFilterFingerprint;
+        },
+        update: (message) => {
+          if (message.type === "events.event") {
+            handler(message.payload.event);
+          } else if (message.type === "events.control") {
+            resumeCursor = message.payload.cursor ?? resumeCursor;
+            cursorRevision++;
+            options?.onLagged?.(
+              {
+                kind: message.payload.kind,
+                reason: message.payload.reason,
+                busEpoch: message.payload.busEpoch,
+                dropped: message.payload.dropped,
+                nextSeq: message.payload.nextSeq,
+                resyncRequired: message.payload.resyncRequired,
+                lagCounter: message.payload.lagCounter,
+                resyncToken: message.payload.resyncToken,
+              },
+              message.payload.cursor,
+            );
+          }
+        },
+      });
+      return {
+        ready: observation.ready.then((snap) => {
+          return {
+            subscriptionId: snap.subscriptionId,
+            busEpoch: snap.busEpoch,
+            generation: snap.generation,
+            scopeFilterFingerprint: snap.scopeFilterFingerprint,
+            patterns: snap.patterns,
+            cursor: snap.cursor,
+            ring: snap.ring,
+          };
+        }),
+        ack: async (deliveredSeq, ackOptions) => {
+          const snap = activeSubId && activeEpoch ? null : await observation.ready;
+          const subscriptionId = activeSubId ?? snap!.subscriptionId;
+          const busEpoch = activeEpoch ?? snap!.busEpoch;
+          const generation = activeGeneration ?? snap!.generation;
+          const scopeFilterFingerprint = activeFingerprint ?? snap!.scopeFilterFingerprint;
+          const revision = cursorRevision;
+          const res = await daemonClient.eventsAck({
+            subscriptionId,
+            busEpoch,
+            generation,
+            scopeFilterFingerprint,
+            deliveredSeq,
+            resyncComplete: ackOptions?.resyncComplete,
+            resyncToken: ackOptions?.resyncToken,
+          });
+          // A reconnect may have installed another subscription while the ACK was in flight.
+          if (activeSubId === subscriptionId) {
+            activeGeneration = res.generation;
+            if (cursorRevision === revision) {
+              resumeCursor = res.cursor;
+              cursorRevision++;
+            }
+          }
+          return res.cursor;
+        },
+        unsubscribe: async () => {
+          stopListening();
+          await observation.release();
+        },
+      };
+    },
+    ack: async (input) => (await daemonClient.eventsAck(input)).cursor,
+    emit: async (topic, payload, options) =>
+      (await daemonClient.eventsEmit({ topic, payload, ...options })).event,
+  };
+
   const subscribeEvent = (
     event: "project.update" | "providers_snapshot_update",
     update: (message: SessionOutboundMessage) => void,
@@ -1460,6 +1652,7 @@ export function createPaseoApi(
       api: createPaseoApi,
     }),
     observeEvents,
+    events,
     terminals,
     projects: createProjectActions({ client: daemonClient, subscribeEvent }),
     workspaces: {

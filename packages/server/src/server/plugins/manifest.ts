@@ -1,11 +1,14 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { EVENT_TOPIC_MAX_BYTES } from "@getpaseo/protocol/events";
+import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PluginIdSchema, PluginRequirementsSchema } from "@getpaseo/protocol/plugin-config";
 import {
   assertPluginCompatibility,
   validatePluginRequirements,
 } from "@getpaseo/protocol/plugin-requirements";
+import { compileEventPattern, compilePluginPublishPatterns } from "../events/index.js";
 
 const MANIFEST_FILENAME = "paseo-plugin.json";
 const PluginBuildCommandSchema = z
@@ -33,6 +36,30 @@ const WasmManifest = z
     server: WasmPath.optional(),
   })
   .refine(({ ui, server }) => ui || server, "Missing WASM role");
+const PluginEventSubscriptionManifestSchema = z.strictObject({
+  pattern: z.string().min(1).max(EVENT_TOPIC_MAX_BYTES),
+  maxBatch: z.number().int().min(1).max(64).default(16),
+});
+const PluginEventsManifestSchema = z.strictObject({
+  publishes: z.array(z.string().min(1).max(EVENT_TOPIC_MAX_BYTES)).max(32).optional(),
+  subscribes: z.array(PluginEventSubscriptionManifestSchema).max(16).optional(),
+  permissions: z.array(DaemonPermissionSchema).max(16).optional(),
+});
+export const PluginManifestPermissionSchema = z.enum(["network", "loopback_http"]);
+export type PluginManifestPermission = z.infer<typeof PluginManifestPermissionSchema>;
+const DeclarativeUiScreenSchema = z.object({
+  id: z.string().trim().min(1).max(128),
+  title: z.string().trim().min(1).max(256),
+  icon: z.string().trim().min(1).max(64).optional(),
+  isSettings: z.boolean().optional(),
+});
+const DeclarativeUiManifest = z.object({
+  schema: z.literal("hexu.ui.elements@1").optional(),
+  renderMethod: z.string().trim().min(1).max(96).optional(),
+  actionMethod: z.string().trim().min(1).max(96).optional(),
+  subscriptionMethod: z.string().trim().min(1).max(96).optional(),
+  screens: z.array(DeclarativeUiScreenSchema).max(16).optional(),
+});
 const PluginManifestSchema = z
   .object({
     id: PluginIdSchema,
@@ -44,14 +71,56 @@ const PluginManifestSchema = z
     ).optional(),
     media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
     requirements: PluginRequirementsSchema.strip().optional(),
+    permissions: z.array(PluginManifestPermissionSchema).max(16).optional(),
     build: z.array(PluginBuildCommandSchema).min(1).optional(),
     wasm: WasmManifest.optional(),
+    events: PluginEventsManifestSchema.optional(),
+    ui: DeclarativeUiManifest.optional(),
     managerActions: z.unknown().optional(),
+    managerSummary: z.unknown().optional(),
   })
   .refine(
     (manifest) => !(manifest.wasm && manifest.build),
     "WASM plugins cannot run build commands",
+  )
+  .superRefine((manifest, ctx) => {
+    if (!manifest.events) return;
+    if (manifest.events.publishes) {
+      try {
+        compilePluginPublishPatterns(manifest.id, manifest.events.publishes);
+      } catch (error) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["events", "publishes"],
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (manifest.events.subscribes) {
+      for (let i = 0; i < manifest.events.subscribes.length; i++) {
+        const entry = manifest.events.subscribes[i];
+        try {
+          compileEventPattern(entry.pattern);
+        } catch (error) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["events", "subscribes", i, "pattern"],
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+    }
+  });
+
+export function hasLoopbackHttpManifestPermission(
+  manifest: Pick<PluginManifest, "permissions">,
+): boolean {
+  return Boolean(
+    manifest.permissions?.some(
+      (permission) => permission === "loopback_http" || permission === "network",
+    ),
   );
+}
 
 const KNOWN_REQUIREMENT_KEYS = new Set(Object.keys(PluginRequirementsSchema.shape));
 

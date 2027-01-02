@@ -199,6 +199,19 @@ jobs:
           src/server/plugins/workspace-board.e2e.test.ts
           src/server/agent/agent-messages/delivery.test.ts
           src/server/agent/providers/codex-app-server-agent.test.ts
+      - name: Verify daemon RPC regressions
+        working-directory: packages/server
+        env:
+          PASEO_METADATA_BENCHMARK: "1"
+        run: >-
+          ../../node_modules/.bin/vitest run
+          src/server/agent/agent-manager.test.ts
+          src/server/daemon-state-guard.test.ts
+          src/server/session/agent-updates/agent-updates-service.test.ts
+          src/server/session/daemon/daemon-session.test.ts
+          src/server/session.workspaces.test.ts
+          src/server/session.workspace-git-watch.test.ts
+          src/utils/project-icon.test.ts
       - name: Run CLI unit tests
         run: npm run test:unit --workspace=@getpaseo/cli
       - name: Run server unit tests
@@ -212,6 +225,7 @@ jobs:
       HEXU_WASM_ALIAS: ${{ github.workspace }}/.scratch/alias
       HEXU_WASM_EXAMPLES: ${{ github.workspace }}/guests/examples/plugins
       HEXU_WASM_SHARED: ${{ github.workspace }}/guests/examples/plugins/wasm-poc
+      HEXU_LOOPBACK_LLM_PLUGIN: ${{ github.workspace }}/.scratch/loopback-llm
       RUSTUP_TOOLCHAIN: "1.101.0"
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
@@ -230,6 +244,13 @@ jobs:
           repository: maci0/paseo-alias
           ref: f8c38f03685d1029c5ab5220918252d6cd92a5cc
           path: .scratch/alias
+          persist-credentials: false
+      - name: Check out the loopback-llm WASM UI and server plugin
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: maci0/hexu-plugin-loopback-llm
+          ref: 1f72e72fc952ad96fcd4d203aa64522685d3d581
+          path: .scratch/loopback-llm
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -251,9 +272,10 @@ jobs:
             --workspace=@getpaseo/client --workspace=@getpaseo/builtin-plugins \
             --workspace=@getpaseo/server --workspace=@getpaseo/cli
           npm run build:server-deps
-      - name: Verify host isolation, RPCs, tools and persistent storage
+      - name: Verify host isolation, RPCs, tools, RN UI bridge, and persistent storage
         working-directory: packages/server
         run: |
           ../../node_modules/.bin/vitest run \
             src/server/plugins/wasm-server-host.test.ts \
-            src/server/plugins/wasm-server-examples.e2e.test.ts
+            src/server/plugins/wasm-server-examples.e2e.test.ts \
+            src/server/plugins/rn-ui-bridge.e2e.test.ts

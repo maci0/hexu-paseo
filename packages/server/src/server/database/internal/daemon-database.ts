@@ -232,6 +232,14 @@ function isEmptyDatabase(connection: DatabaseSync): boolean {
 }
 
 function enableWalMode(connection: DatabaseSync): string {
+  // Check read-only first so a concurrent warm-standby open on an already-WAL database avoids
+  // taking an unnecessary exclusive journal-mode write lock while the live daemon is running.
+  const current = connection.prepare("PRAGMA journal_mode").get() as
+    | { journal_mode?: string }
+    | undefined;
+  if (current?.journal_mode?.toLowerCase() === "wal") {
+    return "wal";
+  }
   const row = connection.prepare("PRAGMA journal_mode = WAL").get() as
     | { journal_mode?: string }
     | undefined;

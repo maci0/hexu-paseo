@@ -161,7 +161,7 @@ config/*.local.json
 
 插件可以通过 [`worktree.create.after`](/docs/reference/plugins#worktreecreateafter) 在 setup、终端和首个 Agent 会话启动之前写入文件。
 
-`setup` 在 worktree 创建完成且 `.worktreeinclude` 文件复制完毕后运行一次，用于安装依赖或初始化项目。`teardown` 在归档工作区期间、删除 worktree 目录之前运行。
+`setup` 在 worktree 创建完成且 `.worktreeinclude` 文件复制完毕后运行一次，用于安装依赖或初始化项目。`teardown` 在归档工作区期间、删除 worktree 目录之前运行。如果多个工作区使用同一目录，则在归档最后一个时运行。
 
 ```json
 {

@@ -402,6 +402,54 @@
             }
           },
           "additionalProperties": false
+        },
+        "agentIsolation": {
+          "description": "Experimental per-agent OS isolation and loopback egress audit/policy proxy (off by default).",
+          "type": "object",
+          "properties": {
+            "mode": {
+              "description": "Experimental generic agent isolation mode: off (default), sandbox (OS process/FS/env isolation), or strict (sandbox + loopback egress audit/policy proxy).",
+              "type": "string",
+              "enum": ["off", "sandbox", "strict"]
+            },
+            "egressAudit": {
+              "description": "Enable the loopback HTTP/HTTPS CONNECT egress audit proxy even in sandbox mode. Always active in strict mode.",
+              "type": "boolean"
+            },
+            "allowFallback": {
+              "description": "When true, allow falling back to env-only isolation if the OS sandbox backend (e.g. bwrap or sandbox-exec) is unavailable. Defaults to false (fail-closed).",
+              "type": "boolean"
+            },
+            "extraAllowedPaths": {
+              "description": "Additional host paths exposed read-only to isolated agents.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "extraAllowedEnv": {
+              "description": "Additional host environment variable names (or PREFIX*) allowed into isolated agents.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "allowedDomains": {
+              "description": "Optional outbound domain allowlist for the egress proxy. When non-empty, domains outside this list are blocked with HTTP 403.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "blockedDomains": {
+              "description": "Outbound domain blocklist for the egress proxy. Blocklist rules always take precedence over allowlist rules.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -474,6 +522,82 @@
               },
               "required": {
                 "type": "boolean"
+              },
+              "capabilities": {
+                "type": "object",
+                "properties": {
+                  "loopbackHttp": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "authSecretRef": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128
+                          },
+                          "requireAuth": {
+                            "type": "boolean"
+                          },
+                          "allowedProviders": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            }
+                          },
+                          "allowedModels": {
+                            "type": "array",
+                            "maxItems": 64,
+                            "items": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 256
+                            }
+                          },
+                          "allowTools": {
+                            "type": "boolean"
+                          },
+                          "allowedPorts": {
+                            "type": "array",
+                            "maxItems": 8,
+                            "items": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 65535
+                            }
+                          },
+                          "maxConcurrency": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 32
+                          },
+                          "maxRequestsPerMinute": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 600
+                          },
+                          "maxTokensPerMinute": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 10000000
+                          }
+                        },
+                        "required": ["enabled"],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "required": ["source", "path"],
@@ -691,7 +815,19 @@
           "type": "boolean"
         },
         "resumeOnStartup": {
-          "type": "boolean"
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "off",
+                "prompt",
+                "auto"
+              ]
+            }
+          ]
         },
         "resumePrompt": {
           "type": "string"

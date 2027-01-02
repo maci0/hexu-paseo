@@ -691,7 +691,7 @@ export default function contribute(server) {
     await service.stopAllPlugins();
   }, 20_000);
 
-  it("starts configured plugins concurrently and publishes them in config order", async () => {
+  it("publishes a ready configured plugin while earlier plugins are still compiling", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
     const gated = createGatedRuntime();
@@ -715,11 +715,11 @@ export default function contribute(server) {
     await expect.poll(() => gated.begun).toEqual(["alpha", "beta", "gamma"]);
 
     gated.finish("gamma");
-    gated.finish("alpha");
-    await expect.poll(() => catalogIds(service)).toEqual(["alpha"]);
+    await expect.poll(() => catalogIds(service)).toEqual(["gamma"]);
     expect(notified).toEqual([]);
     expect(started).toBe(false);
 
+    gated.finish("alpha");
     gated.finish("beta");
     await starting;
     expect(notified).toEqual(["alpha", "beta", "gamma"]);
@@ -924,7 +924,7 @@ export default function contribute(server) {
     await service.stopAllPlugins();
   });
 
-  it("keeps a provider ID with the plugin listed first when both start at once", async () => {
+  it("keeps a provider ID with the first configured plugin to publish", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
     roots.push(home);
     const gated = createGatedRuntime({
@@ -943,20 +943,23 @@ export default function contribute(server) {
 
     await expect.poll(() => gated.begun).toEqual(["first", "second"]);
     gated.finish("second");
+    await expect
+      .poll(() => service.getProviderRegistrations())
+      .toMatchObject([{ id: "shared-agent", label: "Second agent" }]);
     gated.finish("first");
     await starting;
 
     expect(service.getProviderRegistrations()).toMatchObject([
-      { id: "shared-agent", label: "First agent" },
+      { id: "shared-agent", label: "Second agent" },
     ]);
-    expect(catalogIds(service)).toEqual(["first"]);
+    expect(catalogIds(service)).toEqual(["second"]);
     expect(await service.listPlugins()).toMatchObject([
-      { id: "first", status: "running" },
       {
-        id: "second",
+        id: "first",
         status: "failed",
-        error: 'Plugin second cannot register provider ID "shared-agent" twice',
+        error: 'Plugin first cannot register provider ID "shared-agent" twice',
       },
+      { id: "second", status: "running" },
     ]);
     await service.stopAllPlugins();
   });
@@ -3305,7 +3308,7 @@ describe("startup fan-out", () => {
     await service.stopAllPlugins();
   });
 
-  it("keeps duplicate usage sources and tunnel providers with the plugin listed first", async () => {
+  it("keeps duplicate usage sources and tunnel providers with the first configured plugin to publish", async () => {
     const ids = ["usage-first", "usage-second", "tunnel-first", "tunnel-second"];
     const gated = createGatedRuntime(
       {},
@@ -3314,23 +3317,30 @@ describe("startup fan-out", () => {
     const service = createService(
       await createHome(),
       Object.fromEntries(ids.map((id) => [id, directory(id)])),
-      { runtime: gated.runtime, tunnelManager: new TunnelManager() },
+      { runtime: gated.runtime, tunnelManager: new TunnelManager(), startupGraceMs: 1 },
     );
-    const starting = service.start();
+    const published: string[] = [];
+    service.subscribe((id) => published.push(id));
+    await service.start();
+    const pending = service.pendingStarts;
 
     await expect.poll(() => gated.begun).toEqual(ids);
-    for (const id of ids.toReversed()) gated.finish(id);
-    await starting;
+    gated.finish("usage-second");
+    gated.finish("tunnel-second");
+    await expect.poll(() => [...published].sort()).toEqual(["tunnel-second", "usage-second"]);
+    gated.finish("usage-first");
+    gated.finish("tunnel-first");
+    await pending;
 
     expect(await service.listPlugins()).toMatchObject([
-      { id: "tunnel-first", status: "running" },
       {
-        id: "tunnel-second",
+        id: "tunnel-first",
         status: "failed",
         error: 'Tunnel provider "shared-tunnel" is already registered',
       },
-      { id: "usage-first", status: "running" },
-      { id: "usage-second", status: "failed", error: "Duplicate usage source: shared-usage" },
+      { id: "tunnel-second", status: "running" },
+      { id: "usage-first", status: "failed", error: "Duplicate usage source: shared-usage" },
+      { id: "usage-second", status: "running" },
     ]);
     await service.stopAllPlugins();
   });

@@ -1,3 +1,4 @@
+import type { EventCursor, EventSequence } from "@getpaseo/protocol/events";
 import { appendFileChunk, type FileReadBuffer } from "./file-read-buffer.js";
 import {
   DiffStreamRouter,
@@ -3825,6 +3826,7 @@ export class DaemonClientCore {
       requestId?: string;
       timeout?: number;
       signal?: AbortSignal;
+      prepareQuery?: () => Record<string, unknown>;
       validateSnapshot?: (payload: CorrelatedResponsePayload<T>) => void;
     },
   ): OwnedSubscription<CorrelatedResponsePayload<T>> {
@@ -3838,7 +3840,11 @@ export class DaemonClientCore {
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
         if (query.type === "access.accounts.list.request") this.requireAccessObservation();
         const requestId = this.createRequestId(options?.requestId);
-        const request = this.codec.parseInbound({ ...query, requestId });
+        const request = this.codec.parseInbound({
+          ...query,
+          ...options?.prepareQuery?.(),
+          requestId,
+        });
         try {
           return await this.sendCorrelatedRequest<T, CorrelatedResponsePayload<T>>({
             message: request,
@@ -3905,6 +3911,151 @@ export class DaemonClientCore {
       },
       options,
     );
+  }
+
+  eventsCatalog(options?: {
+    requestId?: string;
+    signal?: AbortSignal;
+    timeout?: number;
+  }): Promise<CorrelatedResponsePayload<"events.catalog.response">> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: { type: "events.catalog.request" },
+      responseType: "events.catalog.response",
+      timeout: options?.timeout,
+      signal: options?.signal,
+    });
+  }
+
+  eventsList(options?: {
+    pattern?: string;
+    sinceSeq?: EventSequence;
+    afterSeq?: EventSequence;
+    busEpoch?: string;
+    scopeFilterFingerprint?: string;
+    cursor?: EventCursor;
+    limit?: number;
+    workspaceId?: string;
+    agentId?: string;
+    requestId?: string;
+    signal?: AbortSignal;
+    timeout?: number;
+  }): Promise<CorrelatedResponsePayload<"events.list.response">> {
+    const { requestId, signal, timeout, ...query } = options ?? {};
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "events.list.request", ...query },
+      responseType: "events.list.response",
+      timeout,
+      signal,
+    });
+  }
+
+  observeEventBus(
+    options: {
+      pattern?: string;
+      patterns?: string[];
+      sinceSeq?: EventSequence;
+      afterSeq?: EventSequence;
+      busEpoch?: string;
+      scopeFilterFingerprint?: string;
+      cursor?: EventCursor;
+      getResumeCursor?: () => EventCursor | undefined;
+      workspaceId?: string;
+      agentId?: string;
+      signal?: AbortSignal;
+    } = {},
+  ): OwnedSubscription<CorrelatedResponsePayload<"events.subscribe.response">> {
+    const { signal, getResumeCursor, ...query } = options;
+    return this.observe(
+      "events.subscribe.response",
+      {
+        type: "events.subscribe.request",
+        ...query,
+      },
+      {
+        signal,
+        prepareQuery:
+          getResumeCursor &&
+          (() => {
+            const cursor = getResumeCursor();
+            if (!cursor) return {};
+            // COMPAT(eventCursor): earlier daemons only accept safe integers on resume.
+            const seq = Number(cursor.deliveredSeq);
+            return {
+              cursor: Number.isSafeInteger(seq) ? { ...cursor, deliveredSeq: seq } : cursor,
+            };
+          }),
+      },
+    );
+  }
+
+  eventsUnsubscribe(
+    subscriptionId: string,
+    options?: { requestId?: string; signal?: AbortSignal; timeout?: number },
+  ): Promise<CorrelatedResponsePayload<"events.unsubscribe.response">> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: { type: "events.unsubscribe.request", subscriptionId },
+      responseType: "events.unsubscribe.response",
+      timeout: options?.timeout,
+      signal: options?.signal,
+    });
+  }
+
+  eventsAck(
+    input: {
+      subscriptionId: string;
+      busEpoch: string;
+      generation: number;
+      scopeFilterFingerprint?: string;
+      deliveredSeq: EventSequence;
+      resyncComplete?: boolean;
+      resyncToken?: string;
+    },
+    options?: { requestId?: string; signal?: AbortSignal; timeout?: number },
+  ): Promise<CorrelatedResponsePayload<"events.ack.response">> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: {
+        type: "events.ack.request",
+        subscriptionId: input.subscriptionId,
+        busEpoch: input.busEpoch,
+        generation: input.generation,
+        ...(input.scopeFilterFingerprint !== undefined
+          ? { scopeFilterFingerprint: input.scopeFilterFingerprint }
+          : {}),
+        deliveredSeq: input.deliveredSeq,
+        ...(input.resyncComplete !== undefined ? { resyncComplete: input.resyncComplete } : {}),
+        ...(input.resyncToken !== undefined ? { resyncToken: input.resyncToken } : {}),
+      },
+      responseType: "events.ack.response",
+      timeout: options?.timeout,
+      signal: options?.signal,
+    });
+  }
+
+  eventsEmit(
+    input: {
+      topic: string;
+      payload?: unknown;
+      workspaceId?: string;
+      agentId?: string;
+      schemaVersion?: number;
+      correlationId?: string;
+    },
+    options?: { requestId?: string; signal?: AbortSignal; timeout?: number },
+  ): Promise<CorrelatedResponsePayload<"events.emit.response">> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: {
+        type: "events.emit.request",
+        ...input,
+      },
+      responseType: "events.emit.response",
+      timeout: options?.timeout,
+      signal: options?.signal,
+    });
   }
 
   observeAgents(
@@ -4878,6 +5029,20 @@ export class DaemonClientCore {
     }
   }
 
+  async moveAgentToNewWorkspace(agentId: string): Promise<FetchWorkspacesEntry> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.workspace.move.response">({
+        message: {
+          type: "agent.workspace.move.request",
+          agentId,
+        },
+      });
+    if (!payload.workspace) {
+      throw new Error(payload.error ?? "moveAgentToNewWorkspace rejected");
+    }
+    return payload.workspace;
+  }
+
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },
@@ -5461,6 +5626,76 @@ export class DaemonClientCore {
       throw new Error(payload.error);
     }
     return payload;
+  }
+
+  async listInterruptedAgents(options?: {
+    requestId?: string;
+    timeout?: number;
+  }): Promise<CorrelatedResponsePayload<"agents.listInterrupted.response">> {
+    if (this.hostFeatures()?.interruptedSessions !== true) {
+      throw new HostFeatureUnsupportedError(
+        "interruptedSessions",
+        "Update the host to list interrupted sessions.",
+      );
+    }
+    const requestId = this.createRequestId(options?.requestId);
+    const message = this.codec.parseInbound({
+      type: "agents.listInterrupted",
+      requestId,
+    });
+    return this.sendRequest({
+      requestId,
+      message,
+      timeout: options?.timeout,
+      options: { skipQueue: true },
+      select: (response) =>
+        response.type === "agents.listInterrupted.response" &&
+        response.payload.requestId === requestId
+          ? response.payload
+          : null,
+    });
+  }
+
+  async resolveInterruptedAgents(
+    input: {
+      batchId?: string | null;
+      restoreIds?: string[];
+      dismissIds?: string[];
+      dismissAll?: boolean;
+      prompt?: string;
+    },
+    options?: {
+      requestId?: string;
+      timeout?: number;
+    },
+  ): Promise<CorrelatedResponsePayload<"agents.resolveInterrupted.response">> {
+    if (this.hostFeatures()?.interruptedSessions !== true) {
+      throw new HostFeatureUnsupportedError(
+        "interruptedSessions",
+        "Update the host to resolve interrupted sessions.",
+      );
+    }
+    const requestId = this.createRequestId(options?.requestId);
+    const message = this.codec.parseInbound({
+      type: "agents.resolveInterrupted",
+      requestId,
+      ...(input.batchId !== undefined ? { batchId: input.batchId } : {}),
+      ...(input.restoreIds !== undefined ? { restoreIds: input.restoreIds } : {}),
+      ...(input.dismissIds !== undefined ? { dismissIds: input.dismissIds } : {}),
+      ...(input.dismissAll !== undefined ? { dismissAll: input.dismissAll } : {}),
+      ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
+    });
+    return this.sendRequest({
+      requestId,
+      message,
+      timeout: options?.timeout,
+      options: { skipQueue: true },
+      select: (response) =>
+        response.type === "agents.resolveInterrupted.response" &&
+        response.payload.requestId === requestId
+          ? response.payload
+          : null,
+    });
   }
 
   async archiveProviderSubagents(

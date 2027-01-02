@@ -162,6 +162,23 @@ export {
   type NotificationPreferences,
   type NotificationPreferencesInput,
 } from "./notification-preferences.js";
+import {
+  EventsAckRequestSchema,
+  EventsAckResponseSchema,
+  EventsCatalogRequestSchema,
+  EventsCatalogResponseSchema,
+  EventsControlMessageSchema,
+  EventsEmitRequestSchema,
+  EventsEmitResponseSchema,
+  EventsEventMessageSchema,
+  EventsListRequestSchema,
+  EventsListResponseSchema,
+  EventsSubscribeRequestSchema,
+  EventsSubscribeResponseSchema,
+  EventsUnsubscribeRequestSchema,
+  EventsUnsubscribeResponseSchema,
+} from "./events.js";
+export * from "./events.js";
 import { z } from "zod";
 import { defineSyncCollectionSchemas } from "./sync/schemas.js";
 import { TerminalActivitySchema } from "./terminal-activity.js";
@@ -407,6 +424,121 @@ export const MutableWorkspaceSandboxConfigPatchSchema = z
   })
   .passthrough();
 
+export const ResumeOnStartupModeSchema = z.enum(["off", "prompt", "auto"]);
+export type ResumeOnStartupMode = z.infer<typeof ResumeOnStartupModeSchema>;
+export const ResumeOnStartupValueSchema = z.union([z.boolean(), ResumeOnStartupModeSchema]);
+export type ResumeOnStartupValue = z.infer<typeof ResumeOnStartupValueSchema>;
+
+export function normalizeResumeOnStartup(
+  value: ResumeOnStartupValue | undefined,
+  defaultMode: ResumeOnStartupMode = "prompt",
+): ResumeOnStartupMode {
+  if (value === true || value === "auto") return "auto";
+  if (value === false || value === "off") return "off";
+  if (value === "prompt") return "prompt";
+  return defaultMode;
+}
+
+export const AgentIsolationModeWireSchema = z.enum(["off", "sandbox", "strict"]);
+
+export const AgentIsolationBackendWireSchema = z.enum([
+  "none",
+  "bwrap",
+  "seatbelt",
+  "windows-env",
+  "env-fallback",
+]);
+
+export const MutableAgentIsolationConfigSchema = z
+  .object({
+    mode: AgentIsolationModeWireSchema,
+    egressAudit: z.boolean().optional(),
+    allowFallback: z.boolean().optional(),
+    extraAllowedPaths: z.array(z.string()).optional(),
+    extraAllowedEnv: z.array(z.string()).optional(),
+    allowedDomains: z.array(z.string()).optional(),
+    blockedDomains: z.array(z.string()).optional(),
+    activeBackend: AgentIsolationBackendWireSchema.optional(),
+    available: z.boolean().optional(),
+    diagnostic: z.string().nullable().optional(),
+    installHint: z.string().nullable().optional(),
+  })
+  .passthrough();
+
+export const MutableAgentIsolationConfigPatchSchema = z
+  .object({
+    mode: AgentIsolationModeWireSchema.optional(),
+    egressAudit: z.boolean().optional(),
+    allowFallback: z.boolean().optional(),
+    extraAllowedPaths: z.array(z.string()).optional(),
+    extraAllowedEnv: z.array(z.string()).optional(),
+    allowedDomains: z.array(z.string()).optional(),
+    blockedDomains: z.array(z.string()).optional(),
+  })
+  .passthrough();
+
+export const AgentEgressDomainRecordSchema = z.object({
+  host: z.string(),
+  port: z.number().int().positive(),
+  allowedCount: z.number().int().nonnegative(),
+  blockedCount: z.number().int().nonnegative(),
+  bytesSent: z.number().int().nonnegative(),
+  bytesReceived: z.number().int().nonnegative(),
+  lastDecision: z.enum(["allowed", "blocked"]),
+  lastReason: z.enum(["default_allow", "allowed_by_rule", "blocked_by_rule", "not_in_allowlist"]),
+  matchedRule: z.string().optional(),
+  firstSeenAt: z.string(),
+  lastSeenAt: z.string(),
+});
+
+export const EgressAuditEventSchema = z.object({
+  host: z.string(),
+  port: z.number().int().positive(),
+  protocol: z.enum(["http", "https"]),
+  decision: z.enum(["allowed", "blocked"]),
+  reason: z.enum(["default_allow", "allowed_by_rule", "blocked_by_rule", "not_in_allowlist"]),
+  matchedRule: z.string().optional(),
+  bytesSent: z.number().int().nonnegative(),
+  bytesReceived: z.number().int().nonnegative(),
+  timestamp: z.string(),
+});
+
+export const AgentIsolationRuntimeStatusSchema = z.object({
+  agentId: z.string(),
+  isolated: z.boolean(),
+  mode: AgentIsolationModeWireSchema,
+  backend: AgentIsolationBackendWireSchema,
+  fallback: z.boolean(),
+  egressAuditEnabled: z.boolean(),
+  workspacePath: z.string(),
+  isolatedHome: z.string(),
+  exposedRoMounts: z.array(z.string()),
+  exposedRwMounts: z.array(z.string()),
+  allowedEnvKeys: z.array(z.string()),
+  startedAt: z.string(),
+  egressDomains: z.array(AgentEgressDomainRecordSchema),
+  recentEgressEvents: z.array(EgressAuditEventSchema),
+  totalEgressAllowed: z.number().int().nonnegative(),
+  totalEgressBlocked: z.number().int().nonnegative(),
+  totalBytesSent: z.number().int().nonnegative(),
+  totalBytesReceived: z.number().int().nonnegative(),
+});
+
+export const DaemonAgentIsolationStatusSchema = z.object({
+  mode: AgentIsolationModeWireSchema,
+  egressAudit: z.boolean(),
+  allowFallback: z.boolean(),
+  capabilities: z.object({
+    platform: z.string(),
+    available: z.boolean(),
+    backend: AgentIsolationBackendWireSchema,
+    diagnostic: z.string(),
+    installHint: z.string().nullable(),
+  }),
+  isolatedAgentCount: z.number().int().nonnegative(),
+  isolatedAgentIds: z.array(z.string()),
+});
+
 export const MutableDaemonConfigSchema = z
   .object({
     // COMPAT(relayConfig): added in v0.2.6, remove after 2027-01-31 when old daemons are unsupported.
@@ -453,7 +585,8 @@ export const MutableDaemonConfigSchema = z
     // Persisted host-wide value, applied live by the daemon.
     idleRuntimeCleanup: z.boolean().optional(),
     // COMPAT(restartRecovery): added in v0.14.0, keep optional for older hosts.
-    resumeOnStartup: z.boolean().optional(),
+    // Extended to "off" | "prompt" | "auto" while accepting legacy booleans.
+    resumeOnStartup: ResumeOnStartupValueSchema.optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().default(""),
     // COMPAT(defaultSystemPrompt): added in v0.23.0, optional while older daemons omit it.
@@ -470,6 +603,8 @@ export const MutableDaemonConfigSchema = z
     features: SpeechSettingsSchema.optional(),
     // COMPAT(workspaceSandbox): optional because older daemons omit it.
     workspaceSandbox: MutableWorkspaceSandboxConfigSchema.optional(),
+    // COMPAT(agentIsolation): optional because older daemons omit it.
+    agentIsolation: MutableAgentIsolationConfigSchema.optional(),
     envOverrides: z.record(z.string(), z.string()).optional(),
   })
   .passthrough();
@@ -499,7 +634,7 @@ export const MutableDaemonConfigPatchSchema = z
     // COMPAT(terminalAgentHooksRemoved): accepted and ignored so older clients can patch without errors, remove after 2027-06-01.
     enableTerminalAgentHooks: z.boolean().optional(),
     idleRuntimeCleanup: z.boolean().optional(),
-    resumeOnStartup: z.boolean().optional(),
+    resumeOnStartup: ResumeOnStartupValueSchema.optional(),
     resumePrompt: z.string().optional(),
     appendSystemPrompt: z.string().optional(),
     defaultSystemPrompt: z.boolean().optional(),
@@ -510,6 +645,7 @@ export const MutableDaemonConfigPatchSchema = z
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
     features: SpeechSettingsPatchSchema.optional(),
     workspaceSandbox: MutableWorkspaceSandboxConfigPatchSchema.optional(),
+    agentIsolation: MutableAgentIsolationConfigPatchSchema.optional(),
   })
   .partial()
   .passthrough();
@@ -1898,6 +2034,13 @@ export const FetchAgentRequestMessageSchema = z.object({
   agentId: z.string(),
 });
 
+export const AgentIsolationGetRequestMessageSchema = z.object({
+  type: z.literal("agent.isolation.get.request"),
+  requestId: z.string(),
+  /** Accepts full ID, unique prefix, or exact full title (server resolves). */
+  agentId: z.string(),
+});
+
 export const SendAgentMessageRequestSchema = z.object({
   type: z.literal("send_agent_message_request"),
   requestId: z.string(),
@@ -2103,6 +2246,59 @@ export const ResourcesSnapshotRequestSchema = z.object({
   type: z.literal("resources.snapshot.request"),
   requestId: z.string(),
   includeFs: z.boolean().optional(),
+});
+
+export const GatewayTrafficDispositionSchema = z.enum([
+  "ForwardOnly",
+  "InspectAndForward",
+  "Intercept",
+]);
+export const GatewayTrafficTransportSchema = z.enum([
+  "direct_ws",
+  "local_ipc",
+  "shm",
+  "relay",
+  "hub",
+  "plugin",
+]);
+export const GatewayTrafficDirectionSchema = z.enum(["inbound", "outbound"]);
+export const GatewayTrafficStatusSchema = z.enum(["ok", "error", "cancelled", "disconnected"]);
+export const GatewayTrafficCallerKindSchema = z.enum([
+  "client",
+  "plugin_service",
+  "plugin_caller",
+  "hub",
+  "host_link",
+]);
+
+export const GatewayTrafficObservationSchema = z.object({
+  event: z.literal("rpc.completed"),
+  timestampMs: z.number(),
+  requestId: z.string(),
+  sessionEpoch: z.number().int().positive(),
+  transport: GatewayTrafficTransportSchema,
+  direction: GatewayTrafficDirectionSchema,
+  method: z.string(),
+  durationMs: z.number().nonnegative(),
+  status: GatewayTrafficStatusSchema,
+  errorCode: z.string().optional(),
+  payloadBytes: z.number().int().nonnegative(),
+  callerKind: GatewayTrafficCallerKindSchema,
+  disposition: GatewayTrafficDispositionSchema,
+  principalId: z.string(),
+  authMethod: z.string(),
+  workspaceId: z.string().optional(),
+});
+
+export const GatewayTrafficStatsRequestSchema = z.object({
+  type: z.literal("gateway.traffic.stats.request"),
+  requestId: z.string(),
+});
+
+export const GatewayTrafficRecentRequestSchema = z.object({
+  type: z.literal("gateway.traffic.recent.request"),
+  requestId: z.string(),
+  limit: z.number().int().min(1).max(1024).optional(),
 });
 
 export const PluginCatalogGetRequestSchema = z.object({
@@ -2762,6 +2958,82 @@ export const AgentBackgroundWorkStopRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const InterruptedSessionStatusSchema = z.enum(["interrupted", "restoring", "failed"]);
+export type InterruptedSessionStatus = z.infer<typeof InterruptedSessionStatusSchema>;
+
+export const InterruptedSessionSummarySchema = z.object({
+  id: z.string(),
+  agentId: z.string(),
+  title: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  provider: z.string(),
+  interruptedAt: z.string(),
+  lastTurnSummary: z.string().nullable(),
+  hadActiveGoal: z.boolean(),
+  status: InterruptedSessionStatusSchema,
+});
+export type InterruptedSessionSummary = z.infer<typeof InterruptedSessionSummarySchema>;
+
+export const InterruptedSessionsBatchSchema = z.object({
+  batchId: z.string().nullable(),
+  interruptedAt: z.string().nullable(),
+  sessions: z.array(InterruptedSessionSummarySchema).max(100),
+});
+export type InterruptedSessionsBatch = z.infer<typeof InterruptedSessionsBatchSchema>;
+
+export const AgentsListInterruptedRequestSchema = z.object({
+  type: z.literal("agents.listInterrupted"),
+  requestId: z.string(),
+});
+
+export const AgentsListInterruptedResponseSchema = z.object({
+  type: z.literal("agents.listInterrupted.response"),
+  payload: z.object({
+    requestId: z.string(),
+    batchId: z.string().nullable(),
+    interruptedAt: z.string().nullable(),
+    sessions: z.array(InterruptedSessionSummarySchema).max(100),
+  }),
+});
+
+export const AgentsResolveInterruptedRequestSchema = z.object({
+  type: z.literal("agents.resolveInterrupted"),
+  requestId: z.string(),
+  batchId: z.string().nullable().optional(),
+  restoreIds: z.array(z.string().min(1)).max(100).optional(),
+  dismissIds: z.array(z.string().min(1)).max(100).optional(),
+  dismissAll: z.boolean().optional(),
+  prompt: z.string().max(4000).optional(),
+});
+
+export const AgentsResolveInterruptedFailureSchema = z.object({
+  agentId: z.string(),
+  error: z.string(),
+});
+export type AgentsResolveInterruptedFailure = z.infer<
+  typeof AgentsResolveInterruptedFailureSchema
+>;
+
+export const AgentsResolveInterruptedResponseSchema = z.object({
+  type: z.literal("agents.resolveInterrupted.response"),
+  payload: z.object({
+    requestId: z.string(),
+    batchId: z.string().nullable(),
+    interruptedAt: z.string().nullable(),
+    restoredIds: z.array(z.string()),
+    dismissedIds: z.array(z.string()),
+    failed: z.array(AgentsResolveInterruptedFailureSchema),
+    sessions: z.array(InterruptedSessionSummarySchema).max(100),
+  }),
+});
+
+export const AgentsInterruptedChangedSchema = z.object({
+  type: z.literal("agents.interrupted.changed"),
+  payload: InterruptedSessionsBatchSchema.extend({
+    subscriptionId: z.string().optional(),
+  }),
+});
+
 export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("user") }),
   z.object({
@@ -2990,6 +3262,13 @@ export const AgentDetachRequestMessageSchema = z.object({
 export const AgentDetachResponseMessageSchema = z.object({
   type: z.literal("agent.detach.response"),
   payload: AgentActionResponsePayloadSchema,
+});
+
+/** Moves a root agent into a new workspace at its workspace's directory. Its session keeps running. */
+export const AgentWorkspaceMoveRequestMessageSchema = z.object({
+  type: z.literal("agent.workspace.move.request"),
+  agentId: z.string(),
+  requestId: z.string(),
 });
 
 export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
@@ -4518,6 +4797,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "hub.execution.agent.stream",
   // COMPAT(clipboardSync): subscribe only when server_info.features.clipboardSync and user opted in.
   "clipboard.sync.update",
+  // COMPAT(interruptedSessions): subscribe only when server_info.features.interruptedSessions.
+  "agents.interrupted.changed",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -4704,6 +4985,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectListRequestMessageSchema,
   ProjectSuggestionsRequestSchema,
   FetchAgentRequestMessageSchema,
+  AgentIsolationGetRequestMessageSchema,
   DeleteAgentRequestMessageSchema,
   ArchiveAgentRequestMessageSchema,
   AgentUnarchiveRequestMessageSchema,
@@ -4751,9 +5033,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DiscoverLiveCliRequestSchema,
   HandoffLiveCliRequestSchema,
   ResourcesSnapshotRequestSchema,
+  GatewayTrafficStatsRequestSchema,
+  GatewayTrafficRecentRequestSchema,
   PluginCatalogGetRequestSchema,
   PluginListRequestSchema,
   PluginStorageRequestSchema,
+  AgentsListInterruptedRequestSchema,
+  AgentsResolveInterruptedRequestSchema,
   PluginLogsGetRequestSchema,
   PluginDirectoryInstallRequestSchema,
   PluginDirectoryInspectRequestSchema,
@@ -4835,6 +5121,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentWorkspaceMoveRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   DiffSubscribeRequestSchema,
@@ -4952,6 +5239,12 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   LoopInspectRequestSchema,
   LoopLogsRequestSchema,
   LoopStopRequestSchema,
+  EventsCatalogRequestSchema,
+  EventsListRequestSchema,
+  EventsSubscribeRequestSchema,
+  EventsUnsubscribeRequestSchema,
+  EventsAckRequestSchema,
+  EventsEmitRequestSchema,
 ]);
 
 export type SessionInboundMessage = z.infer<typeof SessionInboundMessageSchema>;
@@ -5142,6 +5435,8 @@ export const ServerInfoStatusPayloadSchema = z
       .object({
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
+        // Advertises zero-downtime warm handover client reconnect protocol support.
+        warmHandover: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
         workspaceRequestReceipts: z.boolean().optional(),
         creationLifecycle: z.boolean().optional(),
@@ -5287,12 +5582,15 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(usageReportUpdates): added in v0.18.2, remove gate after 2027-05-27.
         // Older hosts reject the `status.usage_report_changed` subscription, so subscribe only here.
         usageReportUpdates: z.boolean().optional(),
+        // Progressive enhancement flag for first-class events.bus v1 / events.subscriptions v1 RPCs.
+        eventsBus: z.boolean().optional(),
         // COMPAT(skillManagement): added in v0.4.0, remove gate after 2027-08-16.
         skillManagement: z.boolean().optional(),
         // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, remove gate after 2027-04-26.
         idleRuntimeCleanupSetting: z.boolean().optional(),
         // COMPAT(restartRecovery): added in v0.14.0, remove gate after 2027-04-28.
         resumeOnStartupSetting: z.boolean().optional(),
+        interruptedSessions: z.boolean().optional(),
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: z.boolean().optional(),
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
@@ -5474,6 +5772,8 @@ export const ServerInfoStatusPayloadSchema = z
         liveHeartbeats: z.boolean().optional(),
         // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
         providerSubagentArchive: z.boolean().optional(),
+        // COMPAT(agentWorkspaceMove): added in v0.24.0, remove gate after 2027-07-02.
+        agentWorkspaceMove: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
@@ -5557,6 +5857,14 @@ export const RpcErrorMessageSchema = z.object({
     requestType: z.string().optional(),
     error: z.string(),
     code: z.string().optional(),
+  }),
+});
+
+const ProtocolDiagnosticMessageSchema = z.object({
+  type: z.literal("protocol_diagnostic"),
+  payload: z.object({
+    code: z.literal("duplicate_request_id"),
+    duplicateRequestId: z.string(),
   }),
 });
 
@@ -6483,6 +6791,16 @@ export const FetchAgentResponseMessageSchema = z.object({
   }),
 });
 
+export const AgentIsolationGetResponseMessageSchema = z.object({
+  type: z.literal("agent.isolation.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    isolation: AgentIsolationRuntimeStatusSchema.nullable(),
+    error: z.string().nullable().optional(),
+  }),
+});
+
 const AgentTimelineSeqRangeSchema = z.object({
   startSeq: z.number().int().nonnegative(),
   endSeq: z.number().int().nonnegative(),
@@ -6963,6 +7281,17 @@ export const WorkspaceCreateResponseSchema = z.object({
   }),
 });
 
+export const AgentWorkspaceMoveResponseMessageSchema = z.object({
+  type: z.literal("agent.workspace.move.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    /** The new workspace. Null when the agent stayed where it was; `error` says why. */
+    workspace: WorkspaceDescriptorPayloadSchema.nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceClearAttentionResponseSchema = z.object({
   type: z.literal("workspace.clear_attention.response"),
   payload: z.object({
@@ -7154,6 +7483,7 @@ export const DaemonGetStatusResponseSchema = z.object({
       terminalsUnavailable: z.string().optional(),
       passwordConfigured: z.boolean().optional(),
       passwordManagedByEnv: z.boolean().optional(),
+      agentIsolation: DaemonAgentIsolationStatusSchema.optional(),
     })
     .passthrough(),
 });
@@ -7500,6 +7830,43 @@ export const ResourcesSnapshotResponseSchema = z.object({
       workspaceCgroups: z.array(ResourceWorkspaceCgroupSchema).optional(),
     })
     .passthrough(),
+});
+
+export const GatewayTrafficStatsPayloadSchema = z.object({
+  requestId: z.string(),
+  classifierMode: z.string(),
+  defaultDisposition: GatewayTrafficDispositionSchema,
+  totalObserved: z.number().int().nonnegative(),
+  byMethod: z.record(z.string(), z.number().int().nonnegative()),
+  byTransport: z.record(z.string(), z.number().int().nonnegative()),
+  byStatus: z.record(z.string(), z.number().int().nonnegative()),
+  byDisposition: z.record(z.string(), z.number().int().nonnegative()),
+  droppedCount: z.number().int().nonnegative(),
+  ringCapacity: z.number().int().positive(),
+  ringSize: z.number().int().nonnegative(),
+  observerQueueCapacity: z.number().int().positive(),
+  observerQueueSize: z.number().int().nonnegative(),
+  staleReplyCount: z.number().int().nonnegative().optional(),
+  activeInflightCount: z.number().int().nonnegative(),
+  registeredInterceptors: z.number().int().nonnegative(),
+});
+
+export const GatewayTrafficStatsResponseSchema = z.object({
+  type: z.literal("gateway.traffic.stats.response"),
+  payload: GatewayTrafficStatsPayloadSchema,
+});
+
+export const GatewayTrafficRecentPayloadSchema = z.object({
+  requestId: z.string(),
+  entries: z.array(GatewayTrafficObservationSchema),
+  droppedCount: z.number().int().nonnegative(),
+  ringCapacity: z.number().int().positive(),
+  ringSize: z.number().int().nonnegative(),
+});
+
+export const GatewayTrafficRecentResponseSchema = z.object({
+  type: z.literal("gateway.traffic.recent.response"),
+  payload: GatewayTrafficRecentPayloadSchema,
 });
 
 export const SetDaemonConfigResponseMessageSchema = z.object({
@@ -9504,6 +9871,21 @@ export function parseHubExecutionOutboundMessage(value: unknown): HubExecutionOu
 
 export type DaemonUpdateProgressMessage = z.infer<typeof DaemonUpdateProgressMessageSchema>;
 
+const contextSize = z.number().int().nonnegative();
+/** Latest successful interactive launch, or static registrations when measuredAgents is zero. */
+export const PluginContextStatsSchema = z.object({
+  systemPromptBytes: contextSize,
+  systemPromptTokens: contextSize,
+  toolCount: contextSize,
+  toolSchemaBytes: contextSize,
+  toolSchemaTokens: contextSize,
+  totalBytes: contextSize,
+  totalTokens: contextSize,
+  tools: z.array(z.object({ name: z.string(), bytes: contextSize, tokens: contextSize })),
+  measuredAgents: contextSize,
+});
+export type PluginContextStats = z.infer<typeof PluginContextStatsSchema>;
+
 export const PluginCatalogGetResponseSchema = z.object({
   type: z.literal("plugin.catalog.get.response"),
   payload: z.object({
@@ -9516,6 +9898,7 @@ export const PluginCatalogGetResponseSchema = z.object({
         /** SHA-256 of `clientBundle`, hex encoded. */
         clientBundleHash: z.string().optional(),
         requirements: PluginRequirementsSchema.optional(),
+        contextStats: PluginContextStatsSchema.optional(),
       }),
     ),
   }),
@@ -9542,6 +9925,7 @@ export const PluginListItemSchema = z.object({
   // COMPAT(pluginRequired): added in v0.20.4, older daemons omit this field; remove compat note after 2027-06-09.
   required: z.boolean().optional(),
   status: PluginStatusSchema,
+  contextStats: PluginContextStatsSchema.optional(),
   source: z.enum(["directory", "git"]).optional(),
   npm: PluginNpmInstallationSchema.optional(),
   installation: PluginInstallationSchema.optional(),
@@ -9802,6 +10186,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PluginCatalogGetResponseSchema,
   PluginListResponseSchema,
   PluginStorageResponseSchema,
+  AgentsListInterruptedResponseSchema,
+  AgentsResolveInterruptedResponseSchema,
+  AgentsInterruptedChangedSchema,
   PluginLogsGetResponseSchema,
   PluginDirectoryInstallResponseSchema,
   PluginDirectoryInspectResponseSchema,
@@ -9841,6 +10228,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   PongMessageSchema,
   PushUnregisterResponseSchema,
   RpcErrorMessageSchema,
+  ProtocolDiagnosticMessageSchema,
   ArtifactMessageSchema,
   AgentUpdateMessageSchema,
   WorkspaceUpdateMessageSchema,
@@ -9880,6 +10268,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
   FetchAgentResponseMessageSchema,
+  AgentIsolationGetResponseMessageSchema,
   FetchAgentTimelineResponseMessageSchema,
   AgentTimelineReplacementMessageSchema,
   AgentTimelineRewindMessageSchema,
@@ -9943,6 +10332,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DiscoverLiveCliResponseSchema,
   HandoffLiveCliResponseSchema,
   ResourcesSnapshotResponseSchema,
+  GatewayTrafficStatsResponseSchema,
+  GatewayTrafficRecentResponseSchema,
   GetDaemonConfigResponseMessageSchema,
   SetDaemonConfigResponseMessageSchema,
   ReadProjectConfigResponseMessageSchema,
@@ -9953,6 +10344,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentFeatureResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentWorkspaceMoveResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -10087,6 +10479,14 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateProgressMessageSchema,
   DaemonUpdateResponseSchema,
   ClipboardSyncUpdateMessageSchema,
+  EventsCatalogResponseSchema,
+  EventsListResponseSchema,
+  EventsSubscribeResponseSchema,
+  EventsUnsubscribeResponseSchema,
+  EventsAckResponseSchema,
+  EventsEmitResponseSchema,
+  EventsEventMessageSchema,
+  EventsControlMessageSchema,
 ]);
 
 export type SessionOutboundMessage = z.infer<typeof SessionOutboundMessageSchema>;
@@ -10263,6 +10663,18 @@ export type DaemonAuthPasswordSetResponse = z.infer<typeof DaemonAuthPasswordSet
 export type DiagnosticsResponse = z.infer<typeof DiagnosticsResponseSchema>;
 export type ResourcesSnapshotRequest = z.infer<typeof ResourcesSnapshotRequestSchema>;
 export type ResourcesSnapshotResponse = z.infer<typeof ResourcesSnapshotResponseSchema>;
+export type GatewayTrafficDisposition = z.infer<typeof GatewayTrafficDispositionSchema>;
+export type GatewayTrafficTransport = z.infer<typeof GatewayTrafficTransportSchema>;
+export type GatewayTrafficDirection = z.infer<typeof GatewayTrafficDirectionSchema>;
+export type GatewayTrafficStatus = z.infer<typeof GatewayTrafficStatusSchema>;
+export type GatewayTrafficCallerKind = z.infer<typeof GatewayTrafficCallerKindSchema>;
+export type GatewayTrafficObservation = z.infer<typeof GatewayTrafficObservationSchema>;
+export type GatewayTrafficStatsRequest = z.infer<typeof GatewayTrafficStatsRequestSchema>;
+export type GatewayTrafficStatsPayload = z.infer<typeof GatewayTrafficStatsPayloadSchema>;
+export type GatewayTrafficStatsResponse = z.infer<typeof GatewayTrafficStatsResponseSchema>;
+export type GatewayTrafficRecentRequest = z.infer<typeof GatewayTrafficRecentRequestSchema>;
+export type GatewayTrafficRecentPayload = z.infer<typeof GatewayTrafficRecentPayloadSchema>;
+export type GatewayTrafficRecentResponse = z.infer<typeof GatewayTrafficRecentResponseSchema>;
 export type GetProvidersSnapshotResponseMessage = z.infer<
   typeof GetProvidersSnapshotResponseMessageSchema
 >;
@@ -10713,6 +11125,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.deviceAuth]: z.boolean().optional(),
       [CLIENT_CAPS.keepsHostPassword]: z.boolean().optional(),
+      [CLIENT_CAPS.resumeOnStartupModes]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),

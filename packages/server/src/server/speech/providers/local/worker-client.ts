@@ -171,6 +171,7 @@ export function forkLocalSpeechWorker(forkChild: typeof fork = fork): LocalSpeec
       env,
       serialization: "advanced",
       stdio: ["ignore", "ignore", "pipe", "ipc"],
+      windowsHide: true,
     }) as LocalSpeechWorkerProcess;
   }
   return forkChild(workerPath, [], {

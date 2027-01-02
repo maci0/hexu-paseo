@@ -1,8 +1,15 @@
 import { LAZY_TOOLS_HEADER } from "../mcp/lazy-tools.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
+import { timingSafeEqual } from "node:crypto";
+import { createConnection } from "node:net";
+import { DaemonEventBus, createDaemonEventBridge } from "./events/index.js";
 import { cleanupPendingWorktreeCreations } from "../utils/worktree.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
-import { createRestartRecovery, createResumeDispatch } from "./agent/restart-recovery/index.js";
+import {
+  DEFAULT_RESOLVE_INTERRUPTED_PROMPT,
+  createRestartRecovery,
+  createResumeDispatch,
+} from "./agent/restart-recovery/index.js";
 import { unarchiveAgentState } from "./agent/agent-prompt.js";
 import { createChangeRequestWatches } from "./agent/change-request-watches/index.js";
 import { createIdleRuntimeCleanup } from "./agent/idle-runtime-cleanup/index.js";
@@ -24,6 +31,7 @@ import {
   createWorkspaceRuntimeStore,
 } from "./workspace-runtime-store/index.js";
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
+import { normalizeResumeOnStartup } from "@getpaseo/protocol/messages";
 import {
   authenticateAndResolve,
   runAccessAdmission,
@@ -35,7 +43,7 @@ import type { DaemonCaller } from "./authorization/index.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
 import { constants } from "fs";
-import { mkdir, open, rm, stat } from "fs/promises";
+import { mkdir, open, readFile, rm, stat } from "fs/promises";
 import {
   getCachedHostMachineKind,
   primeHostMachineKind,
@@ -43,7 +51,12 @@ import {
 } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
 import { applyWindowsNoDefaultCurrentDirectoryInExePath } from "./paseo-env.js";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import {
+  resolveHostSecretRef,
+  resolveLoopbackHttpGrant,
+} from "./plugins/wasm-loopback-http.js";
 import type { Logger } from "pino";
 
 import {
@@ -302,6 +315,11 @@ import {
   WorkspaceSandboxManager,
   type ResolvedWorkspaceSandboxConfig,
 } from "./workspace-sandbox/index.js";
+import {
+  AgentIsolationManager,
+  resolveAgentIsolationConfig,
+  type ResolvedAgentIsolationConfig,
+} from "./agent/isolation/index.js";
 
 const MCP_DEBUG_BATCH_LIMIT = 10;
 const MCP_DEBUG_SECRET = "[redacted]";
@@ -426,13 +444,14 @@ export interface PaseoDaemonConfig {
   voiceLlmProviderExplicit?: boolean;
   voiceLlmModel?: string | null;
   workspaceSandbox?: ResolvedWorkspaceSandboxConfig;
+  agentIsolation?: ResolvedAgentIsolationConfig;
   /** Config files resolve this to true by default. A config built in code opts in. */
   lanPairingEnabled?: boolean;
   dictationFinalTimeoutMs?: number;
   downloadTokenTtlMs?: number;
   agentProviderSettings?: AgentProviderRuntimeSettingsMap;
   idleRuntimeCleanup?: boolean;
-  resumeOnStartup?: boolean;
+  resumeOnStartup?: import("@getpaseo/protocol/messages").ResumeOnStartupValue;
   resumePrompt?: string;
   agentShell?: string | null;
   providerCatalogRefreshTimeoutMs?: number;
@@ -449,6 +468,16 @@ export interface PaseoDaemonConfig {
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
   pushNotifications?: PushNotifications;
   managedProcesses?: ManagedProcessRegistry;
+  /** Boot in warm-standby mode (defer ownership/sockets/schedules until activate() is called). */
+  warmStandby?: boolean;
+  /** Ephemeral loopback secret authenticating /api/internal/warm-* control requests. */
+  handoverToken?: string;
+  /** Optional local Unix socket path or host:port to receive a single-shot warm-readiness event. */
+  warmReadyEndpoint?: string;
+  /** Invoked once a warm-standby daemon completes activation and owns local endpoints. */
+  onWarmActivated?: () => Promise<void> | void;
+  /** Invoked when a live daemon quiesces for warm handover so supervisor keeps terminals/agents. */
+  onWarmQuiesced?: () => void;
   configReload?: {
     env: NodeJS.ProcessEnv;
     cli?: CliConfigOverrides;
@@ -477,6 +506,47 @@ export interface PaseoDaemon {
   getListenTarget(): ListenTarget | null;
   getOwnerEndpoint(): string | undefined;
   getServerId(): string;
+  isStandby(): boolean;
+  getWarmStatus(): {
+    ready: boolean;
+    standby: boolean;
+    activated: boolean;
+    quiesced: boolean;
+    fatal: boolean;
+    error?: string;
+    pid: number;
+    handoverEpoch?: number;
+    candidateId?: string;
+    quiescedHandoverEpoch?: number;
+    quiescedCandidateId?: string;
+    plugins: ReturnType<PluginService["getWarmReadiness"]>;
+  };
+  activate(options?: {
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+  }): Promise<{
+    activated: boolean;
+    pid: number;
+    listen: string | null;
+    serverId: string;
+    ownerEndpoint?: string;
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+    casVersion?: number;
+  }>;
+  quiesceForHandover(options?: {
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+  }): Promise<{
+    quiesced: boolean;
+    pid: number;
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+  }>;
 }
 
 export interface PaseoDaemonDependencies {
@@ -650,7 +720,7 @@ function createInitialMutableDaemonConfig(
     // COMPAT(terminalAgentHooksRemoved): keep on the wire as false for older clients; OSC 7501 is now native.
     enableTerminalAgentHooks: false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
-    resumeOnStartup: config.resumeOnStartup === true,
+    resumeOnStartup: normalizeResumeOnStartup(config.resumeOnStartup, "prompt"),
     resumePrompt: config.resumePrompt ?? "Resume working.",
     agentShell: normalizeAgentShell(config.agentShell),
     ...(shellMetadata
@@ -703,13 +773,17 @@ export async function createPaseoDaemon(
     for (const warning of config.deprecatedConfigWarnings ?? []) {
       logger.warn(warning);
     }
-    const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
-    await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
-      logger.warn(
-        { err: error, path: obsoleteTimelineDirectory },
-        "Failed to remove obsolete agent timeline data",
-      );
-    });
+    const isWarmStandbyBoot =
+      config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
+    if (!isWarmStandbyBoot) {
+      const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
+      await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
+        logger.warn(
+          { err: error, path: obsoleteTimelineDirectory },
+          "Failed to remove obsolete agent timeline data",
+        );
+      });
+    }
     await mkdir(config.paseoHome, { recursive: true });
     database = openDaemonDatabase({
       path: path.join(config.paseoHome, "paseo.db"),
@@ -827,13 +901,33 @@ async function assemblePaseoDaemon({
     },
   });
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
-  void orchestrationSkills.autoUpdate().catch((error) => {
-    logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
-  });
   const browserToolsPolicy = new DaemonConfigBrowserToolsPolicy(daemonConfigStore);
   const browserToolsBroker = new BrowserToolsBroker({});
+  const eventBus = new DaemonEventBus();
+  const eventBridge = createDaemonEventBridge(eventBus);
   const tunnelManager = new TunnelManager({ logger });
+  const warmStandby = config.warmStandby === true || process.env.HEXU_WARM_STANDBY === "1";
+  if (!warmStandby) {
+    void orchestrationSkills.autoUpdate().catch((error) => {
+      logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
+    });
+  }
+  const handoverToken =
+    config.handoverToken ??
+    (process.env.HEXU_HANDOVER_TOKEN && process.env.HEXU_HANDOVER_TOKEN.length > 0
+      ? process.env.HEXU_HANDOVER_TOKEN
+      : undefined);
+  const warmReadyEndpoint =
+    config.warmReadyEndpoint ??
+    (process.env.HEXU_WARM_READY_ENDPOINT && process.env.HEXU_WARM_READY_ENDPOINT.length > 0
+      ? process.env.HEXU_WARM_READY_ENDPOINT
+      : undefined);
+  delete process.env.HEXU_WARM_STANDBY;
+  delete process.env.HEXU_HANDOVER_TOKEN;
+  delete process.env.HEXU_WARM_READY_ENDPOINT;
+
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
+    ...(warmStandby ? { startupGraceMs: 0 } : {}),
     tunnelManager,
     authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
@@ -852,6 +946,106 @@ async function assemblePaseoDaemon({
     builtinPlugins: resolveBuiltinPluginLoader(dependencies),
     settingsDirectory: path.join(config.paseoHome, "plugin-settings"),
     dataDirectory: path.join(config.paseoHome, "plugin-data"),
+    wasmLoopbackHttp: {
+      resolveGrant: (pluginId) => {
+        const entry = daemonConfigStore.get().plugins?.[pluginId];
+        return resolveLoopbackHttpGrant(pluginId, entry?.capabilities?.loopbackHttp);
+      },
+      resolveBearerToken: (grant) => resolveHostSecretRef(grant.authSecretRef),
+      listProviders: async () => {
+        const entries = await providerSnapshotManager.listProviders({ wait: true });
+        return entries
+          .filter((entry) => entry.enabled)
+          .map((entry) => ({
+            provider: entry.provider,
+            models: (entry.models ?? []).map((model) => ({
+              id: model.id,
+              ...(model.label ? { label: model.label } : {}),
+            })),
+          }));
+      },
+      runProviderTurn: async (turnRequest, onEvent, signal, context) => {
+        // Run ephemeral loopback HTTP turns inside an empty isolated scratch directory
+        // (never PASEO_HOME), under an explicit least-privilege service caller with zero
+        // daemon permissions, and with provider/filesystem/shell tools denied unless explicitly granted.
+        const sandboxCwd = path.join(tmpdir(), "hexu-loopback-http-sandbox");
+        await mkdir(sandboxCwd, { recursive: true, mode: 0o700 });
+        signal?.throwIfAborted();
+        const agent = await agentManager.createAgent(
+          {
+            provider: turnRequest.provider,
+            ...(turnRequest.model ? { model: turnRequest.model } : {}),
+            ...(turnRequest.systemPrompt ? { systemPrompt: turnRequest.systemPrompt } : {}),
+            cwd: sandboxCwd,
+            internal: true,
+            mcpServers: {},
+            ...(context.grant.allowTools
+              ? {}
+              : {
+                  toolPolicy: {
+                    preapproved: [],
+                    unmatched: "deny",
+                    denyMessage: "Tool execution is disabled for loopback HTTP provider turns",
+                  },
+                }),
+          },
+          undefined,
+          {
+            persistSession: false,
+            workspaceId: undefined,
+            approveProjectResources: false,
+            caller: context.caller,
+          },
+        );
+        try {
+          signal?.throwIfAborted();
+          let emittedText = "";
+          let usage:
+            | { promptTokens?: number; completionTokens?: number; totalTokens?: number }
+            | undefined;
+          for await (const event of agentManager.streamAgent(agent.id, turnRequest.prompt)) {
+            if (signal?.aborted) break;
+            if (event.type === "timeline" && event.item.type === "assistant_message") {
+              const full = event.item.text;
+              const delta = full.startsWith(emittedText) ? full.slice(emittedText.length) : full;
+              emittedText = full;
+              if (delta.length > 0) {
+                await onEvent({ event: "delta", text: delta });
+              }
+            } else if (event.type === "turn_completed") {
+              if (event.usage) {
+                const promptTokens = event.usage.inputTokens;
+                const completionTokens = event.usage.outputTokens;
+                usage = {
+                  promptTokens,
+                  completionTokens,
+                  ...(promptTokens !== undefined && completionTokens !== undefined
+                    ? { totalTokens: promptTokens + completionTokens }
+                    : {}),
+                };
+              }
+              await onEvent({
+                event: "complete",
+                text: emittedText,
+                finishReason: "stop",
+                ...(usage ? { usage } : {}),
+              });
+              return;
+            } else if (event.type === "turn_failed") {
+              await onEvent({ event: "error", message: event.error });
+              return;
+            } else if (event.type === "turn_canceled") {
+              await onEvent({ event: "complete", text: emittedText, finishReason: "stop" });
+              return;
+            }
+          }
+          await onEvent({ event: "complete", text: emittedText, finishReason: "stop" });
+        } finally {
+          await agentManager.closeAgent(agent.id).catch(() => undefined);
+          await agentManager.deleteAgentState(agent.id).catch(() => undefined);
+        }
+      },
+    },
     onRequiredPluginFailure: ({ pluginId, reason }) => {
       const message = `Required plugin "${pluginId}" stopped unexpectedly (${reason}). Stopping daemon to fail closed. Fix the plugin, or clear the required flag with "paseo plugin unrequire ${pluginId} --offline" or in config.json.`;
       logger.fatal({ pluginId, reason }, message);
@@ -869,6 +1063,7 @@ async function assemblePaseoDaemon({
       });
     },
   });
+  pluginRuntime.bindEventBus(eventBus, (event) => eventBridge.onPluginLifecycle(event));
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const workspaceSandboxConfig =
@@ -885,6 +1080,30 @@ async function assemblePaseoDaemon({
   });
   await workspaceSandbox.initialize();
   daemonConfigStore.attachWorkspaceSandboxOwner(workspaceSandbox);
+  const agentIsolationConfig =
+    config.agentIsolation ??
+    resolveAgentIsolationConfig({
+      persisted: config.configReload?.startupPersisted?.daemon?.agentIsolation,
+      env: resolveReloadEnv(config),
+    }).config;
+  const agentIsolation = new AgentIsolationManager({
+    paseoHome: config.paseoHome,
+    config: agentIsolationConfig,
+    env: resolveReloadEnv(config),
+    logger: logger.child({ module: "agent-isolation" }),
+  });
+  await agentIsolation.initialize();
+  daemonConfigStore.attachAgentIsolationOwner(agentIsolation);
+  if (agentIsolation.enabled) {
+    logger.info(
+      {
+        mode: agentIsolationConfig.mode,
+        egressAudit: agentIsolationConfig.egressAudit,
+        capabilities: agentIsolation.getCapabilities(),
+      },
+      "Experimental agent isolation initialized",
+    );
+  }
   if (workspaceSandbox.enabled) {
     logger.info(
       {
@@ -908,17 +1127,22 @@ async function assemblePaseoDaemon({
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
   const agentProcesses = new AgentProcessStore({ paseoHome: config.paseoHome, logger });
-  await agentProcesses.collect();
-  // Reconcile the helper-process ledger in the background so it never blocks the
-  // daemon from coming up; terminating a live leftover can take a few seconds.
-  // Best-effort, so a failure is logged here rather than crashing startup.
-  void reconcileManagedProcessLedger(
-    managedProcesses,
-    agentProcesses.interruptedServers(),
-    logger,
-  ).catch((error) => {
-    logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
-  });
+  const collectAndReconcileAgentProcesses = async () => {
+    await agentProcesses.collect();
+    // Reconcile the helper-process ledger in the background so it never blocks the
+    // daemon from coming up; terminating a live leftover can take a few seconds.
+    // Best-effort, so a failure is logged here rather than crashing startup.
+    void reconcileManagedProcessLedger(
+      managedProcesses,
+      agentProcesses.interruptedServers(),
+      logger,
+    ).catch((error) => {
+      logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
+    });
+  };
+  if (!warmStandby) {
+    await collectAndReconcileAgentProcesses();
+  }
   const relaySecurityLogger = logger.child({ module: "relay-security" });
   const relayRuntime = createRelayRuntime({
     config: resolveRelayRuntimeConfig(daemonConfigStore.get().relay ?? {}),
@@ -1083,6 +1307,399 @@ async function assemblePaseoDaemon({
       return;
     }
     next();
+  });
+
+  // Health check endpoint (bearer-free; mounted after Host + CORS checks to skip downstream middleware).
+  app.get("/api/health", (req, res) => {
+    const json = `{"status":"ok","timestamp":"${new Date().toISOString()}"}`;
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("Content-Length", String(json.length));
+    res.end(req.method === "HEAD" ? undefined : json);
+  });
+
+  const verifyHandoverRequest = (req: express.Request, res: express.Response): boolean => {
+    if (!handoverToken) {
+      res.status(404).json({ error: "Not found" });
+      return false;
+    }
+    if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) {
+      res.status(403).json({ error: "Forbidden" });
+      return false;
+    }
+    const provided = req.header("x-hexu-handover-token") ?? "";
+    const expectedBuf = Buffer.from(handoverToken, "utf8");
+    const providedBuf = Buffer.from(provided, "utf8");
+    if (
+      expectedBuf.length !== providedBuf.length ||
+      !timingSafeEqual(expectedBuf, providedBuf)
+    ) {
+      res.status(401).json({ error: "Unauthorized" });
+      return false;
+    }
+    return true;
+  };
+
+  let warmActivated = !warmStandby;
+  let activeHandoverEpoch: number | null = null;
+  let activeCandidateId: string | null = null;
+  let activePredecessorCas: number | null = null;
+  let quiescedHandoverEpoch: number | null = null;
+  let quiescedCandidateId: string | null = null;
+  let quiescedPredecessorCas: number | null = null;
+  let warmActivationPromise: ReturnType<typeof activateLive> | null = null;
+  let warmQuiesced = false;
+  let warmQuiescePromise: Promise<{
+    quiesced: boolean;
+    pid: number;
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+  }> | null = null;
+  let activateLiveFn: (() => Promise<void>) | null = null;
+  let coldLiveStartup: Promise<void> | undefined;
+  let resolveWsServerReady!: () => void;
+  const wsServerReady = new Promise<void>((resolve) => {
+    resolveWsServerReady = resolve;
+  });
+
+  const parseHandoverFence = (
+    req: express.Request,
+  ):
+    | {
+        ok: true;
+        epoch: number | undefined;
+        candidateId: string | undefined;
+        predecessorCasVersion: number | undefined;
+      }
+    | { ok: false; error: string } => {
+    const headerEpoch = req.header("x-hexu-handover-epoch");
+    let rawEpoch: unknown = headerEpoch;
+    if (rawEpoch === undefined && req.body && typeof req.body === "object") {
+      rawEpoch = (req.body as Record<string, unknown>).handoverEpoch;
+    }
+    let epoch: number | undefined;
+    if (rawEpoch !== undefined && rawEpoch !== null && rawEpoch !== "") {
+      const parsed = typeof rawEpoch === "number" ? rawEpoch : Number(rawEpoch);
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        return { ok: false, error: "Invalid handoverEpoch: expected a positive integer" };
+      }
+      epoch = parsed;
+    }
+
+    const headerCandidate = req.header("x-hexu-handover-candidate");
+    let rawCandidate: unknown = headerCandidate;
+    if (rawCandidate === undefined && req.body && typeof req.body === "object") {
+      rawCandidate = (req.body as Record<string, unknown>).candidateId;
+    }
+    let candidateId: string | undefined;
+    if (rawCandidate !== undefined && rawCandidate !== null && rawCandidate !== "") {
+      if (
+        typeof rawCandidate !== "string" ||
+        rawCandidate.length > 128 ||
+        !/^[a-zA-Z0-9._-]+$/.test(rawCandidate)
+      ) {
+        return { ok: false, error: "Invalid candidateId" };
+      }
+      candidateId = rawCandidate;
+    }
+
+    const headerPredCas = req.header("x-hexu-handover-predecessor-cas");
+    let rawPredCas: unknown = headerPredCas;
+    if (rawPredCas === undefined && req.body && typeof req.body === "object") {
+      rawPredCas = (req.body as Record<string, unknown>).predecessorCasVersion;
+    }
+    let predecessorCasVersion: number | undefined;
+    if (rawPredCas !== undefined && rawPredCas !== null && rawPredCas !== "") {
+      const parsed = typeof rawPredCas === "number" ? rawPredCas : Number(rawPredCas);
+      if (!Number.isSafeInteger(parsed) || parsed < 0) {
+        return {
+          ok: false,
+          error: "Invalid predecessorCasVersion: expected a non-negative integer",
+        };
+      }
+      predecessorCasVersion = parsed;
+    }
+
+    return { ok: true, epoch, candidateId, predecessorCasVersion };
+  };
+
+  const getWarmStatus = () => {
+    const plugins = pluginRuntime.getWarmReadiness();
+    const ready =
+      !stopping && activateLiveFn !== null && ((warmStandby && !warmActivated) || plugins.ready);
+    return {
+      ready,
+      standby: !warmActivated,
+      activated: warmActivated,
+      quiesced: warmQuiesced,
+      fatal: plugins.fatal,
+      ...(plugins.error ? { error: plugins.error } : {}),
+      pid: process.pid,
+      ...(activeHandoverEpoch !== null ? { handoverEpoch: activeHandoverEpoch } : {}),
+      ...(activeCandidateId !== null ? { candidateId: activeCandidateId } : {}),
+      ...(quiescedHandoverEpoch !== null ? { quiescedHandoverEpoch } : {}),
+      ...(quiescedCandidateId !== null ? { quiescedCandidateId } : {}),
+      plugins,
+    };
+  };
+
+  const waitForWarmStatus = async (timeoutMs: number, signal?: AbortSignal) => {
+    const deadlineMs = Date.now() + timeoutMs;
+    if (activateLiveFn === null && !stopping && !signal?.aborted) {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await Promise.race([
+        wsServerReady,
+        new Promise<void>((resolve) => {
+          const onAbort = () => resolve();
+          signal?.addEventListener("abort", onAbort, { once: true });
+          timer = setTimeout(
+            () => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve();
+            },
+            Math.max(0, deadlineMs - Date.now()),
+          );
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
+    if ((!warmStandby || warmActivated) && !stopping && !signal?.aborted) {
+      const remaining = Math.max(0, deadlineMs - Date.now());
+      await pluginRuntime.waitForWarmReady({ timeoutMs: remaining, signal });
+    }
+    return getWarmStatus();
+  };
+
+  const notifyWarmReadyEndpoint = (
+    endpoint: string,
+    token: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> =>
+    new Promise((resolve) => {
+      const connectOpts = (() => {
+        if (process.platform === "win32" || !endpoint.startsWith("/")) {
+          const colon = endpoint.lastIndexOf(":");
+          const port = colon > 0 ? Number(endpoint.slice(colon + 1)) : Number.NaN;
+          if (Number.isInteger(port) && port > 0 && port <= 65535) {
+            const host = endpoint.slice(0, colon).replace(/^\[|\]$/g, "") || "127.0.0.1";
+            return { host, port };
+          }
+        }
+        return { path: endpoint };
+      })();
+      const socket = createConnection(connectOpts);
+      const done = () => {
+        socket.removeAllListeners();
+        resolve();
+      };
+      socket.once("error", (err) => {
+        logger.debug({ err, endpoint }, "Single-shot warm-readiness notification skipped");
+        done();
+      });
+      socket.once("close", done);
+      socket.once("connect", () => {
+        const line = `${JSON.stringify({ token, ...payload })}\n`;
+        socket.end(line);
+      });
+      socket.setTimeout(5000, () => {
+        socket.destroy();
+        done();
+      });
+    });
+
+  const activationResponse = () => ({
+    activated: true,
+    pid: process.pid,
+    listen: boundListenTarget ? formatListenTarget(boundListenTarget) : null,
+    serverId,
+    ...(ownerListener?.endpoint ? { ownerEndpoint: ownerListener.endpoint } : {}),
+    ...(activeHandoverEpoch !== null ? { handoverEpoch: activeHandoverEpoch } : {}),
+    ...(activeCandidateId !== null ? { candidateId: activeCandidateId } : {}),
+    ...(activePredecessorCas !== null
+      ? { predecessorCasVersion: activePredecessorCas, casVersion: activePredecessorCas + 1 }
+      : {}),
+  });
+
+  type HandoverTuple = {
+    handoverEpoch: number;
+    candidateId: string;
+    predecessorCasVersion: number;
+  };
+
+  async function activateLive(startLiveServices: () => Promise<void>) {
+    await startLiveServices();
+    await config.onWarmActivated?.();
+    warmActivated = true;
+    return activationResponse();
+  }
+
+  const requireCommittedOwnership = async (
+    options?: Partial<HandoverTuple>,
+  ): Promise<HandoverTuple> => {
+    const { handoverEpoch, candidateId, predecessorCasVersion } = options ?? {};
+    if (
+      handoverEpoch === undefined ||
+      !Number.isSafeInteger(handoverEpoch) ||
+      handoverEpoch <= 0 ||
+      !candidateId ||
+      !/^[a-zA-Z0-9._-]{1,128}$/.test(candidateId) ||
+      predecessorCasVersion === undefined ||
+      !Number.isSafeInteger(predecessorCasVersion + 1) ||
+      predecessorCasVersion < 0
+    ) {
+      throw Object.assign(new Error("Activation requires a complete handover ownership tuple"), {
+        statusCode: 409,
+      });
+    }
+
+    let receipt: Record<string, unknown> | null;
+    try {
+      receipt = JSON.parse(
+        await readFile(path.join(config.paseoHome, "handover-commit.json"), "utf8"),
+      );
+    } catch (cause) {
+      throw Object.assign(new Error("Cannot read durable handover ownership receipt", { cause }), {
+        statusCode: 409,
+      });
+    }
+    if (receipt?.status === "aborted") {
+      throw Object.assign(new Error("Durable handover receipt was aborted"), { statusCode: 409 });
+    }
+    if (
+      receipt?.status !== "committed" ||
+      receipt.handoverEpoch !== handoverEpoch ||
+      receipt.candidateId !== candidateId ||
+      receipt.predecessorCasVersion !== predecessorCasVersion ||
+      receipt.casVersion !== predecessorCasVersion + 1
+    ) {
+      throw Object.assign(new Error("Durable committed owner does not match activation tuple"), {
+        statusCode: 409,
+      });
+    }
+    return { handoverEpoch, candidateId, predecessorCasVersion };
+  };
+
+  const activate = async (options?: Partial<HandoverTuple>) => {
+    if (!warmStandby) return activationResponse();
+
+    const { handoverEpoch, candidateId, predecessorCasVersion } =
+      await requireCommittedOwnership(options);
+    if (
+      activeCandidateId !== null &&
+      (activeCandidateId !== candidateId ||
+        activeHandoverEpoch !== handoverEpoch ||
+        activePredecessorCas !== predecessorCasVersion)
+    ) {
+      throw Object.assign(new Error("Activation tuple conflicts with the running owner"), {
+        statusCode: 409,
+      });
+    }
+    if (!activateLiveFn || stopping || warmQuiescePromise) {
+      throw new Error("Warm-standby daemon is unavailable for activation");
+    }
+    activeHandoverEpoch = handoverEpoch;
+    activeCandidateId = candidateId;
+    activePredecessorCas = predecessorCasVersion;
+    warmActivationPromise ??= activateLive(activateLiveFn);
+    return await warmActivationPromise;
+  };
+
+  app.get("/api/internal/warm-status", (req, res) => {
+    if (!verifyHandoverRequest(req, res)) return;
+    const status = getWarmStatus();
+    res.status(status.fatal ? 503 : 200).json(status);
+  });
+
+  app.get("/api/internal/warm-ready", (req, res) => {
+    if (!verifyHandoverRequest(req, res)) return;
+    const rawTimeout = Number(req.query.timeoutMs);
+    const timeoutMs =
+      Number.isFinite(rawTimeout) && rawTimeout >= 0
+        ? Math.min(rawTimeout, 600_000)
+        : 60_000;
+    const controller = new AbortController();
+    req.once("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+    void waitForWarmStatus(timeoutMs, controller.signal).then(
+      (status) => {
+        if (res.writableEnded) return;
+        let code = 408;
+        if (status.fatal) code = 503;
+        else if (status.ready) code = 200;
+        res.status(code).json(status);
+      },
+      (err: unknown) => {
+        if (res.writableEnded) return;
+        const message = err instanceof Error ? err.message : String(err);
+        res.status(500).json({ ready: false, fatal: true, error: message });
+      },
+    );
+  });
+
+  app.post("/api/internal/warm-activate", express.json({ limit: "16kb" }), (req, res) => {
+    if (!verifyHandoverRequest(req, res)) return;
+    const parsedFence = parseHandoverFence(req);
+    if (!parsedFence.ok) {
+      res.status(400).json({ activated: false, error: parsedFence.error });
+      return;
+    }
+    void activate({
+      handoverEpoch: parsedFence.epoch,
+      candidateId: parsedFence.candidateId,
+      predecessorCasVersion: parsedFence.predecessorCasVersion,
+    }).then(
+      (result) => {
+        res.status(200).json(result);
+      },
+      (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        const statusCode =
+          typeof err === "object" && err !== null && "statusCode" in err
+            ? Number((err as { statusCode?: unknown }).statusCode)
+            : 500;
+        logger.error({ err }, "Warm handover activation failed");
+        res.status(statusCode === 409 ? 409 : 500).json({ activated: false, error: message });
+      },
+    );
+  });
+
+  app.post("/api/internal/warm-quiesce", express.json({ limit: "16kb" }), (req, res) => {
+    if (!verifyHandoverRequest(req, res)) return;
+    const parsedFence = parseHandoverFence(req);
+    if (!parsedFence.ok) {
+      res.status(400).json({ quiesced: false, untouched: true, error: parsedFence.error });
+      return;
+    }
+    if (
+      parsedFence.epoch !== undefined &&
+      activeHandoverEpoch !== null &&
+      parsedFence.epoch <= activeHandoverEpoch
+    ) {
+      res.status(409).json({
+        quiesced: false,
+        untouched: true,
+        error: `Stale handoverEpoch ${parsedFence.epoch} (active epoch is ${activeHandoverEpoch})`,
+        handoverEpoch: activeHandoverEpoch,
+      });
+      return;
+    }
+    void quiesceForHandover({
+      handoverEpoch: parsedFence.epoch,
+      candidateId: parsedFence.candidateId,
+      predecessorCasVersion: parsedFence.predecessorCasVersion,
+    }).then(
+      (result) => {
+        res.status(200).json(result);
+      },
+      (err: unknown) => {
+        const message = err instanceof Error ? err.message : String(err);
+        logger.error({ err }, "Warm handover quiesce failed");
+        res.status(500).json({ quiesced: false, error: message });
+      },
+    );
   });
 
   // Serve the bundled browser web UI when enabled. Mounted after host/CORS
@@ -1322,6 +1939,7 @@ async function assemblePaseoDaemon({
   const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   connectWorkspaceGitToRuntimeStore(workspaceGitService, workspaceRuntimeStore);
   workspaceRegistry.subscribeToMutations(async (mutation) => {
+    eventBridge.onWorkspaceMutation(mutation);
     if (mutation.kind === "remove" && mutation.workspace) {
       const cwd = path.resolve(mutation.workspace.cwd);
       const workspaceIds = await registeredWorkspaceIdsOnCheckout(workspaceRegistry, cwd);
@@ -1393,6 +2011,7 @@ async function assemblePaseoDaemon({
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
     workspaceSandbox,
+    agentIsolation,
     clients: initialAgentManagerState.clients,
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
@@ -1429,6 +2048,7 @@ async function assemblePaseoDaemon({
   });
   const runningAgentCwdById = new Map<string, string>();
   const unsubscribeRunningAgentInvalidation = agentManager.subscribe((event) => {
+    eventBridge.onAgentEvent(event);
     if (event.type === "agent_removed") {
       const previousCwd = runningAgentCwdById.get(event.agentId);
       runningAgentCwdById.delete(event.agentId);
@@ -1474,9 +2094,9 @@ async function assemblePaseoDaemon({
     pluginRuntime.observeUsage(agentId, observation),
   );
 
-  await agentStorage.initialize();
   const restartRecovery = createRestartRecovery({
     storage: agentStorage,
+    stateFile: path.join(config.paseoHome, "interrupted-sessions.json"),
     processes: {
       agentIds: () => agentProcesses.interruptedAgentIds(),
       takeOver: async (agentId) => {
@@ -1485,6 +2105,39 @@ async function assemblePaseoDaemon({
       },
       discard: (agentId) => agentProcesses.discard(agentId),
     },
+    summarizeSession: async (record) => {
+      if (!timeline) return null;
+      try {
+        const fetched = await timeline.fetch({ agentId: record.id }, { limit: 6 });
+        let lastTurnSummary: string | null = null;
+        let hadActiveGoal = false;
+        for (let i = fetched.rows.length - 1; i >= 0; i -= 1) {
+          const item = fetched.rows[i]?.item;
+          if (!item) continue;
+          if (!lastTurnSummary) {
+            if (item.type === "user_message" || item.type === "assistant_message") {
+              if (typeof item.text === "string" && item.text.trim().length > 0) {
+                lastTurnSummary = item.text;
+              }
+            } else if (item.type === "tool_call" && typeof item.name === "string") {
+              lastTurnSummary = `Tool: ${item.name}`;
+            }
+          }
+          if (item.type === "assistant_message" || item.type === "user_message") {
+            const text = typeof item.text === "string" ? item.text : "";
+            if (text.includes("/goal ") && !text.includes("/goal clear") && !text.includes("/goal pause")) {
+              hadActiveGoal = true;
+            }
+          }
+        }
+        return { lastTurnSummary, hadActiveGoal };
+      } catch {
+        return null;
+      }
+    },
+    onInterruptedChanged: (batch) => {
+      wsServer?.publishInterruptedSessionsChanged(batch);
+    },
     dispatch: createResumeDispatch({
       agentManager,
       agentStorage,
@@ -1492,44 +2145,47 @@ async function assemblePaseoDaemon({
       logger,
     }),
     report: (agentId, err) => logger.error({ agentId, err }, "Agent restart recovery failed"),
-    settings: () => ({
-      enabled: daemonConfigStore.get().resumeOnStartup === true,
-      prompt: daemonConfigStore.get().resumePrompt ?? "Resume working.",
-    }),
+    settings: () => {
+      const cfg = daemonConfigStore.get();
+      const configuredPrompt = cfg.resumePrompt ?? "Resume working.";
+      return {
+        mode: cfg.resumeOnStartup,
+        prompt: configuredPrompt,
+        resolvePrompt:
+          configuredPrompt !== "Resume working."
+            ? configuredPrompt
+            : DEFAULT_RESOLVE_INTERRUPTED_PROMPT,
+      };
+    },
     eligible: async (record) =>
       !record.workspaceId || !(await workspaceRegistry?.get(record.workspaceId))?.archivedAt,
+    isFrozen: async (record) => {
+      if (!/^[a-zA-Z0-9_-]{1,128}$/.test(record.id)) return false;
+      const manifestPath = path.join(
+        config.paseoHome,
+        "plugin-data",
+        "agent-freeze",
+        "checkpoints",
+        record.id,
+        "manifest.json",
+      );
+      try {
+        const raw = await readFile(manifestPath, "utf8");
+        const parsed = JSON.parse(raw) as { agentId?: unknown; status?: unknown } | null;
+        if (
+          parsed?.agentId !== record.id ||
+          !["frozen", "checkpointed", "preparing"].includes(String(parsed.status))
+        ) {
+          throw new Error("Unknown freeze checkpoint manifest");
+        }
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw err;
+      }
+    },
   });
   agentManager.setPendingResumes(restartRecovery);
-  await agentManager.reconcileArchivedParentChildren();
-  await restartRecovery.prepareStartup();
-  logger.info({ elapsed: elapsed() }, "Agent storage initialized");
-  await bootstrapWorkspaceRegistries({
-    serverId,
-    paseoHome: config.paseoHome,
-    agentStorage,
-    projectRegistry,
-    workspaceRegistry,
-    workspaceGitService,
-    logger,
-  });
-  await cleanupPendingWorktreeCreations({
-    paseoHome: config.paseoHome,
-    isRegisteredWorktree: async (worktreePath) => {
-      if (!workspaceRegistry) return false;
-      const matches = createRealpathAwarePathMatcher(worktreePath);
-      const workspaces = await workspaceRegistry.listAll();
-      return workspaces.some(
-        (workspace) =>
-          matches(workspace.cwd) ||
-          Boolean(workspace.worktreeRoot && matches(workspace.worktreeRoot)),
-      );
-    },
-    logger,
-  }).catch((error) => {
-    logger.warn({ err: error }, "Failed to clean up pending worktree creations at startup");
-  });
-  await workspaceLabelService.initialize();
-  logger.info({ elapsed: elapsed() }, "Workspace registries bootstrapped");
   const teardownArchivedWorkspaceRuntime = (workspaceId: string): void => {
     void closeWorkspaceServiceTunnels(tunnelManager, workspaceId);
     scriptRuntimeStore.removeForWorkspace(workspaceId);
@@ -1555,18 +2211,78 @@ async function assemblePaseoDaemon({
   // Its pass runs Git in project directories and writes the registries, so both teardown paths
   // wait for it before they close the database and hand those directories back.
   let reconciliationDisposal: Promise<void> | null = null;
-  const disposeWorkspaceReconciliation = () =>
+  const stopWorkspaceReconciliation = () =>
     (reconciliationDisposal ??= withTimeout({
       promise: workspaceReconciliation.dispose(),
       timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
       label: "finish workspace reconciliation",
-    }).catch((error) =>
+    }));
+  const disposeWorkspaceReconciliation = () =>
+    stopWorkspaceReconciliation().catch((error) =>
       logger.warn({ err: error }, "Workspace reconciliation did not finish before shutdown"),
-    ));
-  await workspaceReconciliation.start();
-  void workspaceReconciliation.reconcileNow().catch((error) => {
-    logger.warn({ err: error }, "Initial workspace reconciliation failed");
-  });
+    );
+
+  // All storage migrations, restart-recovery queueing, workspace registry writes, and
+  // worktree/Git reconciliation run here. In warm-standby mode this entire block stays
+  // frozen until activation receives the fenced owner-swap commit after the old daemon flushes.
+  const initializeLiveStorageAndRecovery = async (options: { reloadCaches: boolean }) => {
+    await agentStorage.initialize();
+    if (options.reloadCaches) {
+      await Promise.all([
+        agentStorage.reloadActiveFromDatabase(),
+        workspaceRegistry?.reloadActiveFromDatabase() ?? Promise.resolve(),
+        projectRegistry.reloadFromStorage(),
+      ]);
+      await collectAndReconcileAgentProcesses();
+    }
+    await agentManager.reconcileArchivedParentChildren();
+    await restartRecovery.prepareStartup();
+    const initialInterrupted = agentProcesses.interruptedAgentIds();
+    if (initialInterrupted.length > 0) {
+      eventBridge.onDaemonInterruptedChanged({ interruptedAgentIds: initialInterrupted });
+    }
+    logger.info({ elapsed: elapsed() }, "Agent storage initialized");
+    await bootstrapWorkspaceRegistries({
+      serverId,
+      paseoHome: config.paseoHome,
+      agentStorage,
+      projectRegistry,
+      workspaceRegistry,
+      workspaceGitService,
+      logger,
+    });
+    await cleanupPendingWorktreeCreations({
+      paseoHome: config.paseoHome,
+      isRegisteredWorktree: async (worktreePath) => {
+        if (!workspaceRegistry) return false;
+        const matches = createRealpathAwarePathMatcher(worktreePath);
+        const workspaces = await workspaceRegistry.listAll();
+        return workspaces.some(
+          (workspace) =>
+            matches(workspace.cwd) ||
+            Boolean(workspace.worktreeRoot && matches(workspace.worktreeRoot)),
+        );
+      },
+      logger,
+    }).catch((error) => {
+      logger.warn({ err: error }, "Failed to clean up pending worktree creations at startup");
+    });
+    await workspaceLabelService.initialize();
+    logger.info({ elapsed: elapsed() }, "Workspace registries bootstrapped");
+    await workspaceReconciliation.start();
+    void workspaceReconciliation.reconcileNow().catch((error) => {
+      logger.warn({ err: error }, "Initial workspace reconciliation failed");
+    });
+  };
+
+  if (!warmStandby) {
+    await initializeLiveStorageAndRecovery({ reloadCaches: false });
+  } else {
+    logger.info(
+      { elapsed: elapsed() },
+      "Warm-standby boot freezing storage writes, restart recovery, and workspace reconciliation until activation",
+    );
+  }
   const checkoutDiffManager = new CheckoutDiffManager({
     logger,
     paseoHome: config.paseoHome,
@@ -2025,6 +2741,7 @@ async function assemblePaseoDaemon({
   });
 
   agentManager.setAgentArchivedCallback(async (agentId, context) => {
+    eventBridge.onAgentArchived(agentId);
     wsServer?.agentQueue.evict({ agentId });
     wsServer?.evictAgentNotificationState(agentId);
     await agentSubscriptions
@@ -2051,13 +2768,20 @@ async function assemblePaseoDaemon({
     }
   });
   logger.info({ elapsed: elapsed() }, "Schedule service recovered");
-  logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
-  // Startup loads persisted agent history once before restoring the registry.
-  const persistedRecordCount = await agentStorage.countAll();
-  logger.info(
-    { elapsed: elapsed() },
-    `Agent registry loaded (${persistedRecordCount} record${persistedRecordCount === 1 ? "" : "s"}); agents will initialize on demand`,
-  );
+  if (!warmStandby) {
+    logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
+    // Startup loads persisted agent history once before restoring the registry.
+    const persistedRecordCount = await agentStorage.countAll();
+    logger.info(
+      { elapsed: elapsed() },
+      `Agent registry loaded (${persistedRecordCount} record${persistedRecordCount === 1 ? "" : "s"}); agents will initialize on demand`,
+    );
+  } else {
+    logger.info(
+      { elapsed: elapsed() },
+      "Warm-standby daemon deferring persisted agent registry load until activation",
+    );
+  }
   logger.info(
     "Voice mode configured for agent-scoped resume flow (no dedicated voice assistant provider)",
   );
@@ -2495,6 +3219,7 @@ async function assemblePaseoDaemon({
   logger.info({ elapsed: elapsed() }, "Bootstrap complete, ready to start listening");
 
   let stopping = false;
+  let scheduledStartup: Promise<void> | undefined;
 
   const start = async () => {
     let mainStarted = false;
@@ -2512,22 +3237,28 @@ async function assemblePaseoDaemon({
       const startOwner = dependencies.startOwnerListener ?? startOwnerListener;
       const ownerIsSoleListener =
         listenTarget.type === "socket" && isUnixOwnerEndpoint(config.paseoHome, listenTarget.path);
-      try {
-        ownerListener = await startOwner(config.paseoHome, httpServer);
-      } catch (error) {
-        if (ownerIsSoleListener) {
-          throw error;
+      const bindOwnerListener = async () => {
+        if (ownerListener) return;
+        try {
+          ownerListener = await startOwner(config.paseoHome, httpServer);
+        } catch (error) {
+          if (ownerIsSoleListener) {
+            throw error;
+          }
+          logger.warn(
+            { err: error },
+            "Failed to start local owner IPC listener; continuing without local owner IPC",
+          );
+          ownerListener = null;
         }
-        logger.warn(
-          { err: error },
-          "Failed to start local owner IPC listener; continuing without local owner IPC",
-        );
-        ownerListener = null;
-      }
-      if (!ownerListener && ownerIsSoleListener) {
-        throw new Error(
-          "Local owner IPC listener is unavailable and no network listener is configured",
-        );
+        if (!ownerListener && ownerIsSoleListener) {
+          throw new Error(
+            "Local owner IPC listener is unavailable and no network listener is configured",
+          );
+        }
+      };
+      if (!warmStandby) {
+        await bindOwnerListener();
       }
 
       const sharedEndpoint =
@@ -2638,10 +3369,15 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                deferLocalListeners: warmStandby,
                 workspaceFileObserver,
                 projectConfigStore,
                 workspaceSandbox,
+                eventBus,
+                eventBridge,
+                agentIsolation,
                 database,
+                restartRecovery,
               },
               workspaceAutoName,
               workspaceRuntimeStore,
@@ -2699,13 +3435,14 @@ async function assemblePaseoDaemon({
               workspaceArchiveFactory,
               projectIconStore,
             );
-            await wsServer.initializeReceiptStores();
-            pluginRuntime.bindPaseoSessionHost(wsServer);
-            const [pluginStartResult] = await Promise.allSettled([pluginRuntime.start()]);
-            if (pluginStartResult.status === "rejected") {
-              throw pluginStartResult.reason;
+            if (!warmStandby) {
+              await wsServer.initializeReceiptStores();
             }
-            const pendingPluginStarts = pluginRuntime.pendingStarts;
+            pluginRuntime.bindPaseoSessionHost(wsServer);
+            const startPlugins = async () => {
+              await pluginRuntime.start();
+            };
+            if (!warmStandby) await startPlugins();
             // Scheduled runs recover after takeover so kept agents are preserved, then start.
             const startSchedules = async () => {
               await scheduleService.recover();
@@ -2716,54 +3453,106 @@ async function assemblePaseoDaemon({
               wsServer?.evictAgentNotificationState(agentId),
             );
             // Queues are restored before anything can prompt an agent or observe it as finished.
-            await wsServer.agentMessages.start({
-              waitForResume: (agentId) =>
-                restartRecovery.waitForResume(agentId, new AbortController().signal),
-            });
-            if (pendingPluginStarts) {
-              void (async () => {
-                await pendingPluginStarts;
-                if (stopping) return;
+            if (!warmStandby) {
+              await wsServer.agentMessages.start({
+                waitForResume: (agentId) =>
+                  restartRecovery.waitForResume(agentId, new AbortController().signal),
+              });
+            }
+
+            const startLiveServices = async () => {
+              if (warmStandby) {
+                // Reload caches strictly after the old daemon's final flush, then rebuild
+                // restart-recovery pending sets and run deferred storage/workspace init.
+                await initializeLiveStorageAndRecovery({ reloadCaches: true });
+                void orchestrationSkills.autoUpdate().catch((error) => {
+                  logger.error(
+                    { err: error },
+                    "Failed to maintain orchestration skills on warm activation",
+                  );
+                });
+                await wsServer!.initializeReceiptStores();
+                await wsServer!.agentMessages.start({
+                  waitForResume: (agentId) =>
+                    restartRecovery.waitForResume(agentId, new AbortController().signal),
+                });
+                await startPlugins();
+                await bindOwnerListener();
+                wsServer?.startLocalListeners();
+              }
+              const pendingPluginStarts = pluginRuntime.pendingStarts;
+              if (pendingPluginStarts) {
+                scheduledStartup = (async () => {
+                  await pendingPluginStarts;
+                  if (stopping || warmQuiescePromise) return;
+                  restartRecovery.resumePending();
+                  await startSchedules();
+                })();
+                void scheduledStartup.catch((error) => {
+                  logger.error({ err: error }, "Failed to start schedules after plugins");
+                });
+              } else {
                 restartRecovery.resumePending();
                 await startSchedules();
-              })().catch((error) => {
-                logger.error({ err: error }, "Failed to start schedules after plugins");
+              }
+              // Restore PR watches before subscriptions evaluate whether targets have settled.
+              await changeRequestWatches.start();
+              await agentSubscriptions.start();
+              await mcpServer.start().catch((error) => {
+                logger.error({ err: error }, "MCP Server failed to start");
               });
-            } else {
-              restartRecovery.resumePending();
-              await startSchedules();
-            }
-            // Restore PR watches before subscriptions evaluate whether targets have settled.
-            await changeRequestWatches.start();
-            await agentSubscriptions.start();
-            await mcpServer.start().catch((error) => {
-              logger.error({ err: error }, "MCP Server failed to start");
-            });
-            await listeners.apply(config.listen);
-            wsServer.beginAcceptingConnections();
-            relayRuntime.start();
-            await hubRelationships.start();
+              await listeners.apply(config.listen);
+              wsServer?.beginAcceptingConnections();
+              relayRuntime.start();
+              await hubRelationships.start();
 
-            if (config.lanPairingEnabled) {
-              lanServices = await startLanPairing({
-                env: process.env,
-                paseoHome: config.paseoHome,
-                serverId,
-                daemonKeyPair: daemonKeyPair.keyPair,
-                daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
-                getLabel: () => getHostName(),
-                getMachineKind: () => getCachedHostMachineKind(),
-                version: daemonVersion,
-                accessService,
-                connectedHosts: wsServer.getConnectedHosts(),
-                relayControl,
-                appBaseUrl,
-                attachLanSocket: async (ws, metadata) => {
-                  await wsServer?.attachExternalSocket(ws, metadata);
-                },
-                logger,
-              });
-              if (lanServices) wsServer.setLanRuntime(lanServices);
+              if (config.lanPairingEnabled) {
+                lanServices = await startLanPairing({
+                  env: process.env,
+                  paseoHome: config.paseoHome,
+                  serverId,
+                  daemonKeyPair: daemonKeyPair.keyPair,
+                  daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
+                  getLabel: () => getHostName(),
+                  getMachineKind: () => getCachedHostMachineKind(),
+                  version: daemonVersion,
+                  accessService,
+                  connectedHosts: wsServer!.getConnectedHosts(),
+                  relayControl,
+                  appBaseUrl,
+                  attachLanSocket: async (ws, metadata) => {
+                    await wsServer?.attachExternalSocket(ws, metadata);
+                  },
+                  logger,
+                });
+                if (lanServices) wsServer?.setLanRuntime(lanServices);
+              }
+              if (warmStandby) {
+                speechService.start();
+                scriptHealthMonitor.start();
+                daemonConfigStore.startWatching();
+              }
+            };
+
+            activateLiveFn = startLiveServices;
+            resolveWsServerReady();
+            if (!warmStandby) {
+              coldLiveStartup = startLiveServices();
+              await coldLiveStartup;
+            } else {
+              logger.info(
+                { elapsed: elapsed() },
+                "Warm-standby daemon initialized; awaiting handover activation",
+              );
+              if (warmReadyEndpoint && handoverToken) {
+                void waitForWarmStatus(600_000)
+                  .then((status) =>
+                    notifyWarmReadyEndpoint(warmReadyEndpoint, handoverToken, status),
+                  )
+                  .catch((err) => {
+                    logger.debug({ err }, "Warm-standby readiness notification failed");
+                  });
+              }
             }
           };
 
@@ -2785,10 +3574,14 @@ async function assemblePaseoDaemon({
 
       // Start speech service after listening so synchronous Sherpa native
       // model loading doesn't block the server from accepting connections.
-      speechService.start();
-      scriptHealthMonitor.start();
+      if (!warmStandby) {
+        speechService.start();
+        scriptHealthMonitor.start();
+        daemonConfigStore.startWatching();
+      }
     } catch (error) {
       stopping = true;
+      resolveWsServerReady();
       // First, as in stop(): the resumes not yet started stay owed to the next start.
       restartRecovery.close();
       await disposeWorkspaceReconciliation();
@@ -2833,13 +3626,147 @@ async function assemblePaseoDaemon({
     }
   };
 
+  const quiesceForHandover = async (options?: {
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+  }): Promise<{
+    quiesced: boolean;
+    pid: number;
+    handoverEpoch?: number;
+    candidateId?: string;
+    predecessorCasVersion?: number;
+  }> => {
+    const requestedEpoch = options?.handoverEpoch;
+    const requestedCandidate = options?.candidateId;
+    const requestedPredCas = options?.predecessorCasVersion;
+    if (
+      requestedEpoch !== undefined &&
+      (!Number.isSafeInteger(requestedEpoch) || requestedEpoch <= 0)
+    ) {
+      throw new Error("Invalid handoverEpoch: expected a positive integer");
+    }
+    if (
+      requestedPredCas !== undefined &&
+      (!Number.isSafeInteger(requestedPredCas) || requestedPredCas < 0)
+    ) {
+      throw new Error("Invalid predecessorCasVersion: expected a non-negative integer");
+    }
+    if (warmQuiesced) {
+      if (requestedEpoch !== undefined) {
+        quiescedHandoverEpoch = requestedEpoch;
+      }
+      if (requestedCandidate !== undefined) {
+        quiescedCandidateId = requestedCandidate;
+      }
+      if (requestedPredCas !== undefined) {
+        quiescedPredecessorCas = requestedPredCas;
+      }
+      return {
+        quiesced: true,
+        pid: process.pid,
+        ...(quiescedHandoverEpoch !== null ? { handoverEpoch: quiescedHandoverEpoch } : {}),
+        ...(quiescedCandidateId !== null ? { candidateId: quiescedCandidateId } : {}),
+        ...(quiescedPredecessorCas !== null
+          ? { predecessorCasVersion: quiescedPredecessorCas }
+          : {}),
+      };
+    }
+    if (!warmActivated || !activateLiveFn) {
+      throw new Error("Daemon has not started its live services");
+    }
+    warmQuiescePromise ??= (async () => {
+      await coldLiveStartup;
+      restartRecovery.close();
+      scriptHealthMonitor.stop();
+      const barriers = [
+        ["configuration watcher", () => daemonConfigStore.stopWatching()],
+        ["workspace reconciliation", stopWorkspaceReconciliation],
+        [
+          "client sessions",
+          () =>
+            wsServer?.broadcastHandoverAndPrepareShutdown({
+              retryAfterMs: 0,
+              reason: "warm_handover",
+            }),
+        ],
+        ["MCP", () => mcpServer.stop()],
+        ["hub relationships", () => hubRelationships.stop()],
+        ["change request watches", () => changeRequestWatches.close()],
+        ["agent subscriptions", () => agentSubscriptions.close()],
+        ["relay", () => relayRuntime.stop()],
+        ["extra listeners", () => listeners.stop()],
+        ["internal agent listener", () => loopbackAgentEndpoint?.stop()],
+        ["LAN discovery", () => lanServices?.discovery.stop()],
+        ["LAN pairing", () => lanServices?.pairing.stop()],
+        [
+          "schedules",
+          async () => {
+            await scheduledStartup;
+            await scheduleService.stop({ drain: true });
+          },
+        ],
+      ] as const;
+      const outcomes = await Promise.allSettled(barriers.map(async ([, stop]) => stop()));
+      const failures = outcomes.flatMap((outcome, index) =>
+        outcome.status === "rejected" ? [`${barriers[index]![0]}: ${String(outcome.reason)}`] : [],
+      );
+      if (failures.length > 0) throw new Error(failures.join("; "));
+      lanServices = null;
+      await wsServer?.agentMessages.close();
+      agentManager.prepareForShutdown();
+      await restartRecovery.captureRunningAgents();
+      if (process.platform !== "win32") {
+        const preservedAgentIds = agentProcesses.handoverEligibleAgentIds();
+        if (preservedAgentIds.size > 0) {
+          await agentManager.detachAgentsForHandover(preservedAgentIds);
+          await agentStorage.flush();
+          await agentProcesses.detachForHandover(preservedAgentIds);
+        }
+      }
+      await closeAllAgents(logger, agentManager, { strict: true });
+      await agentManager.flushForShutdown();
+      await pluginRuntime.drainEvents();
+      await pluginRuntime.stopAllPlugins();
+      await agentStorage.flush();
+      database.flush();
+      await terminalManager.detach();
+      await ownerListener?.close();
+      ownerListener = null;
+      if (requestedEpoch !== undefined) {
+        quiescedHandoverEpoch = requestedEpoch;
+      }
+      if (requestedCandidate !== undefined) {
+        quiescedCandidateId = requestedCandidate;
+      }
+      if (requestedPredCas !== undefined) {
+        quiescedPredecessorCas = requestedPredCas;
+      }
+      config.onWarmQuiesced?.();
+      warmQuiesced = true;
+      return {
+        quiesced: true,
+        pid: process.pid,
+        ...(quiescedHandoverEpoch !== null ? { handoverEpoch: quiescedHandoverEpoch } : {}),
+        ...(quiescedCandidateId !== null ? { candidateId: quiescedCandidateId } : {}),
+        ...(quiescedPredecessorCas !== null
+          ? { predecessorCasVersion: quiescedPredecessorCas }
+          : {}),
+      };
+    })();
+    return await warmQuiescePromise;
+  };
+
   const stop = async (options?: { keepTerminals?: boolean; keepAgents?: boolean }) => {
     stopping = true;
     try {
+      await daemonConfigStore.stopWatching();
       // First, so nothing below starts another resume or releases messages waiting for one.
       restartRecovery.close();
-      const keepTerminals = options?.keepTerminals === true;
-      const keepAgents = options?.keepAgents === true && process.platform !== "win32";
+      const keepTerminals = options?.keepTerminals === true || warmQuiesced || !warmActivated;
+      const keepAgents =
+        (options?.keepAgents === true || warmQuiesced || !warmActivated) &&
+        process.platform !== "win32";
       let terminalShutdownError: unknown = null;
       agentMcpTokens.clear();
       // Stop tracking plugin provider registrations before anything tears plugins
@@ -2876,9 +3803,11 @@ async function assemblePaseoDaemon({
         logger.warn({ err: error }, "Agent message dispatches did not finish before shutdown"),
       );
       agentManager.prepareForShutdown();
-      await restartRecovery.captureRunningAgents();
+      if (warmActivated && !warmQuiesced) {
+        await restartRecovery.captureRunningAgents();
+      }
       let preservedServerPids: Set<number> | undefined;
-      if (keepAgents) {
+      if (warmActivated && keepAgents) {
         const preservedAgentIds = agentProcesses.handoverEligibleAgentIds();
         if (preservedAgentIds.size > 0) {
           preservedServerPids = agentProcesses.preservedServerPids(preservedAgentIds);
@@ -2909,7 +3838,9 @@ async function assemblePaseoDaemon({
         shutdownFlushTimedOut = true;
         logger.warn({ err: error }, "Agent shutdown tasks did not finish before provider shutdown");
       });
-      await agentStorage.flush().catch(() => undefined);
+      if (warmActivated) {
+        await agentStorage.flush().catch(() => undefined);
+      }
       await agentProviderRuntime.shutdown(
         preservedServerPids && preservedServerPids.size > 0
           ? { keepServerPids: preservedServerPids }
@@ -2926,7 +3857,9 @@ async function assemblePaseoDaemon({
             "Agent shutdown tasks did not finish after provider shutdown",
           ),
         );
-        await agentStorage.flush().catch(() => undefined);
+        if (warmActivated) {
+          await agentStorage.flush().catch(() => undefined);
+        }
       }
       await withTimeout({
         promise: tunnelManager.closeAll(),
@@ -2948,6 +3881,7 @@ async function assemblePaseoDaemon({
         logger.error({ err: error }, "Terminal shutdown failed");
       }
       await speechService.stop();
+      await agentIsolation.shutdown().catch(() => undefined);
       await scheduleService.stop().catch(() => undefined);
       if (lanServices) {
         await lanServices.discovery.stop().catch(() => undefined);
@@ -3008,6 +3942,10 @@ async function assemblePaseoDaemon({
     getListenTarget: () => boundListenTarget,
     getOwnerEndpoint: () => ownerListener?.endpoint,
     getServerId: () => serverId,
+    isStandby: () => !warmActivated,
+    getWarmStatus,
+    activate,
+    quiesceForHandover,
   };
 }
 
@@ -3019,7 +3957,11 @@ async function assemblePaseoDaemon({
  */
 const AGENT_CLOSE_TIMEOUT_MS = 5_000;
 
-async function closeAllAgents(logger: Logger, agentManager: AgentManager): Promise<void> {
+async function closeAllAgents(
+  logger: Logger,
+  agentManager: AgentManager,
+  options?: { strict?: boolean },
+): Promise<void> {
   const agents = agentManager.listAgents({ includeInternal: true });
   await Promise.all(
     agents.map(async (agent) => {
@@ -3030,6 +3972,7 @@ async function closeAllAgents(logger: Logger, agentManager: AgentManager): Promi
           label: `close agent ${agent.id}`,
         });
       } catch (err) {
+        if (options?.strict) throw err;
         logger.error({ err, agentId: agent.id }, "Failed to close agent");
       }
     }),

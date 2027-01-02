@@ -1087,6 +1087,19 @@ export class AgentStorage {
   }
 
   /**
+   * Refreshes the in-memory active agent cache from SQLite WAL. Used when a warm-standby daemon
+   * activates after the previous daemon quiesced and flushed writes made during warm-up.
+   */
+  async reloadActiveFromDatabase(): Promise<void> {
+    const table = await this.load();
+    this.active.clear();
+    this.activeIdsByWorkspace.clear();
+    for (const record of table.readActive()) {
+      this.cacheRecord(record);
+    }
+  }
+
+  /**
    * Called after a record is stored or removed, once the cache holds the change. Runs on every
    * write, including each snapshot of a streaming agent, so a listener must stay cheap. A
    * listener that throws is logged and does not fail the write.

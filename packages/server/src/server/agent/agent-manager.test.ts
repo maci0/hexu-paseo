@@ -8354,6 +8354,66 @@ test("setLabels merges and persists labels", async () => {
   });
 });
 
+test.each(["live", "closed"] as const)(
+  "repeated identical metadata patches skip writes and updates (%s)",
+  async (state) => {
+    const cwd = mkdtempSync(join(tmpdir(), "agent-metadata-noop-"));
+    const database = openDaemonDatabase({
+      path: ":memory:",
+      modules: [agentStorageSchema],
+      logger,
+    });
+    let writes = 0;
+    const storage = new AgentStorage(join(cwd, "agents"), logger, {
+      database: interceptDatabase(database, { beforeWrite: () => writes++ }),
+    });
+    const manager = new AgentManager({
+      clients: { codex: new TestAgentClient() },
+      registry: storage,
+      logger,
+    });
+    try {
+      const metadata = { nested: { first: true, second: [1, 2] }, data: "x".repeat(65_536) };
+      const { id } = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+        workspaceId: undefined,
+        metadata,
+      });
+      if (state === "closed") await manager.closeAgent(id);
+      await manager.flush();
+      const before = await storage.get(id);
+      const updates: AgentManagerEvent[] = [];
+      const unsubscribe = manager.subscribe((event) => updates.push(event), { replayState: false });
+      writes = 0;
+      try {
+        const patch = { nested: { second: [1, 2], first: true }, missing: null };
+        const startedAt = performance.now();
+        let result: unknown;
+        const iterations = 200;
+        for (let i = 0; i < iterations; i++) result = await manager.setMetadata(id, patch);
+        const elapsedMs = performance.now() - startedAt;
+        if (process.env.PASEO_METADATA_BENCHMARK) {
+          console.info(
+            `Metadata ${state}: ${(elapsedMs / iterations).toFixed(3)} ms/patch, ${writes} transactions`,
+          );
+        }
+        expect(result).toEqual(metadata);
+        expect(writes).toBe(0);
+        expect(updates).toEqual([]);
+        expect((await storage.get(id))?.updatedAt).toBe(before?.updatedAt);
+      } finally {
+        unsubscribe();
+      }
+    } finally {
+      try {
+        await manager.flushForShutdown();
+      } finally {
+        database.close();
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    }
+  },
+);
+
 test("reopening a closed agent keeps metadata saved while the loader was reading its record", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-metadata-reopen-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -8491,6 +8551,43 @@ test("detachAgent removes relationship lifecycle labels from a stored-only agent
   expect(result.live).toBe(false);
   expect(result.record.labels).toEqual({ role: "reviewer" });
   expect((await storage.get(child.id))?.labels).toEqual({ role: "reviewer" });
+});
+
+test("a workspace move that fails half way puts every agent back and removes the workspace", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-move-rollback-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const create = (title: string, labels?: Record<string, string>) =>
+    manager.createAgent({ provider: "codex", cwd: workdir, title }, undefined, {
+      workspaceId: "ws-old",
+      labels,
+    });
+  const parent = await create("Parent");
+  const child = await create("Child", { [PARENT_AGENT_ID_LABEL]: parent.id });
+  await create("Other");
+  const applySnapshot = storage.applySnapshot.bind(storage);
+  vi.spyOn(storage, "applySnapshot").mockImplementation(async (agent, options) => {
+    if (agent.id === child.id && agent.workspaceId === "ws-new") throw new Error("disk full");
+    await applySnapshot(agent, options);
+  });
+  const remove = vi.fn(async () => undefined);
+
+  await expect(
+    manager.moveAgentToNewWorkspace(parent.id, {
+      create: async () => ({ workspaceId: "ws-new" }),
+      remove,
+    }),
+  ).rejects.toThrow("disk full");
+
+  expect(remove).toHaveBeenCalledOnce();
+  for (const { id } of [parent, child]) {
+    expect(manager.getAgent(id)?.workspaceId).toBe("ws-old");
+    expect((await storage.get(id))?.workspaceId).toBe("ws-old");
+  }
 });
 
 test("archiveAgent does not cascade to a detached former child", async () => {

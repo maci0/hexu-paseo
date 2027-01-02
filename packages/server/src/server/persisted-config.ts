@@ -22,12 +22,32 @@ import {
   writePrivateFileAtomicSync,
 } from "./private-files.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "@getpaseo/protocol/agent-profile";
-import { DirectoryPluginSourceSchema, PluginIdSchema } from "@getpaseo/protocol/plugin-config";
+import {
+  DirectoryPluginSourceSchema,
+  LoopbackHttpGrantSchema,
+  PluginIdSchema,
+} from "@getpaseo/protocol/plugin-config";
 import { TerminalProfileSchema } from "@getpaseo/protocol/terminal-profile";
 import { parseRelayEndpointInput } from "@getpaseo/protocol/relay-endpoints";
 import { DaemonPermissionSchema } from "@getpaseo/protocol/daemon-permissions";
 import { PaseoServicePortAllocationSchema } from "@getpaseo/protocol/paseo-config-schema";
 import { WorkspaceSandboxPersistedConfigSchema } from "./workspace-sandbox/config.js";
+import { AgentIsolationPersistedConfigSchema } from "./agent/isolation/config.js";
+
+export const ResumeOnStartupModeSchema = z.enum(["off", "prompt", "auto"]);
+export type ResumeOnStartupMode = z.infer<typeof ResumeOnStartupModeSchema>;
+export const ResumeOnStartupValueSchema = z.union([z.boolean(), ResumeOnStartupModeSchema]);
+export type ResumeOnStartupValue = z.infer<typeof ResumeOnStartupValueSchema>;
+
+export function normalizeResumeOnStartup(
+  value: ResumeOnStartupValue | undefined,
+  defaultMode: ResumeOnStartupMode = "prompt",
+): ResumeOnStartupMode {
+  if (value === true || value === "auto") return "auto";
+  if (value === false || value === "off") return "off";
+  if (value === "prompt") return "prompt";
+  return defaultMode;
+}
 
 const RelayEndpointSchema = z.string().superRefine((value, context) => {
   const parsed = parseRelayEndpointInput(value);
@@ -37,8 +57,15 @@ const RelayEndpointSchema = z.string().superRefine((value, context) => {
 // config.json rejects unknown keys so a typo fails at load. The shapes it shares with the
 // protocol are wire schemas there, which ignore unknown keys, so tighten them here.
 const ConfigServicePortAllocationSchema = PaseoServicePortAllocationSchema.strict();
+const ConfigPluginCapabilitiesGrantSchema = z
+  .object({
+    loopbackHttp: z.union([z.boolean(), LoopbackHttpGrantSchema.strict()]).optional(),
+  })
+  .strict();
 const ConfigPluginSourceSchema = z.discriminatedUnion("source", [
-  DirectoryPluginSourceSchema.strict(),
+  DirectoryPluginSourceSchema.extend({
+    capabilities: ConfigPluginCapabilitiesGrantSchema.optional(),
+  }).strict(),
 ]);
 const ConfigAgentSkillSelectionSchema = z.discriminatedUnion("mode", [
   AgentSkillSelectionSchema.options[0].strict(),
@@ -465,6 +492,9 @@ export const PersistedConfigSchema = z
         workspaceSandbox: WorkspaceSandboxPersistedConfigSchema.optional().describe(
           "Per-workspace process containment and optional resource ceilings (Linux cgroup v2 / systemd, Windows Job Objects, macOS best-effort process groups).",
         ),
+        agentIsolation: AgentIsolationPersistedConfigSchema.optional().describe(
+          "Experimental per-agent OS isolation and loopback egress audit/policy proxy (off by default).",
+        ),
       })
       .strict()
       .transform(({ allowedHosts, ...daemon }) => {
@@ -489,7 +519,7 @@ export const PersistedConfigSchema = z
       .object({
         providers: z.preprocess(normalizeAgentProviders, ProviderOverridesSchema).optional(),
         idleRuntimeCleanup: z.boolean().optional(),
-        resumeOnStartup: z.boolean().optional(),
+        resumeOnStartup: ResumeOnStartupValueSchema.optional(),
         resumePrompt: z.string().optional(),
         shell: z
           .string()
@@ -684,6 +714,7 @@ export function loadPersistedConfig(paseoHome: string, logger?: LoggerLike): Per
 export async function loadPersistedConfigAsync(
   paseoHome: string,
   logger?: LoggerLike,
+  { initializeIfMissing = true } = {},
 ): Promise<PersistedConfig> {
   const log = getLogger(logger);
   const configPath = getConfigPath(paseoHome);
@@ -692,7 +723,7 @@ export async function loadPersistedConfigAsync(
   try {
     raw = await readFile(configPath, "utf-8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+    if (!initializeIfMissing || (error as NodeJS.ErrnoException).code !== "ENOENT") {
       throw new Error(
         `[Config] Failed to read ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },

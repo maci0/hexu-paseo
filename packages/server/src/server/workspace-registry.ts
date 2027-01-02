@@ -705,6 +705,18 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     return Array.from(this.cache.values());
   }
 
+  /**
+   * Reloads cached records from disk/SQLite. Used when a warm-standby daemon activates after
+   * the previous daemon quiesced and flushed concurrent mutations made during warm-up.
+   */
+  async reloadFromStorage(): Promise<void> {
+    this.loaded = false;
+    this.loading = null;
+    this.cache.clear();
+    this.activeIds.clear();
+    await this.load();
+  }
+
   async listActive(): Promise<TRecord[]> {
     const storage = this.coldStorage();
     if (storage) {

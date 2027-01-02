@@ -25,6 +25,16 @@ type WorkerLifecycleMessage =
       keepAgents: boolean;
     }
   | {
+      type: "paseo:standby";
+      listen: string;
+      serverId: string;
+    }
+  | {
+      type: "paseo:quiesced";
+      keepTerminals: boolean;
+      keepAgents: boolean;
+    }
+  | {
       type: "paseo:ready";
       listen: string;
       serverId: string;
@@ -129,6 +139,19 @@ function parseLifecycleMessage(msg: unknown): WorkerLifecycleMessage | null {
   const type = record.type;
   if (type === "paseo:ready") {
     return parseReadyLifecycleMessage(record);
+  }
+  if (type === "paseo:standby") {
+    const listen = nonEmptyString(record.listen);
+    const serverId = nonEmptyString(record.serverId);
+    if (!listen || !serverId) return null;
+    return { type: "paseo:standby", listen, serverId };
+  }
+  if (type === "paseo:quiesced") {
+    return {
+      type: "paseo:quiesced",
+      keepTerminals: record.keepTerminals === true,
+      keepAgents: record.keepAgents === true,
+    };
   }
   const reason = nonEmptyString(record.reason);
   if (type === "paseo:shutdown") {
@@ -251,6 +274,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   // force-kill path, so a hung kill restart still cleans up before the respawn.
   let pendingKeepTerminals = false;
   let pendingKeepAgents = false;
+  let handoverQuiesced = false;
+  let inStandby = workerEnv.HEXU_WARM_STANDBY === "1";
   let exiting = false;
   let lifecycleFailed = false;
   let publication = Promise.resolve();
@@ -451,8 +476,26 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         return;
       }
 
+      if (lifecycleMessage.type === "paseo:standby") {
+        inStandby = true;
+        writeLifecycleLog("Worker warmed in standby", { listen: lifecycleMessage.listen });
+        return;
+      }
+
+      if (lifecycleMessage.type === "paseo:quiesced") {
+        handoverQuiesced = true;
+        pendingKeepTerminals = pendingKeepTerminals || lifecycleMessage.keepTerminals;
+        pendingKeepAgents = pendingKeepAgents || lifecycleMessage.keepAgents;
+        writeLifecycleLog("Worker quiesced for warm handover", {
+          keepTerminals: pendingKeepTerminals,
+          keepAgents: pendingKeepAgents,
+        });
+        return;
+      }
+
       if (lifecycleMessage.type === "paseo:ready") {
         reachedReady = true;
+        inStandby = false;
         writeLifecycleLog("Worker ready", { listen: lifecycleMessage.listen });
         publication = publication
           .then(() =>
@@ -654,8 +697,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     }
     shuttingDown = true;
     restarting = false;
-    pendingKeepTerminals = shutdownOptions.keepTerminals === true;
-    pendingKeepAgents = shutdownOptions.keepAgents === true;
+    pendingKeepTerminals = shutdownOptions.keepTerminals === true || handoverQuiesced || inStandby;
+    pendingKeepAgents = shutdownOptions.keepAgents === true || handoverQuiesced || inStandby;
     writeLifecycleLog("Supervisor shutdown requested", {
       reason,
       keepTerminals: pendingKeepTerminals,

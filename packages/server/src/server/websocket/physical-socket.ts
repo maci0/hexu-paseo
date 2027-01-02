@@ -62,8 +62,15 @@ export async function sendBoundedPhysicalFrameAndWait(params: {
   frame: string | Uint8Array | ArrayBuffer;
   frameBytes?: number;
   onHighWater: () => void;
+  onWriteError?: (error: unknown) => void;
 }): Promise<boolean> {
-  const { socket, frame, frameBytes = outboundFrameByteLength(frame), onHighWater } = params;
+  const {
+    socket,
+    frame,
+    frameBytes = outboundFrameByteLength(frame),
+    onHighWater,
+    onWriteError,
+  } = params;
   if (socket.readyState !== 1) return false;
   if (!physicalSocketHasCapacity(socket, frameBytes)) {
     onHighWater();
@@ -71,14 +78,18 @@ export async function sendBoundedPhysicalFrameAndWait(params: {
   }
 
   await new Promise<void>((resolve, reject) => {
+    const fail = (error: unknown) => {
+      onWriteError?.(error);
+      reject(error);
+    };
     let callbackUsed = false;
     const result = socket.send(frame, (error) => {
       callbackUsed = true;
-      if (error) reject(error);
+      if (error) fail(error);
       else resolve();
     });
     if (result && typeof result.then === "function") {
-      result.then(resolve, reject);
+      result.then(resolve, fail);
     } else if (socket.send.length < 2 && !callbackUsed) {
       resolve();
     }
@@ -99,16 +110,27 @@ export function sendBoundedPhysicalFrame(params: {
   frame: string | Uint8Array | ArrayBuffer;
   frameBytes?: number;
   onHighWater: () => void;
+  onWriteError?: (error: unknown) => void;
 }): boolean {
-  const { socket, frame, frameBytes = outboundFrameByteLength(frame), onHighWater } = params;
+  const {
+    socket,
+    frame,
+    frameBytes = outboundFrameByteLength(frame),
+    onHighWater,
+    onWriteError,
+  } = params;
   if (socket.readyState !== 1) return false;
   if (!physicalSocketHasCapacity(socket, frameBytes)) {
     onHighWater();
     return false;
   }
-  const result = socket.send(frame);
+  const result = onWriteError
+    ? socket.send(frame, (error) => {
+        if (error) onWriteError(error);
+      })
+    : socket.send(frame);
   if (result && typeof result.then === "function") {
-    void result.catch(() => undefined);
+    void result.catch(onWriteError ?? (() => undefined));
   }
   return true;
 }

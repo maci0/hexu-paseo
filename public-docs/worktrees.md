@@ -163,7 +163,7 @@ Place a `paseo.json` file in your repository root to configure worktree hooks, s
 
 Plugins can use [`worktree.create.after`](/docs/reference/plugins#worktreecreateafter) to write files before setup, terminals, and the first agent session start.
 
-`setup` runs once after the worktree is created and `.worktreeinclude` files are copied. Use it to install dependencies or initialize the project. `teardown` runs during workspace archive, before the worktree directory is removed.
+`setup` runs once after the worktree is created and `.worktreeinclude` files are copied. Use it to install dependencies or initialize the project. `teardown` runs during workspace archive, before the worktree directory is removed. If several workspaces use the same directory, it runs when the last one is archived.
 
 ```json
 {

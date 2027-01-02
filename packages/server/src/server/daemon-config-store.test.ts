@@ -1,7 +1,7 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   DaemonConfigStore,
@@ -1582,13 +1582,17 @@ describe("DaemonConfigStore", () => {
     expect(loadConfig(paseoHome, { env: {} }).idleRuntimeCleanup).toBe(true);
     await store.patch({ resumeOnStartup: false, resumePrompt: "Keep going.\n" });
     expect(loadPersistedConfig(paseoHome).agents).toMatchObject({
-      resumeOnStartup: false,
+      resumeOnStartup: "off",
       resumePrompt: "Keep going.\n",
     });
     expect(loadConfig(paseoHome, { env: {} })).toMatchObject({
-      resumeOnStartup: false,
+      resumeOnStartup: "off",
       resumePrompt: "Keep going.\n",
     });
+    await store.patch({ resumeOnStartup: true });
+    expect(loadConfig(paseoHome, { env: {} }).resumeOnStartup).toBe("auto");
+    await store.patch({ resumeOnStartup: "prompt" });
+    expect(loadConfig(paseoHome, { env: {} }).resumeOnStartup).toBe("prompt");
   });
 
   test("patch persists custom ACP provider overrides into config.json", async () => {
@@ -1644,6 +1648,7 @@ describe("DaemonConfigStore reload", () => {
       overrideControlledPaths?: string[];
       initialPersisted?: PersistedConfig;
       relayLocks?: RelayLocks;
+      warn?: (...args: unknown[]) => void;
     } = {},
   ) {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-reload-"));
@@ -1657,7 +1662,16 @@ describe("DaemonConfigStore reload", () => {
     const persisted = loadPersistedConfig(paseoHome);
     const relayEnabledFallback = persisted.daemon?.relay?.enabled === undefined;
     const initialMutable = reloadableConfig(persisted, { relayEnabledFallback });
-    const store = new DaemonConfigStore(paseoHome, initialMutable, undefined, {
+    const logger = options.warn
+      ? {
+          child() {
+            return this;
+          },
+          info: () => {},
+          warn: options.warn,
+        }
+      : undefined;
+    const store = new DaemonConfigStore(paseoHome, initialMutable, logger, {
       relayLocks: options.relayLocks,
       reloadSource: {
         resolve: (nextPersisted) => {
@@ -2013,6 +2027,120 @@ describe("DaemonConfigStore reload", () => {
     });
     expect(await store.updateRelay({ enabled: false }, () => true)).toBe(true);
     expect(store.get().relay?.enabled).toBe(false);
+  });
+
+  test.each([
+    ["broken JSON", "{ nope\n", "Invalid JSON"],
+    ["schema violation", '{"daemon":{"appendSystemPrompt":false}}', "daemon.appendSystemPrompt"],
+  ])(
+    "watches valid edits, preserves active config during %s, and recovers",
+    async (_, bad, diagnostic) => {
+      const warn = vi.fn();
+      const { paseoHome, store } = createReloadableStore({
+        warn,
+        initialPersisted: {
+          daemon: { appendSystemPrompt: "known" },
+          worktrees: { servicePorts: { range: "9000-9999" } },
+        },
+      });
+      const pathToConfig = path.join(paseoHome, "config.json");
+      const onChange = vi.fn();
+      store.onChange(onChange);
+      store.startWatching();
+      try {
+        // Editors frequently save by replacing the inode.
+        const updated = {
+          daemon: { appendSystemPrompt: "updated" },
+          worktrees: {
+            servicePorts: { range: "9000-9999" },
+          },
+        };
+        writeFileSync(path.join(paseoHome, "replacement"), JSON.stringify(updated));
+        renameSync(path.join(paseoHome, "replacement"), pathToConfig);
+        await vi.waitFor(() => expect(store.get().appendSystemPrompt).toBe("updated"), {
+          timeout: 4000,
+        });
+        expect(onChange).toHaveBeenCalledTimes(1);
+
+        const knownGood = store.get();
+        writeFileSync(pathToConfig, bad);
+        await vi.waitFor(
+          () =>
+            expect(warn).toHaveBeenCalledWith(
+              { err: expect.objectContaining({ message: expect.stringContaining(diagnostic) }) },
+              expect.stringContaining("keeping the active config"),
+            ),
+          { timeout: 4000 },
+        );
+        expect(store.get()).toBe(knownGood);
+        expect(await store.readServicePorts()).toEqual({ range: "9000-9999" });
+        expect(onChange).toHaveBeenCalledTimes(1);
+        await expect(store.patch({ appendSystemPrompt: "known" })).rejects.toThrow(diagnostic);
+        expect(readFileSync(pathToConfig, "utf8")).toBe(bad);
+        expect(store.get()).toBe(knownGood);
+
+        writeConfig(paseoHome, { ...updated, daemon: { appendSystemPrompt: "known" } });
+        await vi.waitFor(() => expect(store.get().appendSystemPrompt).toBe("known"), {
+          timeout: 4000,
+        });
+        expect(onChange).toHaveBeenCalledTimes(2);
+        await store.patch({ appendSystemPrompt: "updated" });
+        expect(store.get().appendSystemPrompt).toBe("updated");
+        expect(loadPersistedConfig(paseoHome).daemon?.appendSystemPrompt).toBe("updated");
+      } finally {
+        await store.stopWatching();
+      }
+    },
+  );
+
+  test("explicit reload reports changes that the watcher already processed", async () => {
+    const { paseoHome, store } = createReloadableStore({
+      initialPersisted: { daemon: { listen: "127.0.0.1:6767" } },
+      overrideControlledPaths: ["daemon.listen"],
+    });
+    store.startWatching();
+    try {
+      writeConfig(paseoHome, {
+        daemon: { listen: "127.0.0.1:6768", appendSystemPrompt: "watched" },
+      });
+      await vi.waitFor(() => expect(store.get().appendSystemPrompt).toBe("watched"), {
+        timeout: 4000,
+      });
+      expect(await store.reload()).toEqual({
+        appliedPaths: ["daemon.appendSystemPrompt"],
+        overrideControlledPaths: ["daemon.listen"],
+        restartRequiredPaths: [],
+      });
+      expect(await store.reload()).toEqual({
+        appliedPaths: [],
+        overrideControlledPaths: [],
+        restartRequiredPaths: [],
+      });
+    } finally {
+      await store.stopWatching();
+    }
+  });
+
+  test("refuses a schema-invalid RPC patch before persisting or applying it", async () => {
+    const { paseoHome, store } = createReloadableStore();
+    const active = store.get();
+    const configPath = path.join(paseoHome, "config.json");
+    const saved = readFileSync(configPath, "utf8");
+    await expect(store.patch({ appendSystemPrompt: false } as never)).rejects.toThrow(
+      "appendSystemPrompt",
+    );
+    expect(store.get()).toBe(active);
+    expect(readFileSync(configPath, "utf8")).toBe(saved);
+  });
+
+  test("refuses a missing config during reload without recreating defaults", async () => {
+    const { paseoHome, store } = createReloadableStore();
+    const active = store.get();
+    const configPath = path.join(paseoHome, "config.json");
+    rmSync(configPath);
+    await expect(store.reload()).rejects.toThrow("Failed to read");
+    expect(store.get()).toBe(active);
+    expect(() => readFileSync(configPath, "utf8")).toThrow(/ENOENT/);
   });
 
   test("invalid JSON and invalid schema apply nothing", async () => {

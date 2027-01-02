@@ -1,8 +1,33 @@
+import type { PluginContextStats } from "@getpaseo/protocol/messages";
+import { measureContext } from "./context-stats.js";
 import { PluginIdSchema } from "@getpaseo/protocol/plugin-config";
 import { raceAbort } from "../../utils/race-abort.js";
 import { restoreLegacyPluginStorage } from "./legacy-storage.js";
 import { readDaemonPluginManifest, type PluginManifest } from "./manifest.js";
-import { WasmServerHost } from "./wasm-server-host.js";
+import {
+  encodeWasmEventBatch,
+  WASM_EVENT_BATCH_MAX_BYTES,
+  WasmServerHost,
+  type WasmEventEmitItem,
+} from "./wasm-server-host.js";
+import type { WasmLoopbackHttpBridge } from "./wasm-loopback-http.js";
+import type {
+  DaemonEventBus,
+  EventBusSubscriptionHandle,
+  PluginLifecycleBridgeEvent,
+  PublishedEventFrame,
+  PublishEventInput,
+} from "../events/index.js";
+import type { EventLaggedFrame } from "@getpaseo/protocol/events";
+import {
+  RnUiBridgeHost,
+  synthesizeRnClientBridgeBundle,
+  UI_BRIDGE_ACTION_METHOD,
+  UI_BRIDGE_RENDER_METHOD,
+  type DeclarativeUiConfig,
+} from "./rn-ui-bridge/index.js";
+import { findClientEntry, findHexuUiEntry } from "./compiler-build.js";
+import { readFile } from "node:fs/promises";
 import { PluginSettingsStore } from "./settings/index.js";
 import type { PluginServerContribution } from "@getpaseo/plugin/server";
 import type { WorkerInstanceRequest } from "../agent/provider-instances/worker.js";
@@ -97,7 +122,7 @@ import {
   type ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 import type { PluginLogEntry } from "@getpaseo/protocol/messages";
-import { compileDirectoryPlugin } from "./compiler.js";
+import { compileDirectoryPlugin, compilePlugin } from "./compiler.js";
 import { loadBuiltinPlugin, type BuiltinPlugin } from "./builtin/index.js";
 import type { PluginRequirements, WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import type {
@@ -289,11 +314,14 @@ interface PluginRequestOptions {
 
 interface LoadedPlugin {
   wasm?: WasmServerHost;
+  uiBridge?: RnUiBridgeHost;
   id: string;
   /** The manifest name, or the id when the manifest has none. */
   name: string;
   instanceId: string;
   requirements: PluginRequirements | undefined;
+  eventsManifest?: PluginManifest["events"];
+  eventSubscriptions: EventBusSubscriptionHandle[];
   clientBundle: string;
   /** Lets a client that already holds this bundle skip downloading it again. */
   clientBundleHash: string;
@@ -374,6 +402,8 @@ interface PluginRuntimeDependencies {
   settingsDirectory?: string;
   /** Holds one writable directory per plugin, which Paseo never deletes. */
   dataDirectory: string;
+  eventBus?: DaemonEventBus;
+  onPluginLifecycle?: (event: PluginLifecycleBridgeEvent) => void;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   onUnexpectedExit?: (pluginId: string, reason: string) => void;
@@ -384,6 +414,8 @@ interface PluginRuntimeDependencies {
   launchSlots?: LimitFunction;
   /** Compiles a built-in that ships without prebuilt bundles. */
   compileBuiltinSource?: typeof compileDirectoryPlugin;
+  /** Optional generic loopback HTTP bridge for WASM server plugins. */
+  wasmLoopbackHttp?: WasmLoopbackHttpBridge;
 }
 
 // Plugin processes use the most memory while initializing, and daemons run under a memory cap.
@@ -562,6 +594,7 @@ export function spawnPluginChild(forkChild: typeof fork = fork): PluginChild {
       env: aotEnv,
       serialization: "advanced",
       stdio: ["ignore", "pipe", "pipe", "ipc"],
+      windowsHide: true,
     }) as PluginChild;
   }
   return forkChild(workerPath, [], {
@@ -580,6 +613,69 @@ function terminatePluginChild(child: PluginChild): void {
 
 function hashClientBundle(clientBundle: string): string {
   return createHash("sha256").update(clientBundle).digest("hex");
+}
+
+async function extractHexuEntryScreens(
+  directory: string,
+): Promise<NonNullable<DeclarativeUiConfig["screens"]>> {
+  const entry = await findHexuUiEntry(directory);
+  if (!entry) return [];
+  const source = await readFile(entry, "utf8").catch(() => "");
+  if (!source) return [];
+  const screens: NonNullable<DeclarativeUiConfig["screens"]> = [];
+  const pattern =
+    /\.(?:page|screen|settings)\s*\(\s*\{[^}]*?\bid\s*:\s*["']([^"']+)["'][^}]*?\btitle\s*:\s*["']([^"']+)["']/g;
+  for (const match of source.matchAll(pattern)) {
+    const id = match[1]?.trim();
+    const title = match[2]?.trim();
+    if (id && title) {
+      screens.push({ id, title });
+    }
+    if (screens.length >= 16) break;
+  }
+  return screens;
+}
+
+function resolveDeclarativeUiBridgeConfig(input: {
+  pluginId: string;
+  pluginName: string;
+  manifest: PluginManifest;
+  availableMethods: ReadonlyMap<string, unknown>;
+  availableSubscriptions: ReadonlyMap<string, unknown> | ReadonlySet<string>;
+  fallbackScreens?: NonNullable<DeclarativeUiConfig["screens"]>;
+}): DeclarativeUiConfig | undefined {
+  const { manifest, availableMethods, availableSubscriptions } = input;
+  const renderCandidates = [manifest.ui?.renderMethod, "hexu.ui.render", "ui.render"].filter(
+    (name): name is string => Boolean(name),
+  );
+  const renderMethod = renderCandidates.find((name) => availableMethods.has(name));
+  if (!renderMethod) return undefined;
+
+  const actionCandidates = [manifest.ui?.actionMethod, "hexu.ui.action", "ui.action"].filter(
+    (name): name is string => Boolean(name),
+  );
+  const actionMethod = actionCandidates.find((name) => availableMethods.has(name));
+
+  const subCandidates = [manifest.ui?.subscriptionMethod, "hexu.ui.watch", "ui.watch"].filter(
+    (name): name is string => Boolean(name),
+  );
+  const subscriptionMethod = subCandidates.find((name) => availableSubscriptions.has(name));
+
+  const screens =
+    manifest.ui?.screens && manifest.ui.screens.length > 0
+      ? manifest.ui.screens
+      : input.fallbackScreens && input.fallbackScreens.length > 0
+        ? input.fallbackScreens
+        : undefined;
+
+  return {
+    pluginId: input.pluginId,
+    pluginName: input.pluginName,
+    renderMethod,
+    ...(actionMethod ? { actionMethod } : {}),
+    ...(subscriptionMethod ? { subscriptionMethod } : {}),
+    ...(screens ? { screens } : {}),
+  };
 }
 
 function describeError(error: unknown): string {
@@ -628,9 +724,28 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
   });
 }
 
+function boundedWasmEventBatch(
+  subscriptionId: string,
+  pending: readonly PublishedEventFrame[],
+  maxBatch: number,
+) {
+  const batch = [];
+  let bytes = Buffer.byteLength(encodeWasmEventBatch(subscriptionId, []));
+  for (const frame of pending) {
+    const frameBytes = frame.serializedBytes + (batch.length > 0 ? 1 : 0);
+    if (bytes + frameBytes > WASM_EVENT_BATCH_MAX_BYTES || batch.length >= maxBatch) break;
+    bytes += frameBytes;
+    batch.push(frame.envelope);
+  }
+  if (batch.length === 0) throw new Error("WASM event exceeds batch byte budget");
+
+  return batch;
+}
+
 export class PluginRuntime {
   readonly authentication: AuthenticationService;
   private readonly plugins = new Map<string, LoadedPlugin>();
+  private readonly contextStats = new WeakMap<LoadedPlugin, PluginContextStats>();
   private readonly hooksByName = new Map<string, LoadedPlugin[]>();
   private worktreeManagers: LoadedPlugin[] = [];
   private worktreeRemoveCount = 0;
@@ -647,6 +762,8 @@ export class PluginRuntime {
   private readonly logger: pino.Logger;
   private readonly spawnChild: () => PluginChild;
   private sessionHost: PluginPaseoSessionHost | null;
+  private eventBus: DaemonEventBus | null;
+  private onPluginLifecycle: ((event: PluginLifecycleBridgeEvent) => void) | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly unexpectedExitListeners = new Set<(pluginId: string, reason: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
@@ -666,6 +783,8 @@ export class PluginRuntime {
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.launchSlots = dependencies.launchSlots ?? pLimit(DEFAULT_LAUNCH_CONCURRENCY);
     this.sessionHost = dependencies.sessionHost ?? null;
+    this.eventBus = dependencies.eventBus ?? null;
+    this.onPluginLifecycle = dependencies.onPluginLifecycle ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: async (notification) =>
         this.requireSessionHost().sendPluginNotification(notification),
@@ -674,6 +793,12 @@ export class PluginRuntime {
       {
         sessionOpenPlugins: () => this.sessionOpenPlugins(),
         detachEverywhere: (agentId) => this.detachTools(agentId),
+        recordContext: ({ pluginId, pluginInstanceId, systemPromptBytes, tools }) => {
+          const loaded = this.plugins.get(pluginId);
+          if (!loaded || loaded.instanceId !== pluginInstanceId) return;
+          const measuredAgents = (this.contextStats.get(loaded)?.measuredAgents ?? 0) + 1;
+          this.contextStats.set(loaded, measureContext(systemPromptBytes, tools, measuredAgents));
+        },
       },
       this.logger,
     );
@@ -688,6 +813,14 @@ export class PluginRuntime {
     if (this.plugins.size > 0)
       throw new Error("Cannot replace the plugin session host while running");
     this.sessionHost = sessionHost;
+  }
+
+  bindEventBus(
+    eventBus: DaemonEventBus,
+    onPluginLifecycle?: (event: PluginLifecycleBridgeEvent) => void,
+  ): void {
+    this.eventBus = eventBus;
+    this.onPluginLifecycle = onPluginLifecycle ?? null;
   }
 
   subscribe(listener: (pluginId: string, error?: string) => void): () => void {
@@ -735,7 +868,11 @@ export class PluginRuntime {
     publishTurn: Promise<unknown> = Promise.resolve(),
   ): Promise<void> {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
-    await this.trackStartup(input.id, () => true, () => this.loadBuiltin(input, publishTurn));
+    await this.trackStartup(
+      input.id,
+      () => true,
+      () => this.loadBuiltin(input, publishTurn),
+    );
   }
 
   private async loadBuiltin(input: BuiltinPlugin, publishTurn: Promise<unknown>): Promise<void> {
@@ -857,8 +994,21 @@ export class PluginRuntime {
       await compileDirectoryPlugin(directory, this.daemonVersion);
       return;
     }
+    const nativeClient = await findClientEntry(directory);
+    if (nativeClient) {
+      await compilePlugin({ client: nativeClient, server: null });
+    }
     const host = await WasmServerHost.load(directory, manifest);
     await host?.close();
+    if (manifest.wasm.ui) {
+      const uiBridge = await RnUiBridgeHost.fromWasmUi({
+        directory,
+        uiRelativePath: manifest.wasm.ui,
+        pluginId: manifest.id,
+        pluginName: manifest.name ?? manifest.id,
+      });
+      await uiBridge.close();
+    }
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
@@ -876,11 +1026,17 @@ export class PluginRuntime {
     return true;
   }
 
+  getContextStats(pluginId: string): PluginContextStats {
+    const loaded = this.plugins.get(pluginId);
+    return (loaded && this.contextStats.get(loaded)) ?? measureContext(0, [], 0);
+  }
+
   catalog(): Array<{
     id: string;
     clientBundle: string;
     clientBundleHash: string;
     requirements?: PluginRequirements;
+    contextStats?: PluginContextStats;
   }> {
     return [...this.plugins.values()]
       .map(({ id, clientBundle, clientBundleHash, requirements }) => ({
@@ -888,6 +1044,7 @@ export class PluginRuntime {
         clientBundle,
         clientBundleHash,
         requirements,
+        contextStats: this.getContextStats(id),
       }))
       .sort((left, right) => PLUGIN_ID_COLLATOR.compare(left.id, right.id));
   }
@@ -1320,6 +1477,65 @@ export class PluginRuntime {
       }
       const actions = await this.describePluginActions(loaded, caller, session, actionId);
       return { output: { actions }, requiredPermissions };
+    }
+    if (method === UI_BRIDGE_RENDER_METHOD || method === UI_BRIDGE_ACTION_METHOD) {
+      const loaded = this.plugins.get(pluginId);
+      if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
+      if (!loaded.uiBridge) {
+        throw new Error(`Plugin ${pluginId} does not contribute RPC ${method}`);
+      }
+      const targetMethod =
+        method === UI_BRIDGE_RENDER_METHOD
+          ? loaded.uiBridge.renderMethod
+          : (loaded.uiBridge.actionMethod ?? loaded.uiBridge.renderMethod);
+      const requiredPermissions =
+        (targetMethod ? loaded.methodPermissions.get(targetMethod) : undefined) ??
+        DEFAULT_PLUGIN_RPC_PERMISSIONS;
+      if (
+        !caller ||
+        !requiredPermissions.some((permission) => caller.account.permissions.includes(permission))
+      ) {
+        throw new PluginAccessDeniedError(pluginId, method, requiredPermissions);
+      }
+      const invokeRpc = async (
+        rpcMethod: string,
+        rpcInput: unknown,
+        rpcSignal?: AbortSignal,
+      ): Promise<unknown> => {
+        if (
+          rpcMethod === UI_BRIDGE_RENDER_METHOD ||
+          rpcMethod === UI_BRIDGE_ACTION_METHOD ||
+          rpcMethod.startsWith("hexu.actions.")
+        ) {
+          throw new PluginAccessDeniedError(pluginId, rpcMethod, requiredPermissions);
+        }
+        const reply = await this.invokeReadyPlugin(
+          pluginId,
+          rpcMethod,
+          rpcInput,
+          caller,
+          rpcSignal,
+        );
+        return reply.output;
+      };
+      const isAccessDenied = (error: unknown): boolean => error instanceof PluginAccessDeniedError;
+      const output =
+        method === UI_BRIDGE_RENDER_METHOD
+          ? await loaded.uiBridge.render({
+              callerKey: caller.account.id,
+              rawInput: input,
+              invokeRpc,
+              isAccessDenied,
+              signal,
+            })
+          : await loaded.uiBridge.action({
+              callerKey: caller.account.id,
+              rawInput: input,
+              invokeRpc,
+              isAccessDenied,
+              signal,
+            });
+      return { output, requiredPermissions };
     }
     const { loaded, requiredPermissions } = this.resolveContract(pluginId, "rpc", method, caller);
     if (loaded.wasm) {
@@ -2146,16 +2362,32 @@ export class PluginRuntime {
   ): Promise<LoadedPlugin> {
     const directory = path.resolve(configuredPath);
     const declared = await readDaemonPluginManifest({ directory, version: this.daemonVersion });
-    const bundles = declared.wasm
-      ? { manifest: declared, serverBundle: undefined, clientBundle: undefined }
-      : await compileDirectoryPlugin(directory, this.daemonVersion);
+    let bundles: {
+      manifest: PluginManifest;
+      serverBundle: string | null | undefined;
+      clientBundle: string | null | undefined;
+    };
+    if (declared.wasm) {
+      // Preserve native index.client.tsx precedence even when a plugin also declares wasm.ui.
+      const nativeClient = await findClientEntry(directory);
+      const compiledNative = nativeClient
+        ? await compilePlugin({ client: nativeClient, server: null })
+        : { clientBundle: undefined };
+      bundles = {
+        manifest: declared,
+        serverBundle: undefined,
+        clientBundle: compiledNative.clientBundle,
+      };
+    } else {
+      bundles = await compileDirectoryPlugin(directory, this.daemonVersion);
+    }
     const { manifest } = bundles;
     if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     await this.restoreLegacyStorage(pluginId);
     if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
     const serverBundle = bundles.serverBundle;
     if (!serverBundle) {
-      const clientBundle = bundles.clientBundle ?? "";
+      let clientBundle = bundles.clientBundle ?? "";
       const wasm = manifest.wasm?.server
         ? await this.launchSlots(() =>
             WasmServerHost.load(
@@ -2169,17 +2401,51 @@ export class PluginRuntime {
                     (id) => this.dependencies.onSettingsChanged?.(pluginId, id),
                   )
                 : undefined,
+              this.dependencies.wasmLoopbackHttp,
             ),
           )
         : undefined;
+      let uiBridge: RnUiBridgeHost | undefined;
+      if (!clientBundle) {
+        try {
+          if (manifest.wasm?.ui) {
+            uiBridge = await RnUiBridgeHost.fromWasmUi({
+              directory,
+              uiRelativePath: manifest.wasm.ui,
+              pluginId,
+              pluginName: manifest.name ?? pluginId,
+              subscriptionMethod: manifest.ui?.subscriptionMethod ?? wasm?.settings?.watch,
+            });
+            clientBundle = synthesizeRnClientBridgeBundle(uiBridge.metadata);
+          } else if (wasm) {
+            const declaredRender = resolveDeclarativeUiBridgeConfig({
+              pluginId,
+              pluginName: manifest.name ?? pluginId,
+              manifest,
+              availableMethods: wasm.methods,
+              availableSubscriptions: new Set(wasm.settings ? [wasm.settings.watch] : []),
+            });
+            if (declaredRender) {
+              uiBridge = RnUiBridgeHost.fromDeclarativeUi(declaredRender);
+              clientBundle = synthesizeRnClientBridgeBundle(uiBridge.metadata);
+            }
+          }
+        } catch (error) {
+          await wasm?.close().catch(() => undefined);
+          throw error;
+        }
+      }
       return {
         wasm,
+        uiBridge,
         id: pluginId,
         name: manifest.name ?? pluginId,
         instanceId: randomUUID(),
         clientBundle,
         clientBundleHash: hashClientBundle(clientBundle),
         requirements: manifest.requirements,
+        eventsManifest: manifest.events,
+        eventSubscriptions: [],
         methodPermissions: new Map(
           Array.from(wasm?.methods.keys() ?? [], (name) => [name, DEFAULT_PLUGIN_RPC_PERMISSIONS]),
         ),
@@ -2211,17 +2477,35 @@ export class PluginRuntime {
       if (!canPublish()) throw new Error(`Plugin start cancelled: ${pluginId}`);
       // A native build's compiler returns the plugin's executable instead of its code.
       const native = isNativeBuild();
-      return this.launchPlugin({
+      const loaded = await this.launchPlugin({
         pluginId,
         name: manifest.name ?? pluginId,
         pluginDirectory: directory,
         requirements: manifest.requirements,
+        eventsManifest: manifest.events,
         child: native
           ? (spawnNativeSidecar(serverBundle, ["ignore", "pipe", "pipe", "ipc"]) as PluginChild)
           : this.spawnChild(),
         bundle: native ? "" : serverBundle,
         clientBundle: bundles.clientBundle ?? "",
       });
+      if (!loaded.clientBundle) {
+        const hexuScreens = await extractHexuEntryScreens(directory);
+        const declarative = resolveDeclarativeUiBridgeConfig({
+          pluginId,
+          pluginName: manifest.name ?? pluginId,
+          manifest,
+          availableMethods: loaded.methodPermissions,
+          availableSubscriptions: loaded.subscriptionPermissions,
+          fallbackScreens: hexuScreens,
+        });
+        if (declarative) {
+          loaded.uiBridge = RnUiBridgeHost.fromDeclarativeUi(declarative);
+          loaded.clientBundle = synthesizeRnClientBridgeBundle(loaded.uiBridge.metadata);
+          loaded.clientBundleHash = hashClientBundle(loaded.clientBundle);
+        }
+      }
+      return loaded;
     });
   }
 
@@ -2230,6 +2514,7 @@ export class PluginRuntime {
     name: string;
     pluginDirectory: string;
     requirements: PluginRequirements | undefined;
+    eventsManifest?: PluginManifest["events"];
     child: PluginChild;
     bundle: string;
     clientBundle: string;
@@ -2353,6 +2638,8 @@ export class PluginRuntime {
       clientBundle,
       clientBundleHash: hashClientBundle(clientBundle),
       requirements,
+      eventsManifest: input.eventsManifest,
+      eventSubscriptions: [],
       methodPermissions: buildContractPermissionsMap(ready.methods, ready.methodPermissions),
       subscriptionPermissions: buildContractPermissionsMap(
         ready.subscriptions ?? [],
@@ -2933,6 +3220,7 @@ export class PluginRuntime {
     if (existing) {
       this.unregisterPlugin(existing);
     }
+    this.contextStats.set(loaded, measureContext(0, loaded.wasm?.tools ?? [], 0));
     this.plugins.set(loaded.id, loaded);
     for (const hook of new Set(loaded.hooks)) {
       this.addHookSubscriber(hook, loaded);
@@ -2940,9 +3228,16 @@ export class PluginRuntime {
     if (loaded.worktreeManager !== null) {
       this.updatePluginWorktreeManager(loaded, null, loaded.worktreeManager);
     }
+    this.attachPluginEvents(loaded);
+    this.onPluginLifecycle?.({
+      kind: "loaded",
+      pluginId: loaded.id,
+      runtime: loaded.wasm ? "wasm" : loaded.child ? "node" : "client_only",
+    });
   }
 
   private unregisterPlugin(loaded: LoadedPlugin): void {
+    this.detachPluginEvents(loaded);
     this.plugins.delete(loaded.id);
     for (const hook of new Set(loaded.hooks)) {
       this.removeHookSubscriber(hook, loaded);
@@ -2950,6 +3245,184 @@ export class PluginRuntime {
     if (loaded.worktreeManager !== null) {
       this.updatePluginWorktreeManager(loaded, loaded.worktreeManager, null);
     }
+  }
+
+  private attachPluginEvents(loaded: LoadedPlugin): void {
+    const eventBus = this.eventBus;
+    if (!eventBus) return;
+    if (loaded.eventsManifest?.publishes?.length) {
+      eventBus.registerPluginPolicy(loaded.id, {
+        publishes: loaded.eventsManifest.publishes,
+      });
+    }
+    const wasm = loaded.wasm;
+    const subscribes = loaded.eventsManifest?.subscribes;
+    if (!wasm || !subscribes || subscribes.length === 0) return;
+
+    // Enforce manifest-declared read permissions intersected with allowed read capabilities;
+    // never hardcode unrestricted grants.
+    const hostPermittedReads = new Set<DaemonPermission>(["daemon.read", "workspace.read"]);
+    const grantedPermissions = (loaded.eventsManifest?.permissions ?? []).filter((perm) =>
+      hostPermittedReads.has(perm),
+    );
+    const incarnationId = loaded.instanceId;
+
+    for (const entry of subscribes) {
+      const maxBatch = Math.max(1, Math.min(64, entry.maxBatch ?? 16));
+      const maxPending = maxBatch * 4;
+      const pendingBatch: PublishedEventFrame[] = [];
+      let pendingLag: EventLaggedFrame | null = null;
+      let overflowDropped = 0;
+      let scheduled = false;
+      let flushing = false;
+      let parked = false;
+      let subscriptionId = "";
+
+      const isSameIncarnation = (): boolean =>
+        this.plugins.get(loaded.id)?.instanceId === incarnationId;
+
+      const scheduleFlush = (): void => {
+        if (scheduled || flushing || parked || !isSameIncarnation()) return;
+        scheduled = true;
+        queueMicrotask(() => {
+          scheduled = false;
+          void flush();
+        });
+      };
+
+      const toPublishInput = (
+        emitted: WasmEventEmitItem,
+        causalDepth: number,
+      ): PublishEventInput => ({
+        ...emitted,
+        source: { kind: "plugin", pluginId: loaded.id },
+        causalDepth,
+        strictSizeCap: true,
+      });
+
+      const validateEmits =
+        (depth: number) =>
+        (emits: readonly WasmEventEmitItem[]): void => {
+          if (!isSameIncarnation()) throw new Error("WASM plugin incarnation changed");
+          for (const emitted of emits) eventBus.validatePublish(toPublishInput(emitted, depth));
+        };
+
+      const publishEmits = (emits: readonly WasmEventEmitItem[], depth: number): void => {
+        for (const emitted of emits) {
+          if (!isSameIncarnation()) return;
+          eventBus.publish(toPublishInput(emitted, depth));
+        }
+      };
+
+      const flush = async (): Promise<void> => {
+        if (flushing) return;
+        flushing = true;
+        try {
+          while (isSameIncarnation() && (pendingLag !== null || pendingBatch.length > 0)) {
+            if (pendingLag !== null) {
+              const lag = pendingLag;
+              pendingLag = null;
+              overflowDropped = 0;
+              const ctrlResult = await wasm.dispatchLagControl(
+                subscriptionId,
+                lag,
+                undefined,
+                validateEmits(1),
+              );
+              publishEmits(ctrlResult.emit, 1);
+              if (!isSameIncarnation()) break;
+            }
+            if (pendingBatch.length === 0) break;
+
+            const batch = boundedWasmEventBatch(subscriptionId, pendingBatch, maxBatch);
+            const depth =
+              1 + batch.reduce((max, event) => Math.max(max, event.causalDepth ?? 0), 0);
+            const result = await wasm.dispatchEvents(
+              subscriptionId,
+              batch,
+              undefined,
+              validateEmits(depth),
+            );
+            if (!isSameIncarnation()) break;
+            if (!batch.some((event) => event.seq === result.ackSeq)) {
+              throw new Error("WASM guest did not acknowledge an event in the batch");
+            }
+            let ackedCount = 0;
+            while (
+              ackedCount < pendingBatch.length &&
+              pendingBatch[ackedCount].envelope.seq <= result.ackSeq
+            ) {
+              ackedCount++;
+            }
+            pendingBatch.splice(0, ackedCount);
+            publishEmits(result.emit, depth);
+          }
+        } catch (error) {
+          // Park this subscription until the plugin is reloaded.
+          parked = true;
+          pendingBatch.length = 0;
+          pendingLag = null;
+          this.appendLog(
+            loaded.id,
+            "stderr",
+            `[events] WASM event delivery parked for "${entry.pattern}": ${describeError(error)}`,
+          );
+        } finally {
+          flushing = false;
+          if ((pendingLag !== null || pendingBatch.length > 0) && isSameIncarnation()) {
+            scheduleFlush();
+          }
+        }
+      };
+
+      try {
+        const handle = eventBus.subscribe({
+          patterns: [entry.pattern],
+          permissions: grantedPermissions,
+          pluginId: loaded.id,
+          principalId: `plugin:${loaded.id}`,
+          onEvent: (frame) => {
+            if (parked || !isSameIncarnation()) return;
+            if (pendingBatch.length >= maxPending) {
+              // Never drop silently: drop oldest un-acked event and record explicit lag control frame.
+              pendingBatch.shift();
+              overflowDropped++;
+              pendingLag = {
+                kind: "lagged",
+                reason: "slow_consumer",
+                busEpoch: eventBus.busEpoch,
+                dropped: overflowDropped,
+                nextSeq: pendingBatch[0]?.envelope.seq ?? frame.envelope.seq,
+                resyncRequired: true,
+              };
+            }
+            pendingBatch.push(frame);
+            scheduleFlush();
+          },
+          onLagged: (lagged) => {
+            if (parked || !isSameIncarnation()) return;
+            pendingLag = lagged;
+            scheduleFlush();
+          },
+        });
+        subscriptionId = handle.id;
+        loaded.eventSubscriptions.push(handle);
+      } catch (error) {
+        this.appendLog(
+          loaded.id,
+          "stderr",
+          `[events] Rejected WASM event subscription "${entry.pattern}": ${describeError(error)}`,
+        );
+      }
+    }
+  }
+
+  private detachPluginEvents(loaded: LoadedPlugin): void {
+    const subs = loaded.eventSubscriptions.splice(0);
+    for (const handle of subs) {
+      handle.unsubscribe();
+    }
+    this.eventBus?.unregisterPluginPolicy(loaded.id);
   }
 
   private addHookSubscriber(hook: string, loaded: LoadedPlugin): void {
@@ -3033,6 +3506,14 @@ export class PluginRuntime {
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
+    const runtimeKind = loaded.wasm ? "wasm" : loaded.child ? "node" : "client_only";
+    this.onPluginLifecycle?.({
+      kind: "draining",
+      pluginId: loaded.id,
+      runtime: runtimeKind,
+    });
+    this.detachPluginEvents(loaded);
+    await loaded.uiBridge?.close();
     await loaded.wasm?.close();
     loaded.authenticationBridge?.withdraw();
     this.appendLog(loaded.id, "stdout", "[hexu] Stopping plugin");
@@ -3048,6 +3529,11 @@ export class PluginRuntime {
     const { child, sessionSocket, sessionClosed } = loaded;
     if (!child || !sessionSocket || !sessionClosed) {
       this.appendLog(loaded.id, "stdout", "[hexu] Plugin stopped");
+      this.onPluginLifecycle?.({
+        kind: "unloaded",
+        pluginId: loaded.id,
+        runtime: runtimeKind,
+      });
       return;
     }
     // A child that is already gone emits no further "close" to wait for.
@@ -3055,6 +3541,11 @@ export class PluginRuntime {
       sessionSocket.peerClosed();
       await sessionClosed;
       this.appendLog(loaded.id, "stdout", "[hexu] Plugin stopped");
+      this.onPluginLifecycle?.({
+        kind: "unloaded",
+        pluginId: loaded.id,
+        runtime: runtimeKind,
+      });
       return;
     }
     const closed = new Promise<void>((resolve) =>
@@ -3077,6 +3568,11 @@ export class PluginRuntime {
     sessionSocket.peerClosed();
     await sessionClosed;
     this.appendLog(loaded.id, "stdout", "[hexu] Plugin stopped");
+    this.onPluginLifecycle?.({
+      kind: "unloaded",
+      pluginId: loaded.id,
+      runtime: runtimeKind,
+    });
   }
 
   /** Rejects in-flight requests and closes open subscriptions with the reason. */

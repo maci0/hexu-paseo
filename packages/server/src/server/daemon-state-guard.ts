@@ -1,8 +1,10 @@
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import {
   getRelativePathInsideRoot,
   isPathInsideRoot,
   normalizePathForIdentity,
+  normalizePathForIdentityAsync,
 } from "../utils/path.js";
 import { resolvePaseoWorktreesBaseRoot } from "../utils/worktree.js";
 import { expandUserPath, resolvePathFromBase } from "./path-utils.js";
@@ -111,18 +113,41 @@ export class DaemonStateGuard {
     );
   }
 
+  /** Async variant for filesystem scans that probe many candidates in parallel. */
+  async reachesDaemonStateAsync(input: { cwd: string; relativePath?: string }): Promise<boolean> {
+    const requested = resolvePathFromBase(expandUserPath(input.cwd), input.relativePath ?? ".");
+    const identify = (value: string) =>
+      normalizePathForIdentityAsync({
+        value,
+        lookup: (candidate) => realpath(candidate).catch(() => null),
+      });
+    const [home, target] = await Promise.all([identify(this.paseoHome), identify(requested)]);
+    const restriction = this.classify(home, target);
+    if (restriction !== "check_readable_roots") return restriction === "blocked";
+    const readableRoots = await Promise.all(this.readableRoots.map(identify));
+    return !readableRoots.some((root) => this.isReadableRoot(root, home, target));
+  }
+
   private isDaemonState(requested: string): boolean {
     // Directories can be created after the daemon starts, so resolve them per check.
     const home = normalizePathForIdentity(this.paseoHome);
     const target = normalizePathForIdentity(requested);
+    const restriction = this.classify(home, target);
+    if (restriction !== "check_readable_roots") return restriction === "blocked";
+    return !this.readableRoots.some((root) =>
+      this.isReadableRoot(normalizePathForIdentity(root), home, target),
+    );
+  }
+
+  private classify(home: string, target: string): "allowed" | "blocked" | "check_readable_roots" {
     const relative = getRelativePathInsideRoot(home, target);
-    if (relative === null) return false;
-    if (isBlanketBannedSecret(relative)) return true;
-    if (this.canAccessDaemonState()) return false;
-    return !this.readableRoots.some((readableRoot) => {
-      const root = normalizePathForIdentity(readableRoot);
-      // A worktrees root set to the home itself, or above it, opens nothing.
-      return !isPathInsideRoot(root, home) && isPathInsideRoot(root, target);
-    });
+    if (relative === null) return "allowed";
+    if (isBlanketBannedSecret(relative)) return "blocked";
+    return this.canAccessDaemonState() ? "allowed" : "check_readable_roots";
+  }
+
+  private isReadableRoot(root: string, home: string, target: string): boolean {
+    // A worktrees root set to the home itself, or above it, opens nothing.
+    return !isPathInsideRoot(root, home) && isPathInsideRoot(root, target);
   }
 }

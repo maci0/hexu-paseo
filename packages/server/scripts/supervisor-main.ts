@@ -6,6 +6,7 @@ import {
   PidLockError,
   releasePidLock,
   startPidLockHeartbeat,
+  takeoverPidLock,
   updatePidLock,
 } from "../src/server/pid-lock.js";
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
@@ -120,38 +121,50 @@ async function main(): Promise<void> {
       : null;
 
   const paseoHome = resolvePaseoHome(workerEnv);
+  const warmStandby = workerEnv.HEXU_WARM_STANDBY === "1";
   const persistedConfig = loadPersistedConfig(paseoHome);
   const supervisorLogFile = resolveSupervisorLogFile(paseoHome, persistedConfig, workerEnv);
 
-  try {
-    await acquirePidLock(paseoHome, null, {
-      ownerPid: process.pid,
-    });
-  } catch (error) {
-    if (error instanceof PidLockError) {
-      return await failStartup(error.message, error.message);
+  let lockAcquired = false;
+  if (!warmStandby) {
+    try {
+      await acquirePidLock(paseoHome, null, {
+        ownerPid: process.pid,
+      });
+      lockAcquired = true;
+    } catch (error) {
+      if (error instanceof PidLockError) {
+        return await failStartup(error.message, error.message);
+      }
+      throw error;
     }
-    throw error;
   }
 
   let lockReleased = false;
   let requestSupervisorShutdown: ((reason: string) => void) | null = null;
-  const stopLockHeartbeat = startPidLockHeartbeat(paseoHome, {
-    ownerPid: process.pid,
-    onError: (error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      process.stderr.write(`PID lock heartbeat failed: ${message}\n`);
-      if (error instanceof PidLockError) {
-        requestSupervisorShutdown?.("pid_lock_ownership_lost");
-      }
-    },
-  });
+  let stopLockHeartbeat: (() => void) | null = null;
+  const ensureLockHeartbeat = () => {
+    if (stopLockHeartbeat) return;
+    stopLockHeartbeat = startPidLockHeartbeat(paseoHome, {
+      ownerPid: process.pid,
+      onError: (error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        process.stderr.write(`PID lock heartbeat failed: ${message}\n`);
+        if (error instanceof PidLockError) {
+          requestSupervisorShutdown?.("pid_lock_ownership_lost");
+        }
+      },
+    });
+  };
+  if (lockAcquired) {
+    ensureLockHeartbeat();
+  }
   const releaseLock = async (): Promise<void> => {
-    if (lockReleased) {
+    if (lockReleased || !lockAcquired) {
       return;
     }
     lockReleased = true;
-    stopLockHeartbeat();
+    stopLockHeartbeat?.();
     await releasePidLock(paseoHome, {
       ownerPid: process.pid,
     });
@@ -197,6 +210,16 @@ async function main(): Promise<void> {
     restartOnCrash: true,
     logFile: supervisorLogFile,
     onWorkerReady: async ({ listen, serverId, ownerEndpoint }) => {
+      if (!lockAcquired) {
+        await takeoverPidLock(
+          paseoHome,
+          { listen, serverId, ...(ownerEndpoint ? { ownerEndpoint } : {}) },
+          { ownerPid: process.pid },
+        );
+        lockAcquired = true;
+        ensureLockHeartbeat();
+        return;
+      }
       await updatePidLock(
         paseoHome,
         { listen, serverId, ...(ownerEndpoint ? { ownerEndpoint } : {}) },
@@ -204,12 +227,22 @@ async function main(): Promise<void> {
       );
       flushCompileCacheAfterReady();
     },
-    onWorkerExit: () =>
-      updatePidLock(
-        paseoHome,
-        { listen: null, serverId: null, ownerEndpoint: undefined },
-        { ownerPid: process.pid },
-      ),
+    onWorkerExit: async () => {
+      if (!lockAcquired) return;
+      try {
+        await updatePidLock(
+          paseoHome,
+          { listen: null, serverId: null, ownerEndpoint: undefined },
+          { ownerPid: process.pid },
+        );
+      } catch (error) {
+        if (error instanceof PidLockError) {
+          // Ownership already transitioned to a warm-handover successor.
+          return;
+        }
+        throw error;
+      }
+    },
     onSupervisorExit: releaseLock,
     cleanupTerminals: async (log) => {
       const result = await reapTerminalWorkers({ paseoHome, log });

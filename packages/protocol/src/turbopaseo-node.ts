@@ -394,11 +394,40 @@ export class Tp3UnixSocketAdapter extends EventEmitter implements Tp3UnixSocketL
     };
     if (typeof data === "string") {
       const byteLen = Buffer.byteLength(data, "utf8");
-      const frame = Buffer.allocUnsafe(5 + byteLen);
-      frame[0] = TP3_UNIX_FRAME_TEXT;
-      frame.writeUInt32LE(byteLen >>> 0, 1);
-      frame.write(data, 5, byteLen, "utf8");
-      this.socket.write(frame, done);
+      if (byteLen <= 8192) {
+        const frame = Buffer.allocUnsafe(5 + byteLen);
+        frame[0] = TP3_UNIX_FRAME_TEXT;
+        frame.writeUInt32LE(byteLen >>> 0, 1);
+        frame.write(data, 5, byteLen, "utf8");
+        this.socket.write(frame, done);
+        return;
+      }
+      // Stream large UTF-8 text frames in surrogate-pair-safe chunks on the corked
+      // socket so multi-megabyte JSON payloads never require a single giant Buffer.
+      const hdr = Buffer.allocUnsafe(5);
+      hdr[0] = TP3_UNIX_FRAME_TEXT;
+      hdr.writeUInt32LE(byteLen >>> 0, 1);
+      this.socket.write(hdr);
+      const CHUNK_UNITS = 16384;
+      let offset = 0;
+      const totalUnits = data.length;
+      while (offset < totalUnits) {
+        let end = Math.min(offset + CHUNK_UNITS, totalUnits);
+        // Never split a UTF-16 surrogate pair across chunks.
+        if (end < totalUnits) {
+          const code = data.charCodeAt(end - 1);
+          if (code >= 0xd800 && code <= 0xdbff) {
+            end -= 1;
+          }
+        }
+        const slice = data.slice(offset, end);
+        offset = end;
+        if (offset >= totalUnits) {
+          this.socket.write(slice, "utf8", done);
+        } else {
+          this.socket.write(slice, "utf8");
+        }
+      }
       return;
     }
     const len = data.byteLength;
@@ -495,6 +524,17 @@ export class Tp3UnixSocketAdapter extends EventEmitter implements Tp3UnixSocketL
   }
 
   private onData(chunk: Buffer): void {
+    try {
+      this.processData(chunk);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      this.drainFlushWaiters(error);
+      this.emit("error", error);
+      this.terminate();
+    }
+  }
+
+  private processData(chunk: Buffer): void {
     // Fast zero-copy path when rx buffer is empty and chunk contains complete frames
     if (this.rxRead === this.rxWrite) {
       let off = 0;
@@ -538,6 +578,9 @@ export class Tp3UnixSocketAdapter extends EventEmitter implements Tp3UnixSocketL
     if (this.rxRead === this.rxWrite) {
       this.rxRead = 0;
       this.rxWrite = 0;
+      if (this.rxBuf.byteLength > 65536) {
+        this.rxBuf = Buffer.allocUnsafe(16384);
+      }
     }
   }
 

@@ -441,6 +441,34 @@ export async function updatePidLock(
   await writeJsonFileAtomic(pidPath, updatedLock);
 }
 
+/**
+ * Atomically takes ownership of `paseo.pid` during warm handover activation once the previous
+ * daemon has quiesced. Replaces the lock file atomically without leaving an unlocked gap.
+ */
+export async function takeoverPidLock(
+  paseoHome: string,
+  patch: { listen: string; serverId: string; ownerEndpoint?: string },
+  options?: { ownerPid?: number },
+): Promise<void> {
+  const pidPath = getPidFilePath(paseoHome);
+  ensurePrivateDirectory(paseoHome);
+  const lockOwnerPid = resolveOwnerPid(options?.ownerPid);
+  const bootId = currentBootId();
+  const lockInfo: PidLockInfo = {
+    pid: lockOwnerPid,
+    startedAt: new Date().toISOString(),
+    hostname: getHostName(),
+    uid: process.getuid?.() ?? 0,
+    listen: patch.listen,
+    serverId: patch.serverId,
+    heartbeat: true,
+    ...(patch.ownerEndpoint ? { ownerEndpoint: patch.ownerEndpoint } : {}),
+    ...(bootId ? { bootId } : {}),
+    ...(process.env.PASEO_DESKTOP_MANAGED === "1" ? { desktopManaged: true } : {}),
+  };
+  await writeJsonFileAtomic(pidPath, lockInfo);
+}
+
 export async function releasePidLock(
   paseoHome: string,
   options?: { ownerPid?: number; startedAt?: string },

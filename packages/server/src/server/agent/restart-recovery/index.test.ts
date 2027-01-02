@@ -14,6 +14,7 @@ import {
   withHomeAgentStorage,
 } from "../../test-utils/agent-storage.js";
 import { buildArchivedAgentRecord } from "../agent-archive.js";
+import { createTempDir, removeTempDir } from "../../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
 import { createMemoryAgentMessageQueueStore } from "../agent-messages/index.js";
@@ -28,7 +29,12 @@ import {
   closeAgentCommand,
 } from "../lifecycle-command.js";
 import { readPersistedConfig } from "../../persisted-config.js";
-import { createRestartRecovery, createResumeDispatch } from "./index.js";
+import {
+  DEFAULT_RESOLVE_INTERRUPTED_PROMPT,
+  createRestartRecovery,
+  createResumeDispatch,
+  sanitizeInterruptedText,
+} from "./index.js";
 
 test("recovery saves intent before normalization, clears before dispatch, and resumes each agent independently", async () => {
   const root = await mkdtemp(join(tmpdir(), "restart-recovery-"));
@@ -1127,3 +1133,484 @@ test("seeding skips an existing home without reading invalid source config", asy
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("prompt mode captures mid-turn cut-offs atomically, excludes surviving processes and idle sessions, and stays idempotent across restarts", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-prompt-"));
+  const stateFile = join(root, "interrupted-sessions.json");
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    const now = "2027-01-02T03:00:00.000Z";
+    for (const extra of [
+      { id: "cut-off-a", lastStatus: "running" as const, title: "Fix auth token=supersecret123" },
+      { id: "cut-off-b", lastStatus: "running" as const, title: "Refactor worker", workspaceId: "ws-1" },
+      { id: "surviving", lastStatus: "running" as const, title: "Still alive" },
+      { id: "idle-clean", lastStatus: "idle" as const, title: "Clean idle" },
+      { id: "archived-cut", lastStatus: "running" as const, archivedAt: now },
+      { id: "internal-cut", lastStatus: "running" as const, internal: true },
+    ]) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+          ...extra,
+        }),
+      );
+    }
+
+    const dispatched: Array<{ id: string; prompt: string }> = [];
+    const takenOver: string[] = [];
+    const notifications: Array<unknown> = [];
+
+    const firstRecovery = createRestartRecovery({
+      storage,
+      stateFile,
+      processes: {
+        agentIds: () => ["surviving"],
+        takeOver: async (id) => {
+          takenOver.push(id);
+          return true;
+        },
+        discard: async () => {},
+      },
+      summarizeSession: async (record) => ({
+        lastTurnSummary:
+          record.id === "cut-off-a"
+            ? "Calling API with Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig and sk-proj-1234567890abcdef123456"
+            : "Finishing build checks",
+        hadActiveGoal: record.id === "cut-off-b",
+      }),
+      onInterruptedChanged: (batch) => notifications.push(batch),
+      settings: () => ({ mode: "prompt", prompt: "Resume working." }),
+      eligible: async () => true,
+      dispatch: async (id, prompt) => {
+        dispatched.push({ id, prompt });
+      },
+      report: () => {},
+      now: () => new Date(now),
+    });
+
+    await firstRecovery.prepareStartup();
+    firstRecovery.resumePending();
+    await firstRecovery.waitForResume("surviving", new AbortController().signal);
+
+    // Surviving process taken over seamlessly, never auto-dispatched or listed as interrupted.
+    expect(takenOver).toEqual(["surviving"]);
+    expect(dispatched).toEqual([]);
+
+    // Interrupted records were normalized to closed + resumeOnStartup=false after persisting batch.
+    expect((await storage.get("cut-off-a"))?.lastStatus).toBe("closed");
+    expect((await storage.get("cut-off-a"))?.resumeOnStartup).toBe(false);
+    expect((await storage.get("idle-clean"))?.lastStatus).toBe("idle");
+
+    const listed = await firstRecovery.listInterrupted();
+    expect(listed.batchId).toBeTruthy();
+    expect(listed.interruptedAt).toBe(now);
+    expect(listed.sessions.map((s) => s.agentId).sort()).toEqual(["cut-off-a", "cut-off-b"]);
+    const summaryA = listed.sessions.find((s) => s.agentId === "cut-off-a")!;
+    expect(summaryA.id).toBe("cut-off-a");
+    expect(summaryA.title).toContain("[REDACTED]");
+    expect(summaryA.title).not.toContain("supersecret123");
+    expect(summaryA.lastTurnSummary).not.toContain("eyJhbGci");
+    expect(summaryA.lastTurnSummary).not.toContain("sk-proj-");
+    expect(summaryA.hadActiveGoal).toBe(false);
+    const summaryB = listed.sessions.find((s) => s.agentId === "cut-off-b")!;
+    expect(summaryB.hadActiveGoal).toBe(true);
+    expect(summaryB.workspaceId).toBe("ws-1");
+
+    // Stale batchId guard is a safe no-op.
+    const stale = await firstRecovery.resolveInterrupted({
+      batchId: "wrong-batch-id",
+      dismissAll: true,
+    });
+    expect(stale.dismissedIds).toEqual([]);
+    expect(stale.sessions).toHaveLength(2);
+
+    // Selective restore resumes cut-off-a with custom prompt and leaves cut-off-b pending.
+    const partial = await firstRecovery.resolveInterrupted({
+      batchId: listed.batchId,
+      restoreIds: ["cut-off-a"],
+      prompt: "Pick up from tests.",
+    });
+    expect(partial.restoredIds).toEqual(["cut-off-a"]);
+    expect(partial.failed).toEqual([]);
+    expect(partial.sessions.map((s) => s.agentId)).toEqual(["cut-off-b"]);
+    expect(dispatched).toEqual([{ id: "cut-off-a", prompt: "Pick up from tests." }]);
+
+    // Second restart before dismiss preserves remaining undismissed batch without duplicating cut-off-a.
+    const secondRecovery = createRestartRecovery({
+      storage,
+      stateFile,
+      settings: () => ({ mode: "prompt", prompt: "" }),
+      eligible: async () => true,
+      dispatch: async (id, prompt) => {
+        dispatched.push({ id, prompt });
+      },
+      report: () => {},
+    });
+    await secondRecovery.prepareStartup();
+    const afterSecondStart = await secondRecovery.listInterrupted();
+    expect(afterSecondStart.sessions.map((s) => s.agentId)).toEqual(["cut-off-b"]);
+
+    // Dismissing all clears persisted state and emits notification.
+    const dismissed = await secondRecovery.resolveInterrupted({ dismissAll: true });
+    expect(dismissed.dismissedIds).toEqual(["cut-off-b"]);
+    expect(dismissed.sessions).toEqual([]);
+    expect(dismissed.batchId).toBeNull();
+    expect(notifications.length).toBeGreaterThan(0);
+
+    // Third restart after dismiss stays dismissed (idempotent).
+    const thirdRecovery = createRestartRecovery({
+      storage,
+      stateFile,
+      settings: () => ({ mode: "prompt", prompt: "" }),
+      eligible: async () => true,
+      dispatch: async () => {},
+      report: () => {},
+    });
+    await thirdRecovery.prepareStartup();
+    expect(await thirdRecovery.listInterrupted()).toEqual({
+      batchId: null,
+      interruptedAt: null,
+      sessions: [],
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("resolveInterrupted uses default continue prompt, keeps failed restores for retry, and honors off/auto/legacy modes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-modes-"));
+  const stateFile = join(root, "interrupted-sessions.json");
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    const now = "2027-01-02T04:00:00.000Z";
+    for (const id of ["ok-agent", "fail-agent"]) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id,
+          lastStatus: "running",
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+    }
+
+    const prompts: Array<{ id: string; prompt: string }> = [];
+    let shouldFail = true;
+    const recovery = createRestartRecovery({
+      storage,
+      stateFile,
+      settings: () => ({ mode: "prompt", prompt: "" }),
+      eligible: async () => true,
+      dispatch: async (id, prompt) => {
+        if (id === "fail-agent" && shouldFail) {
+          throw new Error("provider rejected apiKey=topsecretvalue");
+        }
+        prompts.push({ id, prompt });
+      },
+      report: () => {},
+    });
+
+    await recovery.prepareStartup();
+    const res = await recovery.resolveInterrupted({ restoreIds: ["ok-agent", "fail-agent"] });
+    expect(res.restoredIds).toEqual(["ok-agent"]);
+    expect(prompts).toEqual([{ id: "ok-agent", prompt: DEFAULT_RESOLVE_INTERRUPTED_PROMPT }]);
+    expect(res.failed).toHaveLength(1);
+    expect(res.failed[0]?.agentId).toBe("fail-agent");
+    expect(res.failed[0]?.error).toContain("[REDACTED]");
+    expect(res.failed[0]?.error).not.toContain("topsecretvalue");
+    expect(res.sessions).toHaveLength(1);
+    expect(res.sessions[0]?.status).toBe("failed");
+
+    // Retrying now succeeds and empties the batch.
+    shouldFail = false;
+    const retry = await recovery.resolveInterrupted({ restoreIds: ["fail-agent"] });
+    expect(retry.restoredIds).toEqual(["fail-agent"]);
+    expect(retry.sessions).toEqual([]);
+
+    // Mode "off" and legacy false clear silently without prompting or dispatching.
+    for (const offMode of ["off", false] as const) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id: "off-agent",
+          lastStatus: "running",
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+      const offDispatched: string[] = [];
+      const offRecovery = createRestartRecovery({
+        storage,
+        stateFile,
+        settings: () => ({ mode: offMode, prompt: "Resume working." }),
+        eligible: async () => true,
+        dispatch: async (id) => {
+          offDispatched.push(id);
+        },
+        report: () => {},
+      });
+      await offRecovery.prepareStartup();
+      offRecovery.resumePending();
+      expect(await offRecovery.listInterrupted()).toEqual({
+        batchId: null,
+        interruptedAt: null,
+        sessions: [],
+      });
+      expect(offDispatched).toEqual([]);
+    }
+
+    // Mode "auto" and legacy true auto-resume without populating the prompt bar.
+    for (const autoMode of ["auto", true] as const) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id: "auto-agent",
+          lastStatus: "running",
+          provider: "codex",
+          cwd: root,
+          createdAt: now,
+          updatedAt: now,
+        }),
+      );
+      const autoDispatched: string[] = [];
+      const autoRecovery = createRestartRecovery({
+        storage,
+        stateFile,
+        settings: () => ({ mode: autoMode, prompt: "Resume working." }),
+        eligible: async () => true,
+        dispatch: async (id) => {
+          autoDispatched.push(id);
+        },
+        report: () => {},
+      });
+      await autoRecovery.prepareStartup();
+      autoRecovery.resumePending();
+      await autoRecovery.waitForResume("auto-agent", new AbortController().signal);
+      expect(autoDispatched).toEqual(["auto-agent"]);
+      expect((await autoRecovery.listInterrupted()).sessions).toEqual([]);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("sanitizeInterruptedText redacts tokens and bounds length", () => {
+  expect(sanitizeInterruptedText("Bearer abcdefgh1234567890", 80)).toBe("[REDACTED]");
+  expect(sanitizeInterruptedText("ghp_1234567890abcdefghij1234567890", 80)).toBe("[REDACTED]");
+  expect(sanitizeInterruptedText("password=mysecretpass", 80)).toBe("password=[REDACTED]");
+  const longText = "a".repeat(300);
+  const bounded = sanitizeInterruptedText(longText, 40)!;
+  expect(bounded.length).toBeLessThanOrEqual(40);
+  expect(bounded.endsWith("...")).toBe(true);
+});
+
+test("explicitly frozen and checkpointed agents survive reboot untouched across all recovery modes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-frozen-"));
+  const stateFile = join(root, "interrupted-sessions.json");
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    const now = "2027-01-02T05:00:00.000Z";
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id: "frozen-meta",
+        title: "Frozen via metadata",
+        lastStatus: "running",
+        metadata: { "agent-freeze": { status: "checkpointed", kind: "durable-session" } },
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id: "frozen-label",
+        title: "Frozen via label",
+        lastStatus: "running",
+        labels: { "agent-freeze.status": "frozen" },
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id: "frozen-checkpoint-file",
+        title: "Frozen via plugin checkpoint",
+        lastStatus: "running",
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+    await storage.upsert(
+      parseStoredAgentRecord({
+        id: "crashed-worker",
+        title: "Crashed worker",
+        lastStatus: "running",
+        provider: "codex",
+        cwd: root,
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
+
+    const checkpointIds = new Set(["frozen-checkpoint-file"]);
+    const isFrozen = async (record: { id: string }) => checkpointIds.has(record.id);
+    const discarded: string[] = [];
+
+    // 1. Prompt mode: captures only the crashed worker; frozen workers are untouched and not prompted.
+    const promptRecovery = createRestartRecovery({
+      storage,
+      stateFile,
+      processes: {
+        agentIds: () => ["frozen-meta"],
+        takeOver: async () => true,
+        discard: async (id) => {
+          discarded.push(id);
+        },
+      },
+      settings: () => ({ mode: "prompt", prompt: "Resume working." }),
+      eligible: async () => true,
+      isFrozen,
+      dispatch: async () => {},
+      report: () => {},
+    });
+
+    await promptRecovery.captureRunningAgents();
+    expect((await storage.get("frozen-meta"))?.resumeOnStartup).toBeUndefined();
+    expect((await storage.get("frozen-label"))?.resumeOnStartup).toBeUndefined();
+    expect((await storage.get("frozen-checkpoint-file"))?.resumeOnStartup).toBeUndefined();
+    expect((await storage.get("crashed-worker"))?.resumeOnStartup).toBe(true);
+
+    const writes = vi.spyOn(storage, "upsert");
+    await promptRecovery.prepareStartup();
+    expect(writes.mock.calls.map(([record]) => record.id)).toEqual(["crashed-worker"]);
+    expect(discarded).toEqual([]);
+
+    // Frozen workers keep their exact persisted status & metadata across reboot.
+    expect((await storage.get("frozen-meta"))?.lastStatus).toBe("running");
+    expect((await storage.get("frozen-meta"))?.metadata).toEqual({
+      "agent-freeze": { status: "checkpointed", kind: "durable-session" },
+    });
+    expect((await storage.get("frozen-label"))?.lastStatus).toBe("running");
+    expect((await storage.get("frozen-checkpoint-file"))?.lastStatus).toBe("running");
+
+    // Only the crashed worker appears in the Restore Bar batch.
+    const listed = await promptRecovery.listInterrupted();
+    expect(listed.sessions.map((s) => s.agentId)).toEqual(["crashed-worker"]);
+
+    // 2. Auto mode: never auto-dispatches or clobbers frozen workers.
+    const autoDispatched: string[] = [];
+    const autoRecovery = createRestartRecovery({
+      storage,
+      stateFile,
+      settings: () => ({ mode: "auto", prompt: "Resume working." }),
+      eligible: async () => true,
+      isFrozen,
+      dispatch: async (id) => {
+        autoDispatched.push(id);
+      },
+      report: () => {},
+    });
+    await autoRecovery.prepareStartup();
+    autoRecovery.resumePending();
+    expect(autoDispatched).toEqual([]);
+    expect((await storage.get("frozen-meta"))?.lastStatus).toBe("running");
+    expect((await storage.get("frozen-checkpoint-file"))?.lastStatus).toBe("running");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("keeps candidate 101 across reboot and reveals it when a visible session is resolved", async () => {
+  const root = await createTempDir("restart-recovery-overflow-", { cleanup: "manual" });
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    const timestamp = "2027-01-02T05:00:00.000Z";
+    for (let index = 0; index < 101; index += 1) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id: `session-${String(index).padStart(3, "0")}`,
+          provider: "test-provider",
+          cwd: root,
+          lastStatus: "running",
+          createdAt: timestamp,
+          updatedAt: timestamp,
+        }),
+      );
+    }
+    const boot = () =>
+      createRestartRecovery({
+        storage,
+        stateFile: join(root, "interrupted-sessions.json"),
+        settings: () => ({ mode: "prompt", prompt: "" }),
+        eligible: async () => true,
+        dispatch: async () => {},
+        report: () => {},
+      });
+    const first = boot();
+    await first.prepareStartup();
+    const page = await first.listInterrupted();
+    expect(page.sessions).toHaveLength(100);
+    const visible = new Set(page.sessions.map((entry) => entry.agentId));
+    first.close();
+    const reboot = boot();
+    await reboot.prepareStartup();
+    const next = await reboot.resolveInterrupted({ dismissIds: [page.sessions[0]!.agentId] });
+    expect(next.sessions).toHaveLength(100);
+    expect(next.sessions.some((entry) => !visible.has(entry.agentId))).toBe(true);
+  } finally {
+    await removeTempDir(root);
+  }
+});
+
+test.each(["corrupt", "unreadable"])(
+  "quarantines a %s external freeze checkpoint",
+  async (mode) => {
+    const root = await createTempDir("restart-recovery-unknown-freeze-", { cleanup: "manual" });
+    try {
+      const storage = new AgentStorage(root, createTestLogger());
+      const timestamp = "2027-01-02T05:00:00.000Z";
+      const record = parseStoredAgentRecord({
+        id: "unknown",
+        provider: "test-provider",
+        cwd: root,
+        lastStatus: "running",
+        resumeOnStartup: true,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      });
+      await storage.upsert(record);
+      const dispatch = vi.fn();
+      const recovery = createRestartRecovery({
+        storage,
+        settings: () => ({ mode: "auto", prompt: "" }),
+        eligible: async () => true,
+        isFrozen: async () => {
+          if (mode === "corrupt") JSON.parse("{");
+          throw Object.assign(new Error("cannot read manifest"), { code: "EACCES" });
+        },
+        dispatch,
+        report: () => {},
+      });
+      await recovery.prepareStartup();
+      recovery.resumePending();
+      expect(recovery.hasPending(record.id)).toBe(false);
+      expect(dispatch).not.toHaveBeenCalled();
+      expect(await storage.get(record.id)).toMatchObject({
+        lastStatus: "running",
+        resumeOnStartup: true,
+      });
+    } finally {
+      await removeTempDir(root);
+    }
+  },
+);

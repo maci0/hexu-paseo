@@ -78,6 +78,15 @@ export class SqliteWorkspaceRegistry implements WorkspaceRegistry, WorkspaceLabe
     await this.loading;
   }
 
+  /**
+   * Refreshes the in-memory active workspace cache from SQLite WAL. Used when a warm-standby
+   * daemon activates after the previous daemon quiesced and flushed writes made during warm-up.
+   */
+  async reloadActiveFromDatabase(): Promise<void> {
+    await this.initialize();
+    this.active = byWorkspaceId(this.table.readActive());
+  }
+
   async hasPersistedState(): Promise<boolean> {
     if (this.table.count() > 0 || this.table.readLegacyImport() !== null) return true;
     if (isPreviousTableAuthoritative(this.database, "workspace_registry_state")) return true;

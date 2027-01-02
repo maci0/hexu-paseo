@@ -29,6 +29,19 @@ import {
   type DaemonPasswordStatus,
 } from "../../auth/daemon-password-store.js";
 import { PermissionCeilingError, type DaemonPermission } from "../../authorization/index.js";
+import type { AgentIsolationDaemonStatus } from "../../agent/isolation/index.js";
+
+const terminalCleanupReads = new Map<string, ReturnType<typeof readUnconfirmedTerminalCleanup>>();
+
+function readTerminalCleanupForStatus(paseoHome: string) {
+  const pending = terminalCleanupReads.get(paseoHome);
+  if (pending) return pending;
+  const read = readUnconfirmedTerminalCleanup(paseoHome).finally(() => {
+    terminalCleanupReads.delete(paseoHome);
+  });
+  terminalCleanupReads.set(paseoHome, read);
+  return read;
+}
 
 export interface DaemonRuntimeConfig {
   listen: string | null;
@@ -94,6 +107,7 @@ export interface DaemonSessionOptions {
   getPermissions: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
   reloadConfig: () => Promise<DaemonConfigReloadResult>;
+  getAgentIsolationStatus?: () => AgentIsolationDaemonStatus | null;
   compactDatabase?: (
     options?: CompactDatabaseOptions,
   ) => CompactDatabaseResult | Promise<CompactDatabaseResult>;
@@ -132,6 +146,7 @@ export class DaemonSession {
   private readonly selfUpdate: DaemonSelfUpdateSessionController;
   private readonly hubRelationships: HubRelationshipManagement | null;
   private readonly reloadConfig: () => Promise<DaemonConfigReloadResult>;
+  private readonly getAgentIsolationStatus: (() => AgentIsolationDaemonStatus | null) | undefined;
   private readonly compactDatabase: DaemonSessionOptions["compactDatabase"];
 
   constructor(options: DaemonSessionOptions) {
@@ -157,6 +172,7 @@ export class DaemonSession {
     this.getPermissions = options.getPermissions;
     this.hubRelationships = options.hubRelationships ?? null;
     this.reloadConfig = options.reloadConfig;
+    this.getAgentIsolationStatus = options.getAgentIsolationStatus;
     this.compactDatabase = options.compactDatabase;
     this.selfUpdate = new DaemonSelfUpdateSessionController({
       clientId: this.clientId,
@@ -367,7 +383,7 @@ export class DaemonSession {
     // Read outside the degraded-status fallback below: a status that cannot say whether
     // terminal cleanup finished must fail the request, not report that nothing is left.
     const [unconfirmedRecords, listenStatus] = await Promise.all([
-      readUnconfirmedTerminalCleanup(this.paseoHome),
+      readTerminalCleanupForStatus(this.paseoHome),
       this.daemonRuntimeConfig?.getListenStatus?.(caller.localEndpoint),
     ]);
     const terminalCleanupUnconfirmed = unconfirmedRecords.map(({ pid, role, reason, detail }) => ({
@@ -384,6 +400,7 @@ export class DaemonSession {
           passwordManagedByEnv: passwordStatus.managedByEnv,
         }
       : {};
+    const agentIsolationStatus = this.getAgentIsolationStatus?.();
     const known = {
       requestId: msg.requestId,
       serverId: this.serverId ?? "",
@@ -394,6 +411,7 @@ export class DaemonSession {
       ...listenStatus,
       ...passwordFields,
       ...(terminalsUnavailable ? { terminalsUnavailable } : {}),
+      ...(agentIsolationStatus ? { agentIsolation: agentIsolationStatus } : {}),
     };
     try {
       const details = await this.readDaemonStatusDetails(

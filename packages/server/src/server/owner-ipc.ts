@@ -186,6 +186,7 @@ export async function startOwnerListener(
     });
   });
 
+  let boundIdentity: { dev: number; ino: number } | null = null;
   let closed: Promise<void> | null = null;
   const close = (): Promise<void> => {
     if (closed) return closed;
@@ -194,9 +195,19 @@ export async function startOwnerListener(
       for (const socket of clients) socket.destroy();
       await new Promise<void>((done) => server.close(() => done()));
       if (!windows) {
-        await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
+        const shouldUnlink = await lstat(endpoint)
+          .then(
+            (info) =>
+              info.isSocket() &&
+              (boundIdentity === null ||
+                (info.dev === boundIdentity.dev && info.ino === boundIdentity.ino)),
+          )
+          .catch(() => false);
+        if (shouldUnlink) {
+          await unlink(endpoint).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== "ENOENT") throw error;
+          });
+        }
       }
     })();
     return closed;
@@ -205,6 +216,8 @@ export async function startOwnerListener(
   if (!windows) {
     try {
       await enforceUnixSocketMode(endpoint, unixUid!);
+      const statInfo = await lstat(endpoint);
+      boundIdentity = { dev: statInfo.dev, ino: statInfo.ino };
       for (const socket of clients) socket.destroy();
       ready = true;
     } catch (error) {

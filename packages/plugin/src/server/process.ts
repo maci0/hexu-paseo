@@ -205,18 +205,68 @@ function createMissingCommandChildProcess(
   return child;
 }
 
+const ISOLATION_ENV_ALLOWLIST_MARKER = "__PASEO_ISOLATION_ENV_ALLOWLIST";
+
+function matchesIsolationEnvKey(
+  key: string,
+  allowlist: readonly string[],
+  platform: NodeJS.Platform,
+): boolean {
+  const caseInsensitive = platform === "win32";
+  const candidate = caseInsensitive ? key.toUpperCase() : key;
+  for (const rawPattern of allowlist) {
+    const pattern = caseInsensitive ? rawPattern.toUpperCase() : rawPattern;
+    if (pattern.endsWith("*")) {
+      const prefix = pattern.slice(0, -1);
+      if (prefix.length > 0 && candidate.startsWith(prefix)) {
+        return true;
+      }
+    } else if (candidate === pattern) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function applyIsolationEnvAllowlist(
+  env: NodeJS.ProcessEnv | undefined,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv | undefined {
+  if (!env) return env;
+  const rawMarker = env[ISOLATION_ENV_ALLOWLIST_MARKER];
+  if (typeof rawMarker !== "string") return env;
+  let allowlist: string[] = [];
+  try {
+    const parsed = JSON.parse(rawMarker);
+    if (Array.isArray(parsed)) {
+      allowlist = parsed.filter((item): item is string => typeof item === "string");
+    }
+  } catch {
+    allowlist = [];
+  }
+  const scrubbed: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined || key === ISOLATION_ENV_ALLOWLIST_MARKER) continue;
+    if (matchesIsolationEnvKey(key, allowlist, platform)) {
+      scrubbed[key] = value;
+    }
+  }
+  return scrubbed;
+}
+
 export function withWindowsChildEnv(
   env: NodeJS.ProcessEnv | undefined,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv | undefined {
-  if (platform !== "win32") return env;
-  const base = env ?? process.env;
+  const filtered = applyIsolationEnvAllowlist(env, platform);
+  if (platform !== "win32") return filtered;
+  const base = filtered ?? process.env;
   const hasKey = Object.keys(base).some(
     (key) =>
       key.toLowerCase() === WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH.toLowerCase() &&
       base[key] !== undefined,
   );
-  if (hasKey) return env;
+  if (hasKey) return filtered;
   return { ...base, [WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH]: "1" };
 }
 

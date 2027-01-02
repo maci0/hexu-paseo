@@ -345,6 +345,7 @@ export class ScheduleService {
     schedule: StoredSchedule,
     runId: string,
   ) => Promise<ScheduleExecutionResult>;
+  private readonly activeDispatches = new Set<Promise<unknown>>();
   private readonly runningScheduleIds = new Set<string>();
   private readonly heartbeatStops = new Map<string, () => Promise<void>>();
   private readonly liveHeartbeatListeners = new Set<() => void>();
@@ -405,7 +406,7 @@ export class ScheduleService {
       return;
     }
     const timer = setInterval(() => {
-      void this.tick().catch((error) => {
+      void this.trackDispatch(this.tick(() => this.recovery === recovery)).catch((error) => {
         this.logger.error({ err: error }, "Failed to process schedule tick");
       });
     }, SCHEDULE_TICK_INTERVAL_MS);
@@ -414,7 +415,8 @@ export class ScheduleService {
     this.dispatchReady?.resolve();
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: { drain?: boolean }): Promise<void> {
+    const recovery = this.recovery;
     this.recovery = null;
     this.dispatchReady?.resolve();
     this.dispatchReady = null;
@@ -422,6 +424,22 @@ export class ScheduleService {
       clearInterval(this.tickTimer);
       this.tickTimer = null;
     }
+    if (options?.drain) {
+      await recovery;
+      const outcomes = await Promise.allSettled(this.activeDispatches);
+      const failures = outcomes.flatMap((outcome) =>
+        outcome.status === "rejected" ? [outcome.reason] : [],
+      );
+      if (failures.length > 0) {
+        throw new AggregateError(failures, failures.map(String).join("; "));
+      }
+    }
+  }
+
+  private trackDispatch<T>(work: Promise<T>): Promise<T> {
+    const tracked = work.finally(() => this.activeDispatches.delete(tracked));
+    this.activeDispatches.add(tracked);
+    return tracked;
   }
 
   async create(input: CreateScheduleInput): Promise<StoredSchedule> {
@@ -730,6 +748,10 @@ export class ScheduleService {
     if (!this.tickTimer || this.dispatchReady !== ready) {
       throw new Error("Schedule service stopped before dispatch");
     }
+    return this.trackDispatch(this.dispatchOnce(id));
+  }
+
+  private async dispatchOnce(id: string): Promise<StoredSchedule> {
     // Reserve synchronously before awaiting inspect, so two concurrent
     // runOnce calls (or a tick overlapping inspect) cannot both pass the
     // running check and start duplicate runs for the same schedule.
@@ -749,10 +771,11 @@ export class ScheduleService {
     return this.inspect(id);
   }
 
-  async tick(): Promise<void> {
+  async tick(canDispatch: () => boolean = () => true): Promise<void> {
     const now = this.now();
     const schedules = await this.store.listActive();
     for (const schedule of schedules) {
+      if (!canDispatch()) return;
       if (schedule.status !== "active" || !schedule.nextRunAt) {
         continue;
       }
@@ -964,54 +987,58 @@ export class ScheduleService {
         archiveOnFinish: schedule.target.config.archiveOnFinish,
       });
 
-    void (async () => {
-      try {
-        const waitResult = await this.agentManager.waitForAgentEvent(agentId, {
-          waitForActive: true,
-        });
-        if (waitResult.permission) {
-          throw new Error(`Scheduled agent ${agentId} is waiting for permission`);
-        }
-        if (waitResult.status === "error") {
-          throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agentId} failed`);
-        }
-        await this.finishRun({
-          scheduleId: schedule.id,
-          runId: run.id,
-          status: "succeeded",
-          agentId,
-          output: buildRunOutput({
-            output: waitResult.lastMessage ?? null,
-            timelineText: "",
-            finalText: "",
-          }),
-          error: null,
-          targetGone: false,
-          manual: false,
-        });
-      } catch (error) {
-        await this.finishRun({
-          scheduleId: schedule.id,
-          runId: run.id,
-          status: "failed",
-          agentId,
-          output: null,
-          error: error instanceof Error ? error.message : String(error),
-          targetGone: false,
-          manual: false,
-        });
-      } finally {
-        if (shouldArchiveWorkspace && run.workspaceId) {
-          await this.setRunCleanupPending(schedule.id, run.id, true).catch(() => undefined);
-          await this.archivePendingRunWorkspace(schedule.id, {
-            workspaceId: run.workspaceId,
-            agentId,
-            runId: run.id,
+    void this.trackDispatch(
+      (async () => {
+        try {
+          const waitResult = await this.agentManager.waitForAgentEvent(agentId, {
+            waitForActive: true,
           });
+          if (waitResult.permission) {
+            throw new Error(`Scheduled agent ${agentId} is waiting for permission`);
+          }
+          if (waitResult.status === "error") {
+            throw new Error(waitResult.lastMessage ?? `Scheduled agent ${agentId} failed`);
+          }
+          await this.finishRun({
+            scheduleId: schedule.id,
+            runId: run.id,
+            status: "succeeded",
+            agentId,
+            output: buildRunOutput({
+              output: waitResult.lastMessage ?? null,
+              timelineText: "",
+              finalText: "",
+            }),
+            error: null,
+            targetGone: false,
+            manual: false,
+          });
+        } catch (error) {
+          await this.finishRun({
+            scheduleId: schedule.id,
+            runId: run.id,
+            status: "failed",
+            agentId,
+            output: null,
+            error: error instanceof Error ? error.message : String(error),
+            targetGone: false,
+            manual: false,
+          });
+        } finally {
+          if (shouldArchiveWorkspace && run.workspaceId) {
+            await this.setRunCleanupPending(schedule.id, run.id, true).catch(() => undefined);
+            await this.archivePendingRunWorkspace(schedule.id, {
+              workspaceId: run.workspaceId,
+              agentId,
+              runId: run.id,
+            });
+          }
+          this.runningScheduleIds.delete(schedule.id);
         }
-        this.runningScheduleIds.delete(schedule.id);
-      }
-    })();
+      })(),
+    ).catch((error) => {
+      this.logger.error({ err: error }, "Failed to finalize surviving schedule run");
+    });
   }
 
   // Orphaned agent-target schedules (agent deleted while the daemon was down, or

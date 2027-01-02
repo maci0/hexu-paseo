@@ -3,7 +3,13 @@ import { fileURLToPath } from "node:url";
 import pLimit, { type LimitFunction } from "p-limit";
 import { ZodError } from "zod";
 import type * as build from "./compiler-build.js";
-import { isNativeBuild, spawnNativeCompiler } from "./native-sidecar.js";
+import { resolveNativePluginExecutable } from "./compiler-native.js";
+import {
+  isNativeBuild,
+  resolveNativePluginCache,
+  resolveNativePluginRuntime,
+  spawnNativeCompiler,
+} from "./native-sidecar.js";
 import type { PluginManifest } from "./manifest.js";
 import type { CompilerReply } from "./compiler-worker.js";
 
@@ -13,9 +19,8 @@ export {
   unpackedEsbuildBinaryFromPackageDir,
 } from "./compiler-esbuild.js";
 
-export type CompilerTask =
+type BundleTask =
   | { kind: "entries"; entries: Parameters<typeof build.compilePlugin>[0] }
-  | { kind: "resolve"; directory: string; version: string; builtinId?: string }
   | { kind: "directory"; directory: string; version: string; builtinId?: string }
   | {
       kind: "prepare";
@@ -24,18 +29,22 @@ export type CompilerTask =
       environment: NodeJS.ProcessEnv;
     };
 
+export type CompilerTask =
+  | BundleTask
+  | { kind: "resolve"; directory: string; version: string; builtinId?: string }
+  | { kind: "native"; bundle: string; runtime: string; cache: string };
+
 interface TaskResult {
   entries: Awaited<ReturnType<typeof build.compilePlugin>>;
   resolve: Awaited<ReturnType<typeof build.resolveDirectoryPlugin>>;
   directory: Awaited<ReturnType<typeof build.compileDirectoryPlugin>>;
   prepare: void;
+  native: string;
 }
 
 const IDLE_TIMEOUT_MS = 1_000;
 // Each worker holds a TypeScript heap and daemons run under a memory cap: do not scale with CPUs.
-// Native builds share one cache/build directory so Porffor reuses compiled SDK objects across
-// plugins, and Porffor already parallelizes across CPU cores, so native builds run one worker at
-// a time.
+// Native bundling workers have a higher startup cost and are recycled after each task.
 const DEFAULT_POOL_SIZE = 2;
 const NATIVE_POOL_SIZE = 1;
 
@@ -53,8 +62,21 @@ export class PluginCompiler {
   private readonly freeSlots: CompilerSlot[];
   private readonly accepted = new Set<Promise<unknown>>();
 
-  constructor(options: { forkWorker?: typeof fork; poolSize?: number; native?: boolean } = {}) {
+  private readonly nativeCompiler: CompilerSlot | undefined;
+  private readonly nativeCompileLimit = pLimit(1);
+  private readonly nativePaths: { runtime: string; cache: string } | undefined;
+
+  constructor(
+    options: {
+      forkWorker?: typeof fork;
+      poolSize?: number;
+      native?: boolean;
+      nativePaths?: { runtime: string; cache: string };
+    } = {},
+  ) {
     const native = options.native ?? isNativeBuild();
+    this.nativeCompiler = native ? new CompilerSlot(options.forkWorker ?? fork, true) : undefined;
+    this.nativePaths = options.nativePaths;
     const poolSize = options.poolSize ?? (native ? NATIVE_POOL_SIZE : DEFAULT_POOL_SIZE);
     this.limit = pLimit(poolSize);
     this.slots = Array.from(
@@ -64,14 +86,31 @@ export class PluginCompiler {
     this.freeSlots = [...this.slots];
   }
 
-  run<T extends CompilerTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
-    const result = this.limit(async () => {
+  run<T extends BundleTask>(task: T, onLog?: CompilerLog): Promise<TaskResult[T["kind"]]> {
+    const bundled = this.limit(async () => {
       const slot = this.freeSlots.pop()!;
       try {
         return await slot.run(task, onLog);
       } finally {
         this.freeSlots.push(slot);
       }
+    });
+    // Only misses enter the native compilation queue, after the bundling slot is free.
+    const nativeCompiler = this.nativeCompiler;
+    const result = bundled.then(async (value) => {
+      if (!nativeCompiler || !value || value.serverBundle === null) return value;
+      const bundle = value.serverBundle;
+      const { runtime, cache } = this.nativePaths ?? {
+        runtime: resolveNativePluginRuntime(),
+        cache: resolveNativePluginCache(),
+      };
+      const executable = await resolveNativePluginExecutable(bundle, runtime, cache);
+      const serverBundle = executable.ready
+        ? executable.path
+        : await this.nativeCompileLimit(() =>
+            nativeCompiler.run({ kind: "native", bundle, runtime, cache }, onLog),
+          );
+      return { ...value, serverBundle };
     });
     this.accepted.add(result);
     const forget = () => this.accepted.delete(result);
@@ -82,7 +121,7 @@ export class PluginCompiler {
   /** Finishes the tasks already accepted, then waits for every worker to exit. */
   async close(): Promise<void> {
     await Promise.allSettled(this.accepted);
-    await Promise.all(this.slots.map((slot) => slot.close()));
+    await Promise.all([...this.slots.map((slot) => slot.close()), this.nativeCompiler?.close()]);
   }
 }
 
@@ -122,8 +161,7 @@ class CompilerSlot {
     try {
       return await this.runOnce(task, onLog);
     } catch (error) {
-      // Native compilation is idempotent and runs in a Porffor worker; retry once on a fresh
-      // worker if the compiler process crashes unexpectedly.
+      // Compilation is idempotent. Retry once if a native worker crashes.
       if (this.native && task.kind !== "prepare" && error instanceof CompilerWorkerExitError) {
         return await this.runOnce(task, onLog);
       }
@@ -146,8 +184,7 @@ class CompilerSlot {
     } finally {
       if (this.worker === worker) {
         if (this.native) {
-          // Retire native compiler workers after each build so Porffor heap never accumulates
-          // across sequential plugin compilations on startup.
+          // Retire the native worker after each task to release its heap.
           this.stopWorker(worker);
           await this.stopping;
         } else {
@@ -291,7 +328,7 @@ class CompilerWorkerExitError extends Error {}
 
 const compiler = new PluginCompiler();
 
-export function runCompilerTask<T extends CompilerTask>(
+export function runCompilerTask<T extends BundleTask>(
   task: T,
   onLog?: CompilerLog,
 ): Promise<TaskResult[T["kind"]]> {

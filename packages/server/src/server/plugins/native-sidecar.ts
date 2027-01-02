@@ -7,8 +7,13 @@ import { attachNativeSidecarCodec } from "./native-sidecar-codec.js";
 
 export const isNativeBuild = (): boolean => process.versions.v8 === "0.0.0";
 
-/** Where the plugin compiler keeps the executables it builds. */
-export const NATIVE_PLUGIN_CACHE_ENV = "PASEO_NATIVE_PLUGIN_CACHE";
+export function resolveNativePluginRuntime(): string {
+  return path.join(path.dirname(process.execPath), "plugin-runtime");
+}
+
+export function resolveNativePluginCache(): string {
+  return process.env.PASEO_NATIVE_PLUGIN_CACHE || path.join(resolvePaseoHome(), "native-plugins");
+}
 
 export function resolveNativeCompilerBinary(
   root: string,
@@ -56,12 +61,11 @@ export function withNativeRuntimePath(
  * bundle into an executable (compiler-native.ts), and run that executable as the plugin process.
  */
 export function spawnNativeCompiler(stdio: StdioOptions): ChildProcess {
-  const root = path.join(path.dirname(process.execPath), "plugin-runtime");
+  const root = resolveNativePluginRuntime();
   const exe = process.platform === "win32" ? ".exe" : "";
   return spawnNativeSidecar(resolveNativeCompilerBinary(root), stdio, {
     ...process.env,
     ESBUILD_BINARY_PATH: path.join(root, `esbuild${exe}`),
-    [NATIVE_PLUGIN_CACHE_ENV]: path.join(resolvePaseoHome(), "native-plugins"),
   });
 }
 

@@ -926,6 +926,23 @@ test("non-sync paginated subscriptions (snapshotAgentIds: null) still emit remov
   expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "page-2-agent" }]);
 });
 
+test("creation can finish publishing the agent while its workspace update is pending", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: {} });
+  h.service.flushBootstrapped("sub");
+  h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1" }));
+  const workspaceUpdate = deferred<void>();
+  h.queueWorkspaceUpdates(workspaceUpdate.promise);
+  try {
+    await h.service.forwardLiveAgent(h.managed("a"), { waitForWorkspace: false });
+    expect(h.agentUpdates()).toHaveLength(1);
+    expect(h.workspaceUpdates).toEqual(["ws-1"]);
+  } finally {
+    workspaceUpdate.resolve();
+    await h.service.flushPendingUpdates();
+  }
+});
+
 test("does not block a subsequent agent_update behind a slow workspace update", async () => {
   const h = buildHarness();
   h.service.beginSubscription({ subscriptionId: "sub", filter: {} });

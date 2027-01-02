@@ -12221,10 +12221,24 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
 });
 
 describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
-  async function openTurn(transformers?: AcpTransformer[], settleDelayMs?: number) {
+  async function openTurn(
+    transformers?: AcpTransformer[],
+    settleDelayMs?: number,
+    autoApprove = false,
+  ) {
     const prompts: AcpRequestMessage[] = [];
     let cancels = 0;
     const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "default",
+          options: [{ value: "default", name: "Default" }],
+        },
+      ],
       handleMessage(_, message) {
         if (!("method" in message) || message.method !== "session/cancel") return false;
         cancels++;
@@ -12242,13 +12256,22 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
       connector: harness.connector,
       transformers,
       acpOptions: {
+        ...(autoApprove
+          ? {
+              autoAcceptMode: {
+                mode: { id: "full-access", label: "Full access" },
+                nativeMode: "default",
+                default: true,
+              },
+            }
+          : {}),
         deferTurnOnRunningTools: {
           steerPendingPrompt: true,
           quietLimitMs: 10_000,
           ...(settleDelayMs !== undefined ? { settleDelayMs } : {}),
         },
       },
-    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer"] });
+    }).connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer", "permission"] });
     onTestFinished(() => connection.close());
     const events: ProviderEvent[] = [];
     connection.onEvent((event) => events.push(event));
@@ -12278,6 +12301,7 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
       events,
       prompts,
       peer,
+      connection,
       notify,
       send,
       received,
@@ -12332,6 +12356,94 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
       },
     };
   }
+
+  it.each(["manual permission", "question", "automatic permission"] as const)(
+    "holds a follow-up behind a %s until the initial prompt drains",
+    async (kind) => {
+      const t = await openTurn(undefined, undefined, kind === "automatic permission");
+      const question = kind === "question";
+      const answer = question
+        ? t.peer.request("elicitation/create", {
+            sessionId: "connector-session",
+            mode: "form",
+            message: "Pick one",
+            requestedSchema: {
+              type: "object",
+              properties: { choice: { type: "string", enum: ["yes", "no"] } },
+            },
+          })
+        : t.peer.request("session/request_permission", {
+            sessionId: "connector-session",
+            toolCall: { toolCallId: "tool-1", title: "Run a tool" },
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          });
+      if (kind === "automatic permission") {
+        await t.send("follow-up");
+        await expect(answer).resolves.toEqual({
+          outcome: { outcome: "selected", optionId: "allow" },
+        });
+        expect(t.events.some((e) => e.type === "session.permission")).toBe(false);
+      } else {
+        const pending = await waitForEvent(t.events, (e) => e.type === "session.permission");
+        if (pending.type !== "session.permission") throw new Error("Expected permission");
+        expect(pending.request.kind).toBe(question ? "question" : "tool");
+        await t.send("follow-up");
+        await t.reply("Waiting for the answer");
+        await t.received();
+        await t.connection.send({
+          type: "session.permission",
+          sessionId: "session-1",
+          permissionId: pending.request.id,
+          response: question ? { behavior: "deny" } : { behavior: "allow" },
+        });
+        await expect(answer).resolves.toEqual(
+          question
+            ? { action: "decline" }
+            : { outcome: { outcome: "selected", optionId: "allow" } },
+        );
+      }
+      await t.reply("Permission response received");
+      await t.received();
+      t.respond(0);
+      await t.received("follow-up");
+      t.respond(1);
+      await t.expectEnd("completed");
+      expect(t.notices()).toEqual([]);
+      expect(t.cancels()).toBe(0);
+    },
+  );
+
+  it.each([false, true])(
+    "retries a busy wire steer in order without a notice (initial responds first: %s)",
+    async (initialFirst) => {
+      const t = await openTurn();
+      await t.send("A");
+      await t.send("B");
+      await t.received("A");
+      if (initialFirst) t.respond(0, "max_tokens");
+      t.peer.reject(
+        t.prompts[1]!,
+        "The running prompt is waiting for a permission or question answer",
+      );
+      if (!initialFirst) {
+        await t.reply("Still running");
+        await t.received("A");
+        t.respond(0);
+      }
+      await t.received("A", "A");
+      t.respond(2);
+      await t.received("A", "A", "B");
+      t.respond(3);
+      await t.expectEnd("completed");
+      expect(t.notices()).toEqual([]);
+      expect(t.cancels()).toBe(0);
+      expect(
+        t.events
+          .filter((e) => e.type === "timeline.item" && e.item.type === "user_message")
+          .map((e) => ("item" in e ? e.item.id : undefined)),
+      ).toEqual(["initial", "A", "B"]);
+    },
+  );
 
   it.each([1, 2])(
     "ignores a superseded token limit with steer %i answering first",

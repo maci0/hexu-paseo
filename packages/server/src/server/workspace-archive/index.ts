@@ -136,6 +136,8 @@ export type WorkspaceArchiveFactory = (dependencies: ArchiveDependencies) => Wor
 interface ResolvedArchiveTarget {
   backing: WorkspaceBacking | null;
   teardownTargets: Array<{ workspaceId: string; cwd: string }>;
+  /** Another workspace still works in this folder and runs the same teardown when it is archived. */
+  teardownLater?: boolean;
   checkoutWorkspaceIds: string[];
   setupWorkspaceIds: string[];
   workspaceIds: string[];
@@ -359,6 +361,7 @@ export function createWorkspaceArchive(
             backing: target.backing,
             dependencies,
             teardownTargets: target.teardownTargets,
+            teardownLater: target.teardownLater,
             checkoutWorkspaceIds: target.checkoutWorkspaceIds,
             archivedWorkspaceIds,
             requestId: request.requestId,
@@ -526,6 +529,7 @@ async function disposeBackingAfterRecordArchive(input: {
   backing: WorkspaceBacking;
   dependencies: ArchiveDependencies;
   teardownTargets: ReadonlyArray<{ workspaceId: string; cwd: string }>;
+  teardownLater?: boolean;
   checkoutWorkspaceIds: readonly string[];
   archivedWorkspaceIds: readonly string[];
   requestId: string;
@@ -544,6 +548,7 @@ async function disposeBackingAfterRecordArchive(input: {
     teardownTargets: input.teardownTargets.filter((item) =>
       archivedWorkspaceIdSet.has(item.workspaceId),
     ),
+    teardownLater: input.teardownLater,
     checkoutWorkspaceIds: input.checkoutWorkspaceIds,
     requestId,
     checkpoint,
@@ -674,9 +679,17 @@ async function resolveArchiveTarget(
       },
       dependencies,
     );
+    const matchesCwd = createRealpathAwarePathMatcher(record.cwd);
+    const teardownLater = activeOnCheckout.some(
+      (workspace) =>
+        workspace.workspaceId !== workspaceId &&
+        workspace.isPaseoOwnedWorktree === true &&
+        matchesCwd(workspace.cwd),
+    );
     return {
       backing,
       teardownTargets: isArchived ? [] : [{ workspaceId, cwd: record.cwd }],
+      teardownLater,
       checkoutWorkspaceIds,
       setupWorkspaceIds: [workspaceId],
       workspaceIds: isArchived ? [] : [workspaceId],

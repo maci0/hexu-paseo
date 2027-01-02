@@ -171,6 +171,73 @@ async function setup(
   };
 }
 
+test("reports per-plugin context after launch through list and cached catalog replies", async () => {
+  const prompt = "Use café ☕.";
+  const source = pluginSource.replace(
+    "tools: [...request.tools, tool]",
+    `appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ${JSON.stringify(prompt)}], tools: [...request.tools, tool]`,
+  );
+  const h = await setup(false, source);
+  try {
+    const uiDir = path.join(h.directory, "ui-only");
+    await mkdir(uiDir);
+    await writeFile(
+      path.join(uiDir, "paseo-plugin.json"),
+      JSON.stringify({ id: "ui-only", requirements: { paseo: ">=0.14.0-beta.1" } }),
+    );
+    await writeFile(
+      path.join(uiDir, "index.client.ts"),
+      "export default function contribute() { return () => {}; }",
+    );
+    await h.client.installDirectoryPlugin(uiDir);
+
+    const initialCatalog = await h.client.getPluginCatalog();
+    expect(initialCatalog.find(({ id }) => id === "tools-test")?.contextStats).toMatchObject({
+      totalBytes: 0,
+      measuredAgents: 0,
+    });
+    const agent = await h.create({ x: "y" });
+    const tool = h.daemon.daemon.agentManager
+      .getPluginTools(agent.id)
+      .find(({ name }) => name === "plugin_echo")!;
+    const { name, description, inputSchema } = tool;
+    const toolBytes = Buffer.byteLength(JSON.stringify({ name, description, inputSchema }));
+    const promptBytes = Buffer.byteLength(prompt);
+    const expected = {
+      systemPromptBytes: promptBytes,
+      systemPromptTokens: Math.ceil(promptBytes / 4),
+      toolCount: 1,
+      toolSchemaBytes: toolBytes,
+      toolSchemaTokens: Math.ceil(toolBytes / 4),
+      totalBytes: promptBytes + toolBytes,
+      totalTokens: Math.ceil((promptBytes + toolBytes) / 4),
+      tools: [{ name, bytes: toolBytes, tokens: Math.ceil(toolBytes / 4) }],
+      measuredAgents: 1,
+    };
+    const plugins = await h.client.listPlugins();
+    expect(plugins.find(({ id }) => id === "tools-test")?.contextStats).toEqual(expected);
+    expect(plugins.find(({ id }) => id === "ui-only")?.contextStats).toEqual({
+      systemPromptBytes: 0,
+      systemPromptTokens: 0,
+      toolCount: 0,
+      toolSchemaBytes: 0,
+      toolSchemaTokens: 0,
+      totalBytes: 0,
+      totalTokens: 0,
+      tools: [],
+      measuredAgents: 0,
+    });
+    const catalog = await h.client.getPluginCatalog();
+    expect(catalog.find(({ id }) => id === "tools-test")?.contextStats).toEqual(expected);
+    await h.create();
+    expect(
+      (await h.client.listPlugins()).find(({ id }) => id === "tools-test")?.contextStats,
+    ).toMatchObject({ totalTokens: 0, toolCount: 0, measuredAgents: 2 });
+  } finally {
+    await h.close();
+  }
+});
+
 test("session hooks attach tools only to matching agents over MCP, with validated input and caller context", async () => {
   const h = await setup();
   try {

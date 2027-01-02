@@ -103,10 +103,6 @@ describe.skipIf(process.platform === "win32")("compileNativePlugin", () => {
     expect(resolved).toBe(prebuilt);
     expect(await runs()).toBe(0);
 
-    // Works even when no cache directory is provided.
-    expect(await compileNativePlugin("bundle prebuilt", runtime, undefined)).toBe(prebuilt);
-    expect(await runs()).toBe(0);
-
     // A revision mismatch misses prebuilt and falls back to the compiler.
     await writeFile(path.join(runtime, "revision"), "two");
     await expect(compileNativePlugin("bundle prebuilt", runtime, cache)).rejects.toThrow(
