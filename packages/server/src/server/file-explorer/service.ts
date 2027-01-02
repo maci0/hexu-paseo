@@ -1,3 +1,4 @@
+import { assertBinaryTransferPath, readBinaryTransferChunk } from "../../files/binary-transfer.js";
 import { constants, promises as fs, type BigIntStats, type Dirent, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
@@ -722,6 +723,38 @@ export async function readExplorerFileBytes({
 }
 
 const MAX_INLINE_PREFETCH_BYTES = 4 * 1024 * 1024;
+
+export async function readExplorerBinaryTransferChunk(
+  { root, relativePath = "" }: ReadFileParams,
+  request: { offset: number; revision?: string },
+  checkResolvedPath: (path: string) => void,
+) {
+  assertBinaryTransferPath(relativePath);
+  const filePath = await resolveScopedPath({ root, relativePath });
+  checkResolvedPath(filePath.resolvedPath);
+  const flags =
+    process.platform === "win32"
+      ? READ_FILE_OPEN_FLAGS
+      : READ_FILE_OPEN_FLAGS | constants.O_NONBLOCK;
+  const handle = await fs.open(filePath.resolvedPath, flags);
+  try {
+    const stats = await handle.stat({ bigint: true });
+    if (!stats.isFile()) throw new Error("Requested path is not a file");
+    const version = (stat: BigIntStats) => `${fileRevision(stat)}:${stat.ctimeNs}`;
+    const revision = version(stats);
+    if ((request.offset > 0 || request.revision !== undefined) && request.revision !== revision) {
+      throw new Error("File changed during transfer");
+    }
+    const size = Number(stats.size);
+    const chunk = await readBinaryTransferChunk(handle, size, request.offset);
+    if (version(await handle.stat({ bigint: true })) !== revision) {
+      throw new Error("File changed during transfer");
+    }
+    return { ...chunk, offset: request.offset, size, revision };
+  } finally {
+    await handle.close();
+  }
+}
 
 export async function streamExplorerFile(
   { root, relativePath }: ReadFileParams,

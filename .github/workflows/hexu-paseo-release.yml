@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       hexu_ref:
-        description: Branch, tag, or commit of maci0/hexu used for native hexud builds
+        description: Branch, tag, or commit of hexuai/hexu used for native hexud builds
         type: string
         default: 'main'
       build_native:
-        description: Also build native Porffor hexud binaries using maci0/hexu
+        description: Also build native Porffor hexud binaries using hexuai/hexu
         type: boolean
         default: true
       quick:
@@ -126,10 +126,10 @@ jobs:
         with:
           path: hexu-paseo
           persist-credentials: false
-      - name: Check out maci0/hexu build harness
+      - name: Check out hexuai/hexu build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
-          repository: maci0/hexu
+          repository: hexuai/hexu
           ref: ${{ inputs.hexu_ref || 'main' }}
           path: hexu
           submodules: true

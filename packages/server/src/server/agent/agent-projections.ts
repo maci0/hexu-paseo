@@ -948,6 +948,12 @@ export function toRecentProviderSessionDescriptorPayload(
     firstPromptPreview: session.firstPromptPreview,
     lastPromptPreview: session.lastPromptPreview,
     lastActivityAt: session.lastActivityAt.toISOString(),
+    ...(session.partial ? { partial: session.partial } : {}),
+    ...(session.skipped ? { skipped: session.skipped } : {}),
+    ...(session.model ? { model: session.model } : {}),
+    ...(session.tiny ? { tiny: true } : {}),
+    ...(session.missingFolder ? { missingFolder: true } : {}),
+    ...(session.alreadyImported ? { alreadyImported: true } : {}),
   };
 }
 

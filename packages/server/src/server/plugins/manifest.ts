@@ -25,18 +25,33 @@ const PluginAssetPathSchema = z
       value.split("/").at(-1) !== ".",
     "Expected a relative file path inside the plugin package",
   );
-const PluginManifestSchema = z.object({
-  id: PluginIdSchema,
-  name: z.string().trim().min(1).optional(),
-  description: z.string().trim().min(1).optional(),
-  icon: PluginAssetPathSchema.refine(
-    (value) => /\.png$/i.test(value),
-    "Expected a relative path to a PNG",
-  ).optional(),
-  media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
-  requirements: PluginRequirementsSchema.strip().optional(),
-  build: z.array(PluginBuildCommandSchema).min(1).optional(),
-});
+const WasmPath = PluginAssetPathSchema.refine((value) => value.endsWith(".wasm"));
+const WasmManifest = z
+  .strictObject({
+    abi: z.literal(1),
+    ui: WasmPath.optional(),
+    server: WasmPath.optional(),
+  })
+  .refine(({ ui, server }) => ui || server, "Missing WASM role");
+const PluginManifestSchema = z
+  .object({
+    id: PluginIdSchema,
+    name: z.string().trim().min(1).optional(),
+    description: z.string().trim().min(1).optional(),
+    icon: PluginAssetPathSchema.refine(
+      (value) => /\.png$/i.test(value),
+      "Expected a relative path to a PNG",
+    ).optional(),
+    media: z.array(z.union([PluginAssetPathSchema, z.url({ protocol: /^https$/ })])).optional(),
+    requirements: PluginRequirementsSchema.strip().optional(),
+    build: z.array(PluginBuildCommandSchema).min(1).optional(),
+    wasm: WasmManifest.optional(),
+    managerActions: z.unknown().optional(),
+  })
+  .refine(
+    (manifest) => !(manifest.wasm && manifest.build),
+    "WASM plugins cannot run build commands",
+  );
 
 const KNOWN_REQUIREMENT_KEYS = new Set(Object.keys(PluginRequirementsSchema.shape));
 

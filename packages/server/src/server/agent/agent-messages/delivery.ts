@@ -43,6 +43,8 @@ import {
   type PromptCallerIdentity,
   type QueuedMessageSender,
   type QueuedMessageUrgency,
+  type EditStoreResult,
+  type QueueEdit,
   type WithdrawStoreResult,
 } from "./store.js";
 
@@ -345,6 +347,7 @@ export interface AgentMessageDelivery {
   list(recipientId: string): Promise<{ held: boolean; items: PersistedQueuedMessage[] }>;
   /** Settles with the delivery of a message still in the queue. Undefined once it has left. */
   dispatchOf(recipientId: string, messageId: string): Promise<unknown> | undefined;
+  edit(recipientId: string, messageId: string, changes: QueueEdit): Promise<EditStoreResult>;
   /** Take one message back, unless a dispatch already has it. */
   withdraw(recipientId: string, messageId: string): Promise<WithdrawStoreResult>;
   /** Release a message now, with everything queued before it. */
@@ -1299,11 +1302,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       onDone?: () => void;
     },
   ): void {
-    const ahead = [...inbox.messages];
+    const reserved = new Set(inbox.messages);
     const stopped = watchForStop(inbox);
     run(recipientId, async () => {
       hooks?.onStart?.();
       try {
+        // A move can place a later reservation ahead of this step's messages.
+        // Keep the reordered prefix intact until that later step runs.
+        const firstUnreserved = inbox.messages.findIndex((message) => !reserved.has(message));
+        const ahead =
+          firstUnreserved === -1 ? [...inbox.messages] : inbox.messages.slice(0, firstUnreserved);
         if (!stopped()) await advance(recipientId, inbox, ahead, stopped, hooks?.onDispatched);
       } finally {
         hooks?.onDone?.();
@@ -1946,6 +1954,29 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     dispatchOf(recipientId, messageId) {
       return inboxes.get(recipientId)?.messages.find((message) => message.id === messageId)?.receipt
         .dispatched;
+    },
+    edit(recipientId, messageId, changes) {
+      return this.runInOrder(recipientId, async () => {
+        if (closed) throw new Error("Agent message delivery is closed");
+        if (unclearedIds.get(recipientId)?.has(messageId)) return { status: "not_found" };
+        const result = await store.edit(recipientId, messageId, changes);
+        if (result.status !== "edited") return result;
+        const inbox = inboxes.get(recipientId);
+        if (inbox) {
+          const records = new Map(result.items.map((item) => [item.id, item]));
+          const target = inbox.messages.find((message) => message.id === messageId);
+          if (target && changes.text !== undefined) {
+            target.text = changes.text;
+            target.outOfBandDeclined = false;
+          }
+          inbox.messages.sort(
+            (left, right) =>
+              (records.get(left.id)?.seq ?? Infinity) - (records.get(right.id)?.seq ?? Infinity),
+          );
+        }
+        changed(recipientId);
+        return result;
+      });
     },
     async withdraw(recipientId, messageId) {
       const result = await store.withdraw(recipientId, messageId);

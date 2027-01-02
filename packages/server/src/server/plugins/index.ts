@@ -178,7 +178,7 @@ export class PluginService {
   private started = false;
   private startupComplete = false;
   /** Plugins from startup that have not started or failed yet. */
-  private readonly startingPlugins = new Set<string>();
+  private readonly startingPlugins = new Map<string, Promise<void>>();
   private lateStarts: Promise<void> | null = null;
   private requestStop: () => void = () => undefined;
   private readonly stopRequested = new Promise<void>((resolve) => {
@@ -323,6 +323,21 @@ export class PluginService {
 
   readonly openSession: PluginSessionsRuntime["openSession"] = async (request, caller) => {
     await this.waitForRequiredPluginsReady();
+    // Opening before account routing is ready can fork a conversation into the default HOME.
+    if (request.provider === "antigravity") {
+      const id = "paseo-subscriptions";
+      const config = this.configStore.get();
+      const source = config.plugins?.[id];
+      if (config.pluginsEnabled && source && source.enabled !== false) {
+        const starting = this.startingPlugins.get(id);
+        if (starting) await Promise.race([starting, this.stopRequested]);
+        if (!this.runtime.catalog().some((plugin) => plugin.id === id)) {
+          throw new Error(
+            "Paseo Subscriptions is unavailable. Reload it before opening an Antigravity session.",
+          );
+        }
+      }
+    }
     if (this.runtime.sessionAttachments)
       return this.runtime.sessionAttachments.open(request, caller);
     return { ...request, tools: [], mcpServers: {}, mcpServerOwners: {} };
@@ -480,6 +495,9 @@ export class PluginService {
     if (this.started) return;
     this.started = true;
     const config = this.configStore.get();
+    await this.managedSources?.repair(config.plugins ?? {}).catch(() => {
+      this.logger.warn("Unable to save repaired plugin source metadata");
+    });
     const enabledRequired = Object.entries(config.plugins ?? {})
       .filter(([, source]) => source.enabled !== false && source.required === true)
       .map(([pluginId]) => pluginId)
@@ -551,7 +569,7 @@ export class PluginService {
       return;
     }
     this.logger.info(
-      { plugins: [...this.startingPlugins] },
+      { plugins: [...this.startingPlugins.keys()] },
       "Accepting clients while plugins are still starting",
     );
     const late = (async () => {
@@ -1020,7 +1038,6 @@ export class PluginService {
       items: configuredIds,
       after: builtins,
       start: async (pluginId, publishTurn) => {
-        this.startingPlugins.add(pluginId);
         const starting = (async () => {
           if (this.builtinPluginIds.has(pluginId)) await publishTurn;
           await this.startConfigured(pluginId, { publishTurn, announceProviders });
@@ -1029,6 +1046,7 @@ export class PluginService {
           if (publishImmediately) this.notify(pluginId);
           else completed.add(pluginId);
         });
+        this.startingPlugins.set(pluginId, starting);
         if (requiredIds.has(pluginId)) required.push(starting);
         await starting;
       },

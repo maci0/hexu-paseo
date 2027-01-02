@@ -170,5 +170,7 @@ export async function createRepo(daemon, name) {
     "-m",
     "Fixture",
   );
+  git("config", "user.name", "Interop");
+  git("config", "user.email", "interop@example.invalid");
   return cwd;
 }

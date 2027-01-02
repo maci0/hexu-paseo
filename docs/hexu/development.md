@@ -31,7 +31,7 @@ If cross-package TypeScript errors appear after editing `packages/protocol`, `pa
 
 ## Upstream sync discipline
 
-`maci0/hexu-paseo` merges upstream `getpaseo/paseo` regularly into `0.23.2-tp`. To keep daily syncs conflict-free:
+`hexuai/hexu-paseo` merges upstream `getpaseo/paseo` regularly into `0.23.2-tp`. To keep daily syncs conflict-free:
 
 1. **Keep hexu docs inside `docs/hexu/`.** Do not edit upstream `README.md`, `CLAUDE.md`, or upstream `docs/*.md` for hexu-specific explanations.
 2. **Keep hexu CI/release separate.** Put hexu automation in `.github/workflows/hexu-paseo-*.yml` rather than rewriting upstream workflows.
@@ -40,11 +40,11 @@ If cross-package TypeScript errors appear after editing `packages/protocol`, `pa
 
 ## CI and releases
 
-Two hexu-owned workflows govern `maci0/hexu-paseo`:
+Two hexu-owned workflows govern `hexuai/hexu-paseo`:
 
 | Workflow | Trigger | What it verifies and publishes |
 | --- | --- | --- |
 | [.github/workflows/hexu-paseo-ci.yml](../../.github/workflows/hexu-paseo-ci.yml) | Push / PR to `0.23.2-tp` or `main` | Server-scoped `npm ci`, `npm run build:server`, `npm run typecheck:server`, script contract tests, CLI smoke check, core workspace unit tests (`protocol`, `relay`, `highlight`, `client`, `plugin`, `builtin-plugins`), and server/CLI unit tests |
-| [.github/workflows/hexu-paseo-release.yml](../../.github/workflows/hexu-paseo-release.yml) | Tag `hexu-paseo-v*` or `workflow_dispatch` | Validates tag against `packages/server/package.json` version, packs `hexu-paseo-js-<version>.tar.gz` + `.sha256`, optionally compiles native Porffor binaries via `maci0/hexu` with `HEXU_PASEO_DIR`, verifies `SHA256SUMS`, and publishes the GitHub release |
+| [.github/workflows/hexu-paseo-release.yml](../../.github/workflows/hexu-paseo-release.yml) | Tag `hexu-paseo-v*` or `workflow_dispatch` | Validates tag against `packages/server/package.json` version, packs `hexu-paseo-js-<version>.tar.gz` + `.sha256`, optionally compiles native Porffor binaries via `hexuai/hexu` with `HEXU_PASEO_DIR`, verifies `SHA256SUMS`, and publishes the GitHub release |
 
 For upstream test policies, ad-hoc daemon instructions, and coding conventions, see [../testing.md](../testing.md) and [../coding-standards.md](../coding-standards.md).

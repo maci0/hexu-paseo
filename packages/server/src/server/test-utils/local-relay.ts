@@ -37,7 +37,16 @@ export async function startLocalRelayBridge(listenPort = 0): Promise<LocalRelayB
 
     if (role === "server" && !connectionId) {
       controlSocket = ws;
-      ws.send(JSON.stringify({ type: "sync", connectionIds: [] }));
+      // A replacement control socket needs clients that arrived during transport negotiation.
+      const connectionIds = [...clientSockets]
+        .filter(([, client]) => client.readyState === WebSocket.OPEN)
+        .map(([id]) => id);
+      ws.send(JSON.stringify({ type: "sync", connectionIds }));
+      ws.once("close", () => {
+        if (controlSocket === ws) {
+          controlSocket = null;
+        }
+      });
       resolveControlReady();
       return;
     }
@@ -53,7 +62,13 @@ export async function startLocalRelayBridge(listenPort = 0): Promise<LocalRelayB
           queue.push({ data, isBinary });
         }
       });
-      controlSocket?.send(JSON.stringify({ type: "connected", connectionId: id }));
+      ws.once("close", () => {
+        clientSockets.delete(id);
+        pendingClientMessages.delete(id);
+      });
+      if (controlSocket?.readyState === WebSocket.OPEN) {
+        controlSocket.send(JSON.stringify({ type: "connected", connectionId: id }));
+      }
       return;
     }
 

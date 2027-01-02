@@ -1,3 +1,4 @@
+import { LAZY_TOOLS_HEADER } from "../mcp/lazy-tools.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { cleanupPendingWorktreeCreations } from "../utils/worktree.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
@@ -2428,7 +2429,7 @@ async function assemblePaseoDaemon({
     // `sessionIdGenerator: undefined` transport.
     const createAgentMcpSession = async (
       callerAgentId?: string,
-      options?: { voiceOnly?: boolean },
+      options?: { voiceOnly?: boolean; lazyTools?: boolean },
     ) => {
       if (callerAgentId && !options?.voiceOnly) {
         await agentManager.refreshPluginTools(callerAgentId);
@@ -2445,6 +2446,7 @@ async function assemblePaseoDaemon({
             : undefined,
           voiceOnly: options?.voiceOnly,
         }),
+        { lazyTools: options?.lazyTools },
       );
 
       const handler = createMcpHandler(() => agentMcpServer, {
@@ -2539,6 +2541,7 @@ async function assemblePaseoDaemon({
         const voiceOnly = voiceActive && !generalPaseoToolsEnabled;
         const { handler, toNodeHandler } = await createAgentMcpSession(callerAgentId, {
           voiceOnly,
+          lazyTools: req.header(LAZY_TOOLS_HEADER) === "1",
         });
         try {
           // express.json() already consumed the stream, so hand the parsed body over.

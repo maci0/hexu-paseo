@@ -1,3 +1,4 @@
+import { allowsTerminalToolAccess, trackAgentTerminal } from "../../../terminal/handoff.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
@@ -3567,17 +3568,23 @@ function createToolCatalog(
     "create_terminal",
     {
       title: "Create terminal",
-      description: "Create a terminal session for a working directory.",
+      description: "Create a terminal. Enable handoff to share control with the user.",
       inputSchema: {
         cwd: z
           .string()
           .optional()
           .describe("Optional working directory. Defaults to your current working directory."),
         name: z.string().optional().describe("Optional terminal name."),
+        handoff: z.boolean().optional(),
+        command: z
+          .array(z.string())
+          .min(1)
+          .optional()
+          .describe("Executable and arguments for a promotable command."),
       },
       outputSchema: TerminalSummarySchema.shape,
     },
-    async ({ cwd, name }) => {
+    async ({ cwd, name, handoff, command }) => {
       if (!terminalManager) {
         throw new Error("Terminal manager is not configured");
       }
@@ -3585,12 +3592,58 @@ function createToolCatalog(
       const resolvedCwd = resolveScopedCwd(cwd, { required: true });
       const workspaceId = await resolveTerminalWorkspaceId(resolvedCwd);
 
+      if ((handoff || command) && !callerAgentId) {
+        throw new PaseoToolInputError("Handoff requires an agent session");
+      }
+      if (command && !command[0]?.trim()) {
+        throw new PaseoToolInputError("Command requires an executable");
+      }
+      const delivery = command ? agentMessages() : undefined;
+      const caller = resolveToolCaller();
       const terminal = await terminalManager.createTerminal({
-        origin: { source: "agent", caller: resolveToolCaller() },
+        origin: { source: "agent", caller },
+        ...(command ? { command: command[0], args: command.slice(1) } : {}),
         cwd: resolvedCwd,
         workspaceId,
         ...(name?.trim() ? { name: name.trim() } : {}),
       });
+
+      if (callerAgentId && (handoff || command)) {
+        const key = { agentId: callerAgentId, namespace: "terminal" as const, id: terminal.id };
+        trackAgentTerminal(
+          terminal,
+          callerAgentId,
+          delivery && {
+            start: () =>
+              agentManager.setDaemonBackgroundWork({
+                ...key,
+                kind: "terminal",
+                description: terminal.name,
+                startedAt: new Date().toISOString(),
+                stop: () => terminalManager.killTerminalAndWait(terminal.id),
+              }),
+            finish: ({ exitCode, signal }) => {
+              agentManager.removeDaemonBackgroundWork(key);
+              const status =
+                signal !== null ? `signal ${signal}` : `exit code ${exitCode ?? "unknown"}`;
+              void delivery
+                .enqueue({
+                  recipientId: key.agentId,
+                  messageId: randomUUID(),
+                  author: toQueuedToolSender(caller),
+                  text: `Background terminal ${terminal.id} finished (${status}).`,
+                  activeTurnBehavior: "queue",
+                })
+                .catch((err) =>
+                  childLogger.warn(
+                    { err, terminalId: terminal.id },
+                    "Terminal completion delivery failed",
+                  ),
+                );
+            },
+          },
+        );
+      }
 
       return {
         content: [],
@@ -3625,6 +3678,10 @@ function createToolCatalog(
         throw new PaseoToolInputError(`Terminal ${terminalId} not found`);
       }
 
+      if (!allowsTerminalToolAccess(terminal, callerAgentId)) {
+        throw new PaseoToolInputError("Terminal is controlled by another owner");
+      }
+
       terminal.kill();
 
       return {
@@ -3657,8 +3714,13 @@ function createToolCatalog(
         throw new Error("Terminal manager is not configured");
       }
 
-      if (!terminalManager.getTerminal(terminalId)) {
+      const terminal = terminalManager.getTerminal(terminalId);
+      if (!terminal) {
         throw new PaseoToolInputError(`Terminal ${terminalId} not found`);
+      }
+
+      if (!allowsTerminalToolAccess(terminal, callerAgentId)) {
+        throw new PaseoToolInputError("Terminal is controlled by another owner");
       }
 
       const capture = await terminalManager.captureTerminal(terminalId, {
@@ -3701,6 +3763,10 @@ function createToolCatalog(
       const terminal = terminalManager.getTerminal(terminalId);
       if (!terminal) {
         throw new PaseoToolInputError(`Terminal ${terminalId} not found`);
+      }
+
+      if (!allowsTerminalToolAccess(terminal, callerAgentId)) {
+        throw new PaseoToolInputError("Terminal is controlled by another owner");
       }
 
       terminal.send({
