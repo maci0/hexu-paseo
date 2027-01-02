@@ -1,1 +1,8 @@
-{ "id": "openrouter-host-usage-source", "requirements": { "paseo": ">=0.11.0" } }
+{
+  "id": "openrouter-host-usage-source",
+  "name": "OpenRouter Host Usage",
+  "description": "Track OpenRouter API key spend and account credits from host environment keys.",
+  "requirements": {
+    "paseo": ">=0.11.0"
+  }
+}

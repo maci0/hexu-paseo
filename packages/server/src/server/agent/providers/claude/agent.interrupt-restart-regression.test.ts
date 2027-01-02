@@ -996,6 +996,13 @@ test.each([
     "authentication_failed",
   ],
   [{ type: "rate_limit_event", rate_limit_info: { status: "rejected" } }, "rate_limit"],
+  [
+    {
+      type: "rate_limit_event",
+      rate_limit_info: { status: "rejected", errorCode: "credits_required" },
+    },
+    "credits_required",
+  ],
   [{ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning" } }, undefined],
   [
     {

@@ -1,7 +1,13 @@
 {
   "id": "modal-ui-example",
+  "name": "Modal UI example",
+  "description": "Interactive modal forms, scrolling lists, and clipboard examples",
+  "media": [
+    "screenshots/web-custom-inset.png",
+    "screenshots/android-copy-paste.png",
+    "screenshots/android-wide-custom-inset.png"
+  ],
   "requirements": {
     "paseo": ">=0.13.0"
-  },
-  "description": "Interactive modal forms, scrolling lists, and clipboard examples"
+  }
 }

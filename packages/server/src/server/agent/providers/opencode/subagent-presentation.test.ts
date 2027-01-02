@@ -50,12 +50,27 @@ describe("buildOpenCodeSubagentSubtitle", () => {
     expect(buildOpenCodeSubagentSubtitle({ variant: "xhigh" })).toBe("Extra High");
   });
 
-  it("formats token counts below one thousand without abbreviation", () => {
+  it("formats token counts with canonical ties-to-even k/M rollover", () => {
     expect(buildOpenCodeSubagentSubtitle({ totalTokens: 999 })).toBe("999 tokens");
+    expect(buildOpenCodeSubagentSubtitle({ totalTokens: 1_050 })).toBe("1k tokens");
+    expect(buildOpenCodeSubagentSubtitle({ totalTokens: 1_150 })).toBe("1.2k tokens");
+    expect(buildOpenCodeSubagentSubtitle({ totalTokens: 99_950 })).toBe("100k tokens");
+    expect(buildOpenCodeSubagentSubtitle({ totalTokens: 999_499 })).toBe("999k tokens");
+    expect(buildOpenCodeSubagentSubtitle({ totalTokens: 999_500 })).toBe("1M tokens");
+    expect(buildOpenCodeSubagentSubtitle({ totalTokens: 1_200_000 })).toBe("1.2M tokens");
   });
 
-  it("omits facts that were not observed", () => {
+  it("omits facts that were not observed or non-finite", () => {
     expect(buildOpenCodeSubagentSubtitle({ agentName: "explore", totalTokens: 0 })).toBe("explore");
+    expect(buildOpenCodeSubagentSubtitle({ agentName: "explore", totalTokens: Number.NaN })).toBe(
+      "explore",
+    );
+    expect(
+      buildOpenCodeSubagentSubtitle({
+        agentName: "explore",
+        totalTokens: Number.POSITIVE_INFINITY,
+      }),
+    ).toBe("explore");
     expect(buildOpenCodeSubagentSubtitle({})).toBeUndefined();
     expect(buildOpenCodeSubagentSubtitle({ agentName: "  " })).toBeUndefined();
   });

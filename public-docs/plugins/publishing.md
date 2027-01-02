@@ -192,6 +192,116 @@ Recognized platforms render with their brand icon and default button label:
 Other HTTPS funding URLs render as a generic Sponsor button. Supply `label` in `paseo-plugin.json`
 when you want custom button text. Duplicate URLs are removed automatically.
 
+## Manifest metadata quality checklist
+
+Check these fields and contracts before publishing a release so listings, permissions, and host
+integrations stay accurate across Paseo and compatible hosts:
+
+- **`id`:** Lowercase ASCII matching `^[a-z][a-z0-9-]*$`, at most 128 bytes. `paseo` is reserved.
+  Keep the ID stable across releases because daemon settings and plugin state persist under it.
+- **`name` and `description`:** Provide a clear display `name` and a concise one-sentence
+  `description` (matching `package.json` for npm packages). Do not put secrets, internal paths, or
+  raw error dumps in manifest metadata.
+- **`requirements.paseo`:** Declare the minimum compatible Paseo version range (for example
+  `">=0.19.0"`), and add `requirements.app` when the client bundle relies on newer app APIs.
+- **Verified `media` screenshots:** For any plugin with visual UI, verify every path in `media`
+  (and `translations.<locale>.media`). Local paths must use forward slashes, stay inside the plugin
+  directory with no `..` or symlinks, and be included in `package.json`'s `files` list; public
+  HTTPS URLs must use a supported extension and return HTTP 200 with a matching image/video
+  `Content-Type`. Capture default `media` in English.
+- **Explicit RPC and subscription `permissions`:** Set explicit least-privilege `permissions` on
+  every `defineRpc` and `defineSubscription` (such as `["workspace.read"]` or
+  `["workspace.write"]`). Omitting `permissions` defaults to Owner-only `["daemon.manage"]`, which
+  causes Collaborators to see the UI (`daemon.read`) but receive permission errors on every call.
+- **`context.paseo` vs `server.paseo`:** Inside RPC and subscription handlers, call `context.paseo`
+  so requests run with the caller's live permissions and stamp their account. Reserve
+  `server.paseo` (the Owner-level `plugin:<id>` service account) for background timers, webhooks,
+  or explicitly privileged daemon work.
+- **`managerSummary` and `managerActions` (additive host metadata):** When targeting Hexu or other
+  Manager-capable hosts, declare optional `managerSummary` and `managerActions` in
+  `paseo-plugin.json`. Stock Paseo safely ignores these keys:
+  - **`managerSummary`:** Declare `{ "id": "<plugin-id>", "description": "<concise summary>" }`
+    and register a read-only `manager.summary` RPC accepting `{}` that returns matching `id`,
+    `description`, `status: "ok" | "unavailable"` (with `reason` when `"unavailable"`; never
+    fabricate zeroed metrics), `dataAt` (ISO-8601 timestamp or `null`), compact non-secret
+    `summary` data, and optional `warnings`.
+  - **`managerActions`:** For each exposed action, set explicit `effect: "read" | "change"`
+    (`"change"` for any mutation or triggered work), clear `title` and `description`, and a strict
+    JSON Schema `input` (`{ "type": "object", "properties": { ... }, "additionalProperties": false }`).
+    Mark internal, sign-in, or secret/binary-returning RPCs with `"hidden": true`, and set
+    `"rpc": true` on headless server-only actions.
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews workspace changes before merge",
+  "requirements": { "paseo": ">=0.19.0" },
+  "media": ["assets/screenshot-en.png"],
+  "managerSummary": {
+    "id": "review-tools",
+    "description": "Open review items and check status"
+  },
+  "managerActions": {
+    "reviews.list": {
+      "title": "List reviews",
+      "description": "Return open review items for a workspace",
+      "effect": "read",
+      "input": {
+        "type": "object",
+        "properties": { "workspaceId": { "type": "string" } },
+        "required": ["workspaceId"],
+        "additionalProperties": false
+      }
+    },
+    "reviews.run": {
+      "title": "Run review",
+      "description": "Start a review pass for a workspace",
+      "effect": "change",
+      "input": {
+        "type": "object",
+        "properties": { "workspaceId": { "type": "string" } },
+        "required": ["workspaceId"],
+        "additionalProperties": false
+      }
+    }
+  }
+}
+```
+
+## Cross-host compatibility (Paseo, Hexu, and compatible hosts)
+
+You can author a single plugin package that runs cleanly on stock Paseo (desktop, mobile, web, and
+daemon) as well as Hexu (`hexu-ui`, `hexu-server`, `hexu-cli`) and other compatible hosts:
+
+- **Keep `paseo-plugin.json` as the primary manifest:** Both stock Paseo and Hexu read
+  `paseo-plugin.json` directly, whereas stock Paseo ignores `hexu-plugin.json`. If you also ship
+  `hexu-plugin.json` alongside `paseo-plugin.json`, keep both files identical so discovery and
+  installation never fail on conflicting metadata. Keep Hexu-specific keys (`managerSummary`,
+  `managerActions`) additive so stock Paseo ignores them safely.
+- **Universal client UI with optional native Hexu entry:** Build your universal UI in
+  `index.client.tsx` using React Native primitives (`View`, `Text`, `Pressable`, `ScrollView`,
+  `TextInput`) so one client runs across Paseo desktop, web, iOS, Android, and `hexu-ui`. When you
+  want a tailored native Hexu interface, add `index.hexu.tsx` alongside `index.client.tsx` while
+  sharing `index.server.ts` and `shared/` Zod contracts—Hexu loads `index.hexu.tsx` when present
+  and stock Paseo loads `index.client.tsx`.
+- **Feature-guard optional client APIs:** Not every host or app version exposes every optional
+  registration, component, or prop. Guard optional methods (`typeof client.addChatFooterItem === "function"`),
+  optional callbacks (`typeof openScreen === "function"`, optional `navigation`), and optional UI
+  exports (namespace-import from `@getpaseo/plugin/client/ui` when falling back on older hosts).
+- **Honor `layout.compact` and `theme.colors`:** Drive spacing and stacking from `layout.compact`
+  and take colors from `theme.colors` (`surface0`, `surface1`, `foreground`, `foregroundMuted`,
+  `accent`, `border`). Provide numeric fallbacks for optional typography tokens such as
+  `theme.fontSize?.base ?? 14`.
+- **Isolate browser DOM in `client/web.ts`:** Never reference `window`, `document`, `localStorage`,
+  or HTML elements in shared client modules. Keep browser-only code inside `client/web.ts` gated
+  behind `Platform.OS === "web"` with a native fallback or no-op.
+- **Probe host-specific daemon extensions before calling them:** Never assume a daemon supports
+  Hexu-specific or newer optional extensions without checking capability first (or handling an
+  unsupported/unavailable error cleanly). When a capability is absent on the connected host, fall
+  back gracefully or report an explicit unavailable state instead of crashing or returning fake
+  zeroed data.
+
 ## Publish on npm
 
 ### 1. Set package identity

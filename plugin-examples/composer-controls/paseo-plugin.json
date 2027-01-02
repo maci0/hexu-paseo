@@ -1,4 +1,8 @@
 {
   "id": "composer-controls-example",
-  "requirements": { "paseo": ">=0.8.0" }
+  "name": "Composer controls",
+  "description": "Adds select, toggle, and checklist action controls to agent composers and Explorer tools.",
+  "requirements": {
+    "paseo": ">=0.8.0"
+  }
 }

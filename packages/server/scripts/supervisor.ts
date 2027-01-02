@@ -6,7 +6,7 @@ import {
 } from "rotating-file-stream";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
 
-const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
+export const WORKER_HEARTBEAT_INTERVAL_MS = 15_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
 
 interface SupervisorLogFileOptions {
@@ -42,6 +42,7 @@ type WorkerLifecycleMessage =
 
 interface SupervisorHeartbeatMessage {
   type: "paseo:supervisor-heartbeat";
+  intervalMs: number;
 }
 
 interface SupervisorGracefulShutdownMessage {
@@ -73,6 +74,7 @@ interface SupervisorOptions {
   }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
+  workerHeartbeatIntervalMs?: number;
   onSupervisorExit?: () => Promise<void> | void;
   // Closes every terminal the worker left. Runs after a kill-intent restart or stop once the
   // worker has exited (also after a forced kill), before a respawn, and on any supervisor
@@ -225,6 +227,12 @@ function ignoreClosedOutput(error: NodeJS.ErrnoException): void {
 
 export function runSupervisor(options: SupervisorOptions): SupervisorController {
   const restartOnCrash = options.restartOnCrash ?? false;
+  const heartbeatIntervalMs =
+    typeof options.workerHeartbeatIntervalMs === "number" &&
+    Number.isFinite(options.workerHeartbeatIntervalMs) &&
+    options.workerHeartbeatIntervalMs > 0
+      ? options.workerHeartbeatIntervalMs
+      : WORKER_HEARTBEAT_INTERVAL_MS;
   const workerArgs = options.workerArgs ?? process.argv.slice(2);
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
@@ -233,6 +241,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const forkProcess = options.fork ?? fork;
 
   let child: ChildProcess | null = null;
+  let stopChildHeartbeat: (() => void) | null = null;
+  let resetChildHeartbeat: (() => void) | null = null;
   let restarting = false;
   let shuttingDown = false;
   let shutdownExitCode = 0;
@@ -398,9 +408,50 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     const currentChild = child;
     let reachedReady = false;
     // Serialize endpoint writes with exit/clear before allowing another worker to spawn.
-    const heartbeat = setInterval(() => {
-      const message: SupervisorHeartbeatMessage = { type: "paseo:supervisor-heartbeat" };
-      if (currentChild.connected) {
+    // Single one-shot coalesced heartbeat timer driven solely by the supervisor; resets on
+    // outbound supervisor->worker IPC traffic and stops immediately on IPC disconnect or exit.
+    let heartbeatTimer: NodeJS.Timeout | null = null;
+    let heartbeatStopped = false;
+
+    const stopHeartbeat = (): void => {
+      heartbeatStopped = true;
+      if (heartbeatTimer) {
+        clearTimeout(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (stopChildHeartbeat === stopHeartbeat) {
+        stopChildHeartbeat = null;
+      }
+      if (resetChildHeartbeat === scheduleHeartbeat) {
+        resetChildHeartbeat = null;
+      }
+    };
+
+    const scheduleHeartbeat = (): void => {
+      if (heartbeatStopped || child !== currentChild || !currentChild.connected) {
+        return;
+      }
+      if (heartbeatTimer && typeof heartbeatTimer.refresh === "function") {
+        heartbeatTimer.refresh();
+        return;
+      }
+      if (heartbeatTimer) {
+        clearTimeout(heartbeatTimer);
+      }
+      heartbeatTimer = setTimeout(() => {
+        heartbeatTimer = null;
+        if (heartbeatStopped || child !== currentChild) {
+          return;
+        }
+        if (!currentChild.connected) {
+          writeLifecycleLog("Worker heartbeat skipped because IPC channel is disconnected");
+          stopHeartbeat();
+          return;
+        }
+        const message: SupervisorHeartbeatMessage = {
+          type: "paseo:supervisor-heartbeat",
+          intervalMs: heartbeatIntervalMs,
+        };
         currentChild.send?.(message, (error) => {
           if (error) {
             writeLifecycleLog("Worker heartbeat IPC send failed", {
@@ -408,13 +459,17 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
             });
           }
         });
-      } else {
-        writeLifecycleLog("Worker heartbeat skipped because IPC channel is disconnected");
-      }
-    }, WORKER_HEARTBEAT_INTERVAL_MS);
-    heartbeat.unref();
+        scheduleHeartbeat();
+      }, heartbeatIntervalMs);
+      heartbeatTimer.unref();
+    };
+
+    stopChildHeartbeat = stopHeartbeat;
+    resetChildHeartbeat = scheduleHeartbeat;
+    scheduleHeartbeat();
 
     child.on("disconnect", () => {
+      stopHeartbeat();
       writeLifecycleLog("Worker IPC channel disconnected");
     });
 
@@ -491,7 +546,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
     });
 
     child.on("exit", (code, signal) => {
-      clearInterval(heartbeat);
+      stopHeartbeat();
       clearForceKillTimer();
       child = null;
       publication = publication
@@ -576,6 +631,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
       });
       return;
     }
+    resetChildHeartbeat?.();
     currentChild.send?.(message, (error) => {
       if (error) {
         writeLifecycleLog("Graceful worker shutdown IPC send failed", {

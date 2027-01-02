@@ -45,6 +45,7 @@ export function registerPluginTools(options: {
       scope: "agent",
       permission: PLUGIN_TOOL_PERMISSION,
       inputSchema: z.fromJSONSchema(tool.inputSchema),
+      ...(tool.alwaysLoad !== undefined ? { alwaysLoad: tool.alwaysLoad } : {}),
       async handler(input, { signal }) {
         const result = await agentManager.executePluginTool({
           pluginId: tool.pluginId,

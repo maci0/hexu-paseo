@@ -1,5 +1,7 @@
 {
   "id": "lifecycle-logger",
+  "name": "Lifecycle logger",
+  "description": "Logs agent, workspace, worktree, terminal, and command lifecycle hook payloads as JSON.",
   "requirements": {
     "paseo": ">=0.14.0-beta.1"
   }

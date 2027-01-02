@@ -138,6 +138,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { creationStoreSchema } from "./creation/index.js";
 import { messageReceiptsSchema } from "./message-receipts/index.js";
 import { AgentStorage, agentStorageSchema } from "./agent/agent-storage.js";
+import { subscribeAgentTitleChanges, type AgentTitlePublisher } from "./agent/title-events.js";
 import { AccessService, accessSchema } from "./access/index.js";
 import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
@@ -510,6 +511,8 @@ export interface PaseoDaemon {
 }
 
 export interface PaseoDaemonDependencies {
+  /** Trusted host binding for this daemon's own tenant. Owned by the caller. */
+  agentTitlePublisher?: AgentTitlePublisher;
   authenticationOptions?: ConstructorParameters<
     typeof import("./authentication/index.js").AuthenticationService
   >[0];
@@ -2762,6 +2765,7 @@ async function assemblePaseoDaemon({
       await mcpServer.stop().catch(() => undefined);
       await tunnelManager.closeAll().catch(() => undefined);
       unsubscribeObservedUsage();
+      unsubscribeAgentTitles?.();
       unsubscribeRunningAgentInvalidation();
       runningAgentCwdById.clear();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
@@ -2803,6 +2807,7 @@ async function assemblePaseoDaemon({
       unsubscribeInstanceSecrets();
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
+      unsubscribeAgentTitles?.();
       unsubscribeRunningAgentInvalidation();
       runningAgentCwdById.clear();
       unsubscribeServiceTunnelStatus();
@@ -2920,6 +2925,16 @@ async function assemblePaseoDaemon({
       }
     }
   };
+
+  // Install once per daemon, after assembly succeeds and before accepting requests.
+  const unsubscribeAgentTitles = dependencies.agentTitlePublisher
+    ? subscribeAgentTitleChanges(
+        agentStorage,
+        workspaceRegistry,
+        dependencies.agentTitlePublisher,
+        () => logger.warn("Could not publish committed agent title change"),
+      )
+    : undefined;
 
   return {
     config,

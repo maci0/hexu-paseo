@@ -1,3 +1,4 @@
+import { formatCompactTokenCount } from "@getpaseo/protocol/token-format";
 import type { AgentMetric } from "../agent-sdk-types.js";
 
 /**
@@ -29,18 +30,15 @@ export function formatMetricDuration(ms: number): string | null {
 }
 
 export function formatMetricTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) {
-    return "0";
+  return formatCompactTokenCount(tokens) ?? "0";
+}
+
+export function formatTokenSummary(totalTokens: number | undefined): string | undefined {
+  if (typeof totalTokens !== "number" || !Number.isFinite(totalTokens) || totalTokens <= 0) {
+    return undefined;
   }
-  const count = Math.round(tokens);
-  if (count < 1000) {
-    return String(count);
-  }
-  const tenthsOfThousands = Math.round(count / 100);
-  if (tenthsOfThousands < 10_000) {
-    return `${(tenthsOfThousands / 10).toFixed(1)}K`;
-  }
-  return `${(Math.round(count / 100_000) / 10).toFixed(1)}M`;
+  const formatted = formatCompactTokenCount(totalTokens);
+  return formatted && formatted !== "0" ? `${formatted} tokens` : undefined;
 }
 
 export function formatTokenPair(input: number, output: number): string {

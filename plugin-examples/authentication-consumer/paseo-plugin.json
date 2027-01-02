@@ -1,1 +1,8 @@
-{ "id": "authentication-consumer", "requirements": { "paseo": ">=0.11.1" } }
+{
+  "id": "authentication-consumer",
+  "name": "Authentication consumer",
+  "description": "Acquires credentials from an authentication source plugin and links sample providers to it.",
+  "requirements": {
+    "paseo": ">=0.11.1"
+  }
+}

@@ -1,1 +1,8 @@
-{ "id": "cursor-usage-source", "requirements": { "paseo": ">=0.9.2" } }
+{
+  "id": "cursor-usage-source",
+  "name": "Cursor Usage",
+  "description": "Track Cursor subscription usage pools and spend from local credentials.",
+  "requirements": {
+    "paseo": ">=0.9.2"
+  }
+}

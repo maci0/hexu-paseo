@@ -80,7 +80,11 @@ import { withClaudeReplayHistory, type ClaudeReplayHistory } from "./transcript-
 import { ClaudeSidechainTracker } from "./sidechain-tracker.js";
 import { readClaudeSubagentHandback } from "./subagent-handback.js";
 import { ClaudeTaskState } from "./task-state.js";
-import { CLAUDE_USAGE_SOURCE_ID, readClaudeRateLimitUsage } from "./rate-limit-usage.js";
+import {
+  CLAUDE_USAGE_SOURCE_ID,
+  readClaudeRateLimitErrorCode,
+  readClaudeRateLimitUsage,
+} from "./rate-limit-usage.js";
 import {
   ClaudeTaskProtocolSource,
   type ClaudeHookObservationInput,
@@ -5683,12 +5687,9 @@ class ClaudeAgentSession implements AgentSession {
       this.pendingErrorCode = undefined;
       const failure = events.find((event) => event.type === "turn_failed");
       if (failure && pending && pending.turnId === turnId) failure.code ??= pending.code;
-    } else if (
-      turnId &&
-      message.type === "rate_limit_event" &&
-      message.rate_limit_info.status === "rejected"
-    ) {
-      this.pendingErrorCode = { turnId, code: "rate_limit" };
+    } else if (turnId && message.type === "rate_limit_event") {
+      const code = readClaudeRateLimitErrorCode(message.rate_limit_info);
+      if (code) this.pendingErrorCode = { turnId, code };
     } else if (message.type === "assistant" || message.type === "user") {
       this.pendingErrorCode =
         turnId && message.type === "assistant" && message.error

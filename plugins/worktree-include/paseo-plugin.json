@@ -1,1 +1,8 @@
-{ "id": "worktree-include", "requirements": { "paseo": ">=0.14.0-beta.1" } }
+{
+  "id": "worktree-include",
+  "name": "Worktree Include",
+  "description": "Copy gitignored files matching .worktreeinclude into newly created Git worktrees.",
+  "requirements": {
+    "paseo": ">=0.14.0-beta.1"
+  }
+}

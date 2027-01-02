@@ -843,6 +843,79 @@ describe("the WAL checkpointer", () => {
       }
     }
   });
+
+  it("skips checkpoints while idle with zero writes and re-arms automatically on new writes", async () => {
+    const writer = new DatabaseSync(databasePath);
+    writer.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    writer.exec("CREATE TABLE notes_items (id INTEGER PRIMARY KEY, text TEXT NOT NULL)");
+    const sizeInitial = statSync(databasePath).size;
+    const insertRow = writer.prepare("INSERT INTO notes_items (text) VALUES (?)");
+    const writeBatch = (prefix: string) => {
+      writer.exec("BEGIN IMMEDIATE");
+      for (let i = 0; i < 200; i++) insertRow.run(`${prefix}-${"x".repeat(1000)}`);
+      writer.exec("COMMIT");
+    };
+
+    writeBatch("first");
+
+    let exited = false;
+    const checkpointer = new WalCheckpointer({
+      path: databasePath,
+      logger: createTestLogger(),
+      onExit: () => {
+        exited = true;
+      },
+      intervalMs: 25,
+    });
+
+    try {
+      await vi.waitFor(
+        () => {
+          expect(checkpointer.checkpointCount).toBeGreaterThanOrEqual(1);
+          expect(statSync(databasePath).size).toBeGreaterThan(sizeInitial + 150_000);
+        },
+        { timeout: 5_000, interval: 15 },
+      );
+
+      // Let any coalesced startup event settle, then verify zero checkpoints occur while idle
+      // (even across pure SELECT reads) over 10x the interval window.
+      await new Promise((r) => setTimeout(r, 60));
+      const countAtIdle = checkpointer.checkpointCount;
+      const sizeAfterFirst = statSync(databasePath).size;
+      expect(
+        (writer.prepare("SELECT count(*) AS count FROM notes_items").get() as { count: number })
+          .count,
+      ).toBe(200);
+      await new Promise((r) => setTimeout(r, 250));
+      expect(checkpointer.checkpointCount).toBe(countAtIdle);
+
+      // A new write must wake the parked checkpointer and checkpoint the new WAL pages.
+      writeBatch("second");
+      await vi.waitFor(
+        () => {
+          expect(checkpointer.checkpointCount).toBeGreaterThan(countAtIdle);
+          expect(statSync(databasePath).size).toBeGreaterThan(sizeAfterFirst + 150_000);
+        },
+        { timeout: 5_000, interval: 15 },
+      );
+
+      // Once clean again, the worker parks back at 0 checkpoints during idle.
+      await new Promise((r) => setTimeout(r, 60));
+      const countAfterSecond = checkpointer.checkpointCount;
+      await new Promise((r) => setTimeout(r, 200));
+      expect(checkpointer.checkpointCount).toBe(countAfterSecond);
+
+      expect(checkpointer.stop()).toBe(true);
+      expect(exited).toBe(false);
+    } finally {
+      checkpointer.stop();
+      try {
+        writer.close();
+      } catch {
+        // Already closed.
+      }
+    }
+  });
 });
 
 describe("a checkpointer that ends while the database cannot take the fallback", () => {

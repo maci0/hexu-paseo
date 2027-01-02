@@ -1,5 +1,7 @@
 {
   "id": "pdf-panel",
+  "name": "PDF file panel",
+  "description": "Renders PDF files inline in the Files view using useFileUrl and DocumentFrame.",
   "requirements": {
     "paseo": ">=0.13.0"
   }

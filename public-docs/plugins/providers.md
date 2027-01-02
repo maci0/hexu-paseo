@@ -857,6 +857,30 @@ wrap configuration, history mode (`replay` only when an existing native session 
 and before `session.ready`), and `onClose`. Observer hook errors are isolated and logged so they
 never affect the parent session.
 
+## Cross-host compatibility and manifest metadata
+
+A standard provider plugin (`paseo-plugin.json` + `index.server.ts`, plus optional
+`index.client.tsx` for custom timeline renderers or settings UI) runs on both stock Paseo and
+Hexu without maintaining separate packages:
+
+- **Keep manifest metadata clean:** In `paseo-plugin.json`, declare a stable `id`, a clear display
+  `name`, a concise one-sentence `description`, and an accurate `requirements.paseo` range matching
+  the provider and ACP capabilities you use. Keep the provider registration's SVG `icon` separate
+  from listing `media` screenshots (include `media` if you ship custom timeline renderers or other
+  visual UI). If you expose Hexu Manager summaries or actions, declare `managerSummary` and
+  `managerActions` additively with explicit `effect` (`"read"` or `"change"`).
+- **Feature-guard optional client APIs:** When your provider ships companion UI in
+  `index.client.tsx`, guard optional registrations and callbacks before invoking them (for example,
+  `typeof client.addTimelineRenderer === "function"` or optional sidebar/composer hooks) so the
+  plugin stays compatible across host versions.
+- **Design renderers for compact and mobile layouts:** Build custom timeline items with React
+  Native primitives using `theme.colors` and `layout.compact` so they wrap cleanly on narrow mobile
+  panes as well as desktop, and keep any browser-only code isolated in `client/web.ts`.
+
+See the [manifest metadata quality checklist](/docs/plugins/publishing#manifest-metadata-quality-checklist)
+and [cross-host compatibility guide](/docs/plugins/publishing#cross-host-compatibility-paseo-hexu-and-compatible-hosts)
+in [Publishing plugins](/docs/plugins/publishing) before releasing.
+
 ## Test and publish
 
 Test the provider against the real agent, not only mocked frames:

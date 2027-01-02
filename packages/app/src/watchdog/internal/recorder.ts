@@ -25,10 +25,14 @@ export interface DiagnosticBuild {
   reactProfiling: boolean;
 }
 
+const RENDER_FLUSH_INTERVAL_MS = 1000;
+
 /** Bounded render aggregation and scoped trace identity; no payloads enter this boundary. */
 export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, now: () => number) {
   let started = false;
   let nextClient = 0;
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let renderFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const renders = new Map<string, { count: number; totalMs: number; maxMs: number }>();
   const record = (name: string, fields: Fields = {}, at = now()) =>
     native.record(name, { ...fields, jsMonoMs: String(at) });
@@ -47,6 +51,13 @@ export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, n
     }
     renders.clear();
   }
+  function scheduleRenderFlush() {
+    if (!started || renderFlushTimer !== null || renders.size === 0) return;
+    renderFlushTimer = setTimeout(() => {
+      renderFlushTimer = null;
+      flushRenders();
+    }, RENDER_FLUSH_INTERVAL_MS);
+  }
   return {
     start() {
       if (started) return;
@@ -57,8 +68,22 @@ export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, n
         builtAt: build.builtAt,
         reactProfiling: String(build.reactProfiling),
       });
-      setInterval(() => native.heartbeat(), heartbeatMs);
-      setInterval(flushRenders, 1000);
+      if (heartbeatMs > 0) {
+        heartbeatTimer = setInterval(() => native.heartbeat(), heartbeatMs);
+      }
+      scheduleRenderFlush();
+    },
+    stop() {
+      if (!started) return;
+      started = false;
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = null;
+      }
+      if (renderFlushTimer !== null) {
+        clearTimeout(renderFlushTimer);
+        renderFlushTimer = null;
+      }
     },
     record,
     now,
@@ -112,6 +137,7 @@ export function createRecorder(native: NativeRecorder, build: DiagnosticBuild, n
       summary.totalMs += sample.actualDuration;
       summary.maxMs = Math.max(summary.maxMs, sample.actualDuration);
       renders.set(key, summary);
+      scheduleRenderFlush();
     },
   };
 }

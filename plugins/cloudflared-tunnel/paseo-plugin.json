@@ -1,1 +1,8 @@
-{ "id": "cloudflared-tunnel", "requirements": { "paseo": ">=0.17.6" } }
+{
+  "id": "cloudflared-tunnel",
+  "name": "Cloudflare Tunnel",
+  "description": "Expose local HTTP targets with Cloudflare quick tunnels via cloudflared.",
+  "requirements": {
+    "paseo": ">=0.17.6"
+  }
+}

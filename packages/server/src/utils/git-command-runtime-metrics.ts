@@ -1,3 +1,10 @@
+import {
+  BoundedSampleReservoir,
+  MAX_SAMPLE_RESERVOIR_CAPACITY,
+} from "./bounded-sample-reservoir.js";
+
+export { BoundedSampleReservoir, MAX_SAMPLE_RESERVOIR_CAPACITY };
+
 export interface GitCommandDurationStats {
   count: number;
   // Null when count is 0: no command ran in the window, so there is no
@@ -39,129 +46,7 @@ interface GitCommandRuntimeMetric {
 
 type Clock = () => number;
 
-const DEFAULT_RNG_SEED = 0x9e3779b9;
-const INITIAL_RESERVOIR_CAPACITY = 64;
-export const MAX_SAMPLE_RESERVOIR_CAPACITY = 4096;
 const TOP_COUNTS_LIMIT = 12;
-
-/**
- * Fixed-memory reservoir sampler using Li's Algorithm L.
- *
- * - Below `maxCapacity` samples, retains every sample for exact quantiles.
- * - Above `maxCapacity` samples, maintains a uniform random sample in
- *   O(k * (1 + log(N / k))) PRNG calls (O(1) fast-path per op) while tracking
- *   exact count, min, max, and total across all N operations.
- */
-export class BoundedSampleReservoir {
-  count = 0;
-  min = Number.POSITIVE_INFINITY;
-  max = Number.NEGATIVE_INFINITY;
-  total = 0;
-
-  private samples: Float64Array;
-  private readonly maxCapacity: number;
-  private rngState = DEFAULT_RNG_SEED;
-  private skipW = 0;
-  private nextSampleAt = 0;
-
-  constructor(
-    initialCapacity = INITIAL_RESERVOIR_CAPACITY,
-    maxCapacity = MAX_SAMPLE_RESERVOIR_CAPACITY,
-  ) {
-    this.maxCapacity = maxCapacity;
-    this.samples = new Float64Array(Math.min(initialCapacity, maxCapacity));
-  }
-
-  record(value: number): void {
-    const count = this.count + 1;
-    this.count = count;
-    if (value < this.min) {
-      this.min = value;
-    }
-    if (value > this.max) {
-      this.max = value;
-    }
-    this.total += value;
-
-    if (count <= this.maxCapacity) {
-      if (count > this.samples.length) {
-        const nextLength = Math.min(this.samples.length * 4, this.maxCapacity);
-        const grown = new Float64Array(nextLength);
-        grown.set(this.samples);
-        this.samples = grown;
-      }
-      this.samples[count - 1] = value;
-      if (count === this.maxCapacity) {
-        this.initSkipState();
-      }
-      return;
-    }
-
-    if (count === this.nextSampleAt) {
-      const replaceIndex = Math.floor(this.nextRandom() * this.maxCapacity);
-      this.samples[replaceIndex] = value;
-      this.advanceSkipState();
-    }
-  }
-
-  summarize(): GitCommandDurationStats {
-    const sampleCount = Math.min(this.count, this.maxCapacity);
-    if (sampleCount === 0) {
-      return { count: 0, p50Ms: null, p95Ms: null, maxMs: null };
-    }
-    const filled = this.samples.subarray(0, sampleCount);
-    filled.sort();
-    return {
-      count: this.count,
-      p50Ms: Math.round(filled[Math.floor(sampleCount / 2)] ?? 0),
-      p95Ms: Math.round(filled[Math.ceil(sampleCount * 0.95) - 1] ?? 0),
-      maxMs: Math.round(this.max),
-    };
-  }
-
-  reset(): void {
-    this.count = 0;
-    this.min = Number.POSITIVE_INFINITY;
-    this.max = Number.NEGATIVE_INFINITY;
-    this.total = 0;
-    this.rngState = DEFAULT_RNG_SEED;
-    this.skipW = 0;
-    this.nextSampleAt = 0;
-  }
-
-  private nextRandom(): number {
-    let x = this.rngState;
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    this.rngState = x;
-    return ((x >>> 0) + 0.5) / 4294967296;
-  }
-
-  private initSkipState(): void {
-    this.skipW = Math.exp(Math.log(this.nextRandom()) / this.maxCapacity);
-    this.scheduleNextSample();
-  }
-
-  private advanceSkipState(): void {
-    this.skipW *= Math.exp(Math.log(this.nextRandom()) / this.maxCapacity);
-    this.scheduleNextSample();
-  }
-
-  private scheduleNextSample(): void {
-    if (this.skipW <= 0) {
-      this.nextSampleAt = Number.POSITIVE_INFINITY;
-      return;
-    }
-    const logOneMinusW = Math.log1p(-this.skipW);
-    if (logOneMinusW >= 0 || !Number.isFinite(logOneMinusW)) {
-      this.nextSampleAt = this.count + 1;
-      return;
-    }
-    const skip = Math.floor(Math.log(this.nextRandom()) / logOneMinusW);
-    this.nextSampleAt = this.count + skip + 1;
-  }
-}
 
 export class GitCommandRuntimeMetricsWindow {
   private readonly pendingCommands = new Set<GitCommandRuntimeMetric>();

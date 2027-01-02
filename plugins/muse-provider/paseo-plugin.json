@@ -1,1 +1,8 @@
-{ "id": "muse-provider", "requirements": { "paseo": ">=0.11.0" } }
+{
+  "id": "muse-provider",
+  "name": "Muse Code Provider",
+  "description": "Run Muse Code agent sessions and track Muse Code usage windows.",
+  "requirements": {
+    "paseo": ">=0.11.0"
+  }
+}

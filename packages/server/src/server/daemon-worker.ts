@@ -10,7 +10,56 @@ import { getProcessDiagnostics } from "./process-diagnostics.js";
 import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 import { startThreadpoolAndDropDefaultSize } from "./daemon-threadpool.js";
 
-process.title = "Paseo Daemon";
+// Keep aligned with WORKER_HEARTBEAT_INTERVAL_MS in packages/server/scripts/supervisor.ts.
+export const DEFAULT_SUPERVISOR_HEARTBEAT_INTERVAL_MS = 15_000;
+export const SUPERVISOR_HEARTBEAT_GRACE_MS = 3_500;
+export const LEGACY_SUPERVISOR_HEARTBEAT_TIMEOUT_MS = 3_500;
+
+export function computeSupervisorHeartbeatTimeoutMs(
+  intervalMs: number,
+  graceMs = SUPERVISOR_HEARTBEAT_GRACE_MS,
+): number {
+  const scaledGraceMs = Math.min(graceMs, Math.max(250, Math.round(intervalMs * 2.5)));
+  return intervalMs + scaledGraceMs;
+}
+
+export const DEFAULT_SUPERVISOR_HEARTBEAT_TIMEOUT_MS = computeSupervisorHeartbeatTimeoutMs(
+  DEFAULT_SUPERVISOR_HEARTBEAT_INTERVAL_MS,
+);
+
+export interface SupervisorLivenessProcess {
+  readonly ppid: number;
+  readonly connected?: boolean;
+  readonly send?: unknown;
+  on(event: "message", listener: (message: unknown) => void): unknown;
+  on(event: "disconnect", listener: () => void): unknown;
+  off(event: "message", listener: (message: unknown) => void): unknown;
+  off(event: "disconnect", listener: () => void): unknown;
+}
+
+export interface SupervisorLossDetails {
+  reason: string;
+  supervisorPid: number;
+  currentParentPid: number;
+  ipcConnected: boolean | null;
+  heartbeatAgeMs: number;
+}
+
+export interface SupervisorLivenessGuardOptions {
+  proc?: SupervisorLivenessProcess;
+  now?: () => number;
+  isPidAlive?: (pid: number) => boolean;
+  initialHeartbeatTimeoutMs?: number;
+  heartbeatGraceMs?: number;
+  legacyHeartbeatTimeoutMs?: number;
+  onGracefulShutdown: (options: { reason: string; keepTerminals: boolean }) => void;
+  onSupervisorLoss: (details: SupervisorLossDetails) => void;
+}
+
+export interface SupervisorLivenessGuardHandle {
+  dispose(): void;
+  getEffectiveTimeoutMs(): number;
+}
 
 type SupervisorLifecycleMessage =
   | {
@@ -51,6 +100,167 @@ function isPidAlive(pid: number): boolean {
     }
     return false;
   }
+}
+
+export function installSupervisorLivenessGuard(
+  options: SupervisorLivenessGuardOptions,
+): SupervisorLivenessGuardHandle {
+  const proc = options.proc ?? process;
+  const now = options.now ?? (() => globalThis.performance.now());
+  const checkPidAlive = options.isPidAlive ?? isPidAlive;
+  const heartbeatGraceMs = options.heartbeatGraceMs ?? SUPERVISOR_HEARTBEAT_GRACE_MS;
+  const legacyTimeoutMs =
+    options.legacyHeartbeatTimeoutMs ?? LEGACY_SUPERVISOR_HEARTBEAT_TIMEOUT_MS;
+  let effectiveTimeoutMs =
+    options.initialHeartbeatTimeoutMs ?? DEFAULT_SUPERVISOR_HEARTBEAT_TIMEOUT_MS;
+
+  if (typeof proc.send !== "function") {
+    return {
+      dispose() {},
+      getEffectiveTimeoutMs: () => effectiveTimeoutMs,
+    };
+  }
+
+  const supervisorPid = proc.ppid;
+  let lastSupervisorHeartbeatAt = now();
+  let supervisorExitRequested = false;
+  let disposed = false;
+  let watchdogTimer: NodeJS.Timeout | null = null;
+  let armedDelayMs: number | null = null;
+
+  const clearWatchdog = () => {
+    if (watchdogTimer) {
+      clearTimeout(watchdogTimer);
+      watchdogTimer = null;
+      armedDelayMs = null;
+    }
+  };
+
+  const exitAfterSupervisorLoss = (reason: string) => {
+    if (supervisorExitRequested || disposed) {
+      return;
+    }
+    supervisorExitRequested = true;
+    clearWatchdog();
+    options.onSupervisorLoss({
+      reason,
+      supervisorPid,
+      currentParentPid: proc.ppid,
+      ipcConnected: typeof proc.connected === "boolean" ? proc.connected : null,
+      heartbeatAgeMs: Math.max(0, Math.round(now() - lastSupervisorHeartbeatAt)),
+    });
+  };
+
+  const checkSupervisorLiveness = () => {
+    watchdogTimer = null;
+    armedDelayMs = null;
+    if (supervisorExitRequested || disposed) {
+      return;
+    }
+
+    const ipcConnected = typeof proc.connected === "boolean" ? proc.connected : true;
+    const supervisorChanged = proc.ppid !== supervisorPid;
+
+    if (ipcConnected === false) {
+      exitAfterSupervisorLoss("ipc_disconnected");
+      return;
+    }
+    if (supervisorChanged) {
+      exitAfterSupervisorLoss("supervisor_parent_pid_changed");
+      return;
+    }
+
+    const heartbeatAgeMs = now() - lastSupervisorHeartbeatAt;
+    const remainingMs = effectiveTimeoutMs - heartbeatAgeMs;
+    if (remainingMs > 0) {
+      armWatchdog(remainingMs);
+      return;
+    }
+
+    if (!checkPidAlive(supervisorPid)) {
+      exitAfterSupervisorLoss("supervisor_pid_dead");
+      return;
+    }
+
+    // Supervisor PID is still alive (e.g., busy, paused, or host suspend/resume).
+    // Re-arm a single fallback deadline instead of polling at 1 Hz.
+    armWatchdog(effectiveTimeoutMs);
+  };
+
+  const armWatchdog = (delayMs: number) => {
+    if (supervisorExitRequested || disposed) {
+      return;
+    }
+    const nextDelayMs = Math.max(1, Math.ceil(delayMs));
+    if (
+      watchdogTimer &&
+      armedDelayMs === nextDelayMs &&
+      typeof watchdogTimer.refresh === "function"
+    ) {
+      watchdogTimer.refresh();
+      return;
+    }
+    clearWatchdog();
+    armedDelayMs = nextDelayMs;
+    watchdogTimer = setTimeout(checkSupervisorLiveness, nextDelayMs);
+    watchdogTimer.unref?.();
+  };
+
+  const onMessage = (message: unknown) => {
+    if (typeof message !== "object" || message === null || !("type" in message)) {
+      return;
+    }
+    // Any valid IPC message from the supervisor proves the channel and parent are live.
+    lastSupervisorHeartbeatAt = now();
+
+    const type = (message as { type?: unknown }).type;
+    if (type === "paseo:supervisor-heartbeat") {
+      const advertisedIntervalMs = (message as { intervalMs?: unknown }).intervalMs;
+      if (
+        typeof advertisedIntervalMs === "number" &&
+        Number.isFinite(advertisedIntervalMs) &&
+        advertisedIntervalMs > 0
+      ) {
+        effectiveTimeoutMs = computeSupervisorHeartbeatTimeoutMs(
+          advertisedIntervalMs,
+          heartbeatGraceMs,
+        );
+      } else {
+        effectiveTimeoutMs = legacyTimeoutMs;
+      }
+      armWatchdog(effectiveTimeoutMs);
+      return;
+    }
+
+    armWatchdog(effectiveTimeoutMs);
+
+    if (type === "paseo:graceful-shutdown") {
+      const { reason, keepTerminals } = message as { reason?: unknown; keepTerminals?: unknown };
+      options.onGracefulShutdown({
+        reason: typeof reason === "string" ? reason : "supervisor_requested_shutdown",
+        keepTerminals: keepTerminals === true,
+      });
+    }
+  };
+
+  const onDisconnect = () => exitAfterSupervisorLoss("ipc_disconnect_event");
+
+  proc.on("message", onMessage);
+  proc.on("disconnect", onDisconnect);
+  // Primary supervisor death detection is the kernel IPC EOF ('disconnect' event, 0 Hz idle).
+  // The single one-shot watchdog timer is pushed forward on every incoming IPC message so it
+  // never fires while healthy, acting only as a fallback if an IPC fd is leaked across death.
+  armWatchdog(effectiveTimeoutMs);
+
+  return {
+    dispose() {
+      disposed = true;
+      clearWatchdog();
+      proc.off("message", onMessage);
+      proc.off("disconnect", onDisconnect);
+    },
+    getEffectiveTimeoutMs: () => effectiveTimeoutMs,
+  };
 }
 
 function writeWorkerLifecycleLog(
@@ -309,75 +519,25 @@ async function main() {
     writeWorkerLifecycleLog(paseoHome, "Lifecycle intent dispatched", { type, ...fields });
   };
 
-  const installSupervisorLivenessGuard = () => {
-    if (typeof process.send !== "function") {
-      return;
-    }
-
-    const supervisorPid = process.ppid;
-    let lastSupervisorHeartbeatAt = Date.now();
-    let supervisorExitRequested = false;
-    const exitAfterSupervisorLoss = (reason: string) => {
-      if (supervisorExitRequested) {
-        return;
-      }
-      supervisorExitRequested = true;
-
-      writeWorkerLifecycleLog(paseoHome, "Supervisor liveness lost; worker exiting", {
+  installSupervisorLivenessGuard({
+    onGracefulShutdown: ({ reason, keepTerminals }) => {
+      beginShutdown("Supervisor shutdown request", {
         reason,
+        keepTerminals,
+      });
+    },
+    onSupervisorLoss: (details) => {
+      writeWorkerLifecycleLog(paseoHome, "Supervisor liveness lost; worker exiting", {
+        ...details,
         ...getProcessDiagnostics(),
-        supervisorPid,
-        currentParentPid: process.ppid,
-        ipcConnected: typeof process.connected === "boolean" ? process.connected : null,
-        heartbeatAgeMs: Date.now() - lastSupervisorHeartbeatAt,
       });
 
       // The supervisor owns the worker's stdout/stderr pipes. Once it is gone,
       // logging during graceful shutdown can block on the broken pipe and leave
       // the daemon orphaned, so supervisor loss is a hard process boundary.
       process.exit(0);
-    };
-
-    process.on("message", (message: unknown) => {
-      if (typeof message !== "object" || message === null || !("type" in message)) {
-        return;
-      }
-      const type = (message as { type?: unknown }).type;
-      if (type === "paseo:supervisor-heartbeat") {
-        lastSupervisorHeartbeatAt = Date.now();
-        return;
-      }
-      if (type === "paseo:graceful-shutdown") {
-        const { reason, keepTerminals } = message as { reason?: unknown; keepTerminals?: unknown };
-        beginShutdown("Supervisor shutdown request", {
-          reason: typeof reason === "string" ? reason : "supervisor_requested_shutdown",
-          keepTerminals: keepTerminals === true,
-        });
-      }
-    });
-    process.on("disconnect", () => exitAfterSupervisorLoss("ipc_disconnect_event"));
-
-    const timer = setInterval(() => {
-      const ipcConnected = typeof process.connected === "boolean" ? process.connected : true;
-      const heartbeatExpired = Date.now() - lastSupervisorHeartbeatAt > 3500;
-      const supervisorChanged = process.ppid !== supervisorPid;
-
-      if (ipcConnected === false) {
-        exitAfterSupervisorLoss("ipc_disconnected");
-        return;
-      }
-      if (supervisorChanged) {
-        exitAfterSupervisorLoss("supervisor_parent_pid_changed");
-        return;
-      }
-      if (heartbeatExpired && !isPidAlive(supervisorPid)) {
-        exitAfterSupervisorLoss("supervisor_pid_dead");
-      }
-    }, 1000);
-    timer.unref();
-  };
-
-  installSupervisorLivenessGuard();
+    },
+  });
 
   try {
     daemon = await createPaseoDaemon(
@@ -445,7 +605,10 @@ function exitAfterPinoFlush(): void {
   setTimeout(() => process.exit(1), 200);
 }
 
-main().catch((err) => {
-  process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
-  exitAfterPinoFlush();
-});
+if (process.env.PASEO_DAEMON_WORKER_NO_AUTOSTART !== "1") {
+  process.title = "Paseo Daemon";
+  main().catch((err) => {
+    process.stderr.write(`${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
+    exitAfterPinoFlush();
+  });
+}

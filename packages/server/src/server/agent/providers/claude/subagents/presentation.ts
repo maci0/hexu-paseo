@@ -1,3 +1,4 @@
+import { formatTokenSummary } from "../../metrics.js";
 import { findClaudeModel } from "../models.js";
 
 export interface ClaudeSubagentUsage {
@@ -19,7 +20,7 @@ export function buildClaudeSubagentSubtitle(
     readPart(facts.title),
     formatModel(facts.model),
     formatEffort(facts.effort),
-    formatTokens(facts.usage?.totalTokens),
+    formatTokenSummary(facts.usage?.totalTokens),
   ].filter((part): part is string => part !== undefined);
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
@@ -44,10 +45,4 @@ function formatEffort(effort: string | undefined): string | undefined {
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(" ");
-}
-
-function formatTokens(totalTokens: number | undefined): string | undefined {
-  if (typeof totalTokens !== "number" || totalTokens <= 0) return undefined;
-  if (totalTokens < 1000) return `${Math.round(totalTokens)} tokens`;
-  return `${Math.round(totalTokens / 100) / 10}k tokens`;
 }

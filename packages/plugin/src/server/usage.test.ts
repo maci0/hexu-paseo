@@ -20,18 +20,20 @@ test("a session scope reaches a source with the provider instance it belongs to"
   expect(UsageScopeSchema.parse(scope)).toEqual(scope);
 });
 
-test("shared usage tones preserve the app threshold contract", () => {
-  expect([null, 69.9, 70, 90, 90.1].map(toneFromUsedPct)).toEqual([
+test("shared usage tones preserve the app and hexu-core threshold contract", () => {
+  expect([null, 72, 74.99, 75, 89.99, 90, 90.1].map(toneFromUsedPct)).toEqual([
     "default",
+    "ok",
     "ok",
     "warning",
     "warning",
+    "danger",
     "danger",
   ]);
   expect([null, 0, 0.01].map(balanceToneFromRemaining)).toEqual(["default", "danger", "ok"]);
 });
 
-test("shared windows retain percentage and reset time", () => {
+test("shared windows retain percentage, clamp finite bounds to 0..=100, and keep reset time", () => {
   expect(windowFromUsedPct({ id: "a", label: "A", utilizationPct: 30 })).toEqual({
     id: "a",
     label: "A",
@@ -46,18 +48,41 @@ test("shared windows retain percentage and reset time", () => {
     remainingPct: null,
     resetsAt: null,
   });
+  expect(windowFromUsedPct({ id: "hi", label: "Hi", utilizationPct: 125 })).toEqual({
+    id: "hi",
+    label: "Hi",
+    usedPct: 100,
+    remainingPct: 0,
+    resetsAt: null,
+  });
+  expect(windowFromUsedPct({ id: "lo", label: "Lo", utilizationPct: -12 })).toEqual({
+    id: "lo",
+    label: "Lo",
+    usedPct: 0,
+    remainingPct: 100,
+    resetsAt: null,
+  });
+  expect(windowFromUsedPct({ id: "nan", label: "NaN", utilizationPct: Number.NaN })).toEqual({
+    id: "nan",
+    label: "NaN",
+    usedPct: null,
+    remainingPct: null,
+    resetsAt: null,
+  });
   expect(usedPctOf(25, 100)).toBe(25);
   expect(usedPctOf(25, 0)).toBeNull();
 });
 
 describe("toneFromUsedPct", () => {
-  // Thresholds must match deriveTone in the app's provider-usage/tone.ts, which is what
-  // the client applies when a window arrives without a tone.
+  // Thresholds must match windowTone in the app's usage/tone.ts and hexu-core provider.account v1.
   it.each([
+    [-10, "ok"],
     [0, "ok"],
-    [69.9, "ok"],
-    [70, "warning"],
-    [90, "warning"],
+    [72, "ok"],
+    [74.99, "ok"],
+    [75, "warning"],
+    [89.99, "warning"],
+    [90, "danger"],
     [90.1, "danger"],
     [100, "danger"],
     [150, "danger"],
@@ -65,9 +90,12 @@ describe("toneFromUsedPct", () => {
     expect(toneFromUsedPct(usedPct)).toBe(expected);
   });
 
-  it("is neutral when the percentage is unknown", () => {
+  it("is neutral when the percentage is unknown or nonfinite", () => {
     expect(toneFromUsedPct(null)).toBe("default");
     expect(toneFromUsedPct(undefined)).toBe("default");
+    expect(toneFromUsedPct(Number.NaN)).toBe("default");
+    expect(toneFromUsedPct(Number.POSITIVE_INFINITY)).toBe("default");
+    expect(toneFromUsedPct(Number.NEGATIVE_INFINITY)).toBe("default");
   });
 });
 

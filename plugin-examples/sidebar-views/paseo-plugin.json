@@ -1,4 +1,8 @@
 {
   "id": "sidebar-views",
-  "requirements": { "paseo": ">=0.16.0" }
+  "name": "Sidebar views",
+  "description": "Registers example sidebar views for terminals, workspaces, agents, nested agents, and label folders.",
+  "requirements": {
+    "paseo": ">=0.16.0"
+  }
 }

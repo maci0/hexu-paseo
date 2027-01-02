@@ -1,5 +1,7 @@
 {
   "id": "inline-thinking",
+  "name": "Inline thinking",
+  "description": "Replaces streamed reasoning timeline rows with an inline paced text renderer.",
   "requirements": {
     "paseo": ">=0.13.0"
   }

@@ -47,13 +47,13 @@ describe("Claude result metrics", () => {
         { label: "Model time", value: "6.0s" },
         { label: "TTFT", value: "0.8s" },
         { label: "Steps", value: "3" },
-        { label: "Tokens", value: "1.0K ↑ · 600 ↓" },
+        { label: "Tokens", value: "1k ↑ · 600 ↓" },
         { label: "Cache", value: "75%", tone: "ok" },
         // The first result of a query carries earlier spend too, so its own cost is unknown.
       ],
       session: [
         // Every model the session called, the haiku side calls included.
-        { label: "Tokens", value: "1.5K ↑ · 700 ↓" },
+        { label: "Tokens", value: "1.5k ↑ · 700 ↓" },
         { label: "Cache (last turn)", value: "75%", tone: "ok" },
         { label: "Cost", value: "$0.050" },
       ],
@@ -152,7 +152,7 @@ test("completed Claude turns carry their metrics and update the session's", asyn
       { label: "Model time", value: "6.0s" },
       { label: "TTFT", value: "0.8s" },
       { label: "Steps", value: "3" },
-      { label: "Tokens", value: "1.0K ↑ · 600 ↓" },
+      { label: "Tokens", value: "1k ↑ · 600 ↓" },
       { label: "Cache", value: "75%", tone: "ok" },
       { label: "Cost", value: "$0.040" },
     ]);
@@ -161,7 +161,7 @@ test("completed Claude turns carry their metrics and update the session's", asyn
       .poll(() => events.filter((event) => event.type === "session_metrics_updated").at(1))
       .toMatchObject({
         metrics: [
-          { label: "Tokens", value: "1.5K ↑ · 700 ↓" },
+          { label: "Tokens", value: "1.5k ↑ · 700 ↓" },
           { label: "Cache (last turn)", value: "75%", tone: "ok" },
           { label: "Cost", value: "$0.090" },
         ],

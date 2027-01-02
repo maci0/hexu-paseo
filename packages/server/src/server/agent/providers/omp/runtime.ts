@@ -1,3 +1,10 @@
+import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import {
+  buildPiLikeLaunch,
+  type PiLikeImageInput,
+  type PiLikeRuntimeLaunch,
+  type PiLikeStartSessionInput,
+} from "../pi-shared/runtime.js";
 import type {
   OmpAgentMessage,
   OmpEventFilter,
@@ -15,42 +22,16 @@ import type {
   OmpSubagentSubscriptionLevel,
   OmpThinkingLevel,
 } from "./rpc-types.js";
-import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 
-export interface OmpRuntimeLaunch {
-  cwd: string;
-  argv: string[];
-  env?: Record<string, string>;
-  /** Start OMP as `[...wrap, ...argv]`. */
-  wrap?: readonly [string, ...string[]];
-  protocolMode?: "rpc" | "rpc-ui";
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  session?: string;
-  noSession?: boolean;
-  extraArgs?: string[];
-}
+export type OmpRuntimeLaunch = PiLikeRuntimeLaunch;
 
-export interface OmpStartSessionInput {
-  cwd: string;
-  signal?: AbortSignal;
-  env?: Record<string, string>;
-  /** The agent's launch wrap; every OMP process started for the agent runs behind it. */
-  wrap?: readonly [string, ...string[]];
-  protocolMode?: "rpc" | "rpc-ui";
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  session?: string;
-  noSession?: boolean;
+export interface OmpStartSessionInput extends PiLikeStartSessionInput {
   systemPrompt?: string;
-  extraArgs?: string[];
 }
 
 export interface OmpPromptInput {
   message: string;
-  images?: Array<{ type: "image"; data: string; mimeType: string }>;
+  images?: PiLikeImageInput[];
   streamingBehavior?: "steer" | "followUp";
 }
 
@@ -79,10 +60,7 @@ export interface OmpRuntimeSession {
   branch(entryId: string): Promise<{ text: string }>;
   getBranchMessages(): Promise<Array<{ entryId: string; text: string }>>;
   activeBranchEntryId?: string;
-  steer(
-    message: string,
-    images?: Array<{ type: "image"; data: string; mimeType: string }>,
-  ): Promise<void>;
+  steer(message: string, images?: PiLikeImageInput[]): Promise<void>;
   handoff(customInstructions?: string): Promise<void>;
   respondToExtensionUiRequest(id: string, response: OmpExtensionUiResponse): void;
   cancelExtensionUiRequest(id: string): void;
@@ -98,68 +76,5 @@ export function buildOmpLaunch(input: {
   runtimeSettings?: ProviderRuntimeSettings;
   session: OmpStartSessionInput;
 }): OmpRuntimeLaunch {
-  const command =
-    input.runtimeSettings?.command?.mode === "replace" && input.runtimeSettings.command.argv[0]
-      ? input.runtimeSettings.command.argv
-      : input.command;
-  const argv = [...command];
-
-  const protocolMode = input.session.protocolMode ?? "rpc";
-  appendOmpLaunchArgs(argv, input.session, protocolMode);
-
-  return {
-    cwd: input.session.cwd,
-    argv,
-    env:
-      input.runtimeSettings?.env || input.session.env
-        ? {
-            ...input.runtimeSettings?.env,
-            ...input.session.env,
-          }
-        : undefined,
-    wrap: input.session.wrap,
-    model: input.session.model,
-    thinkingOptionId: input.session.thinkingOptionId,
-    protocolMode,
-    modeId: input.session.modeId,
-    session: input.session.session,
-    noSession: input.session.noSession,
-    extraArgs: input.session.extraArgs,
-  };
-}
-
-function appendOmpLaunchArgs(
-  argv: string[],
-  session: OmpStartSessionInput,
-  protocolMode: "rpc" | "rpc-ui",
-): void {
-  if (!hasModeFlag(argv)) {
-    argv.push("--mode", protocolMode);
-  }
-  if (session.extraArgs?.length) {
-    argv.push(...session.extraArgs);
-  }
-  if (session.model) {
-    argv.push("--model", session.model);
-  }
-  if (session.thinkingOptionId) {
-    argv.push("--thinking", session.thinkingOptionId);
-  }
-  if (session.noSession) {
-    argv.push("--no-session");
-  } else if (session.session) {
-    argv.push("--session", session.session);
-  }
-}
-
-function hasModeFlag(argv: string[]): boolean {
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--mode") {
-      return true;
-    }
-    if (argv[i]?.startsWith("--mode=")) {
-      return true;
-    }
-  }
-  return false;
+  return buildPiLikeLaunch(input);
 }

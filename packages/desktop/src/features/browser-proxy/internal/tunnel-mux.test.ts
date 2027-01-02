@@ -322,4 +322,34 @@ describe("TunnelMuxClient", () => {
     expect(result).toMatchObject({ ok: false, reason: NetworkTunnelCloseReason.Timeout });
     expect(mux.isClosed()).toBe(true);
   });
+
+  test("relaxes idle heartbeat to 30 s with zero streams and suppresses pings during inbound traffic", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeWire();
+      const mux = new TunnelMuxClient(fake.wire);
+
+      // With zero active streams, no ping fires at 15 s; first idle ping fires at 30 s (-50%).
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(fake.sentFrames.filter((f) => f.type === "ping")).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.sentFrames.filter((f) => f.type === "ping")).toHaveLength(1);
+      fake.injectFrame({ type: "pong" });
+
+      // Regular inbound frames every 20 s suppress keepalive pings completely (0 pings over 60 s).
+      for (let i = 0; i < 3; i += 1) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        fake.injectFrame({ type: "pong" });
+      }
+      expect(fake.sentFrames.filter((f) => f.type === "ping")).toHaveLength(1);
+      expect(mux.isClosed()).toBe(false);
+
+      // Closing clears the one-shot timer -> 0 further pings.
+      mux.close();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(fake.sentFrames.filter((f) => f.type === "ping")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

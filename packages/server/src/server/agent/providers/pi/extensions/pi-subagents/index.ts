@@ -430,7 +430,9 @@ export const piSubagents: PiExtension = {
         for (const line of lines) {
           const dir = line.match(/^Retention-managed async directory: (.+)$/)?.[1];
           if (dir) {
-            owner = asyncRuns.get(dir)?.owner;
+            const run = asyncRuns.get(dir);
+            owner = run?.owner;
+            if (run) run.polling = false;
             if (owner) subagents.push({ type: "upsert", id: owner, status });
             continue;
           }
@@ -442,6 +444,12 @@ export const piSubagents: PiExtension = {
           owner = undefined;
         }
         return subagents.length ? { subagents, childSessions } : undefined;
+      },
+      hasActivePolls() {
+        for (const run of asyncRuns.values()) {
+          if (run.polling) return true;
+        }
+        return false;
       },
       poll() {
         const subagents: NonNullable<PiExtensionToolMapping["subagents"]> = [];

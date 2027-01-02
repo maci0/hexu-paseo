@@ -31,7 +31,7 @@ describe("measured turn metrics", () => {
       { label: "Elapsed", value: "2.5s" },
       { label: "Model time", value: "2.0s" },
       { label: "TTFT", value: "0.4s" },
-      { label: "Tokens", value: "1.0K ↑ · 500 ↓" },
+      { label: "Tokens", value: "1k ↑ · 500 ↓" },
       { label: "Cache", value: "75%", tone: "ok" },
       { label: "Cost", value: "$0.010" },
     ]);
@@ -56,7 +56,7 @@ describe("measured turn metrics", () => {
       { label: "Tool time", value: "3.5s" },
       { label: "Average TTFT", value: "0.4s" },
       { label: "Steps", value: "2" },
-      { label: "Tokens", value: "2.0K ↑ · 1.0K ↓" },
+      { label: "Tokens", value: "2k ↑ · 1k ↓" },
       { label: "Cache", value: "75%", tone: "ok" },
       { label: "Cost", value: "$0.030" },
     ]);
@@ -198,14 +198,14 @@ describe("replayed turns", () => {
           "1.0s",
           "0.4s",
           "2",
-          "2.0K ↑ · 1.0K ↓",
+          "2k ↑ · 1k ↓",
           "75%",
           "$0.020",
         ],
       },
       {
         before: 8,
-        values: ["second", "~250 tok/s", "2.0s", "2.0s", "1.0K ↑ · 500 ↓", "75%"],
+        values: ["second", "~250 tok/s", "2.0s", "2.0s", "1k ↑ · 500 ↓", "75%"],
         labels: ["Model", "Speed", "Elapsed", "Model time", "Tokens", "Cache"],
       },
     ]);

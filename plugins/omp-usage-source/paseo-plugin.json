@@ -1,1 +1,8 @@
-{ "id": "omp-usage-source", "requirements": { "paseo": ">=0.11.0" } }
+{
+  "id": "omp-usage-source",
+  "name": "Oh My Pi Usage",
+  "description": "Track provider usage limits managed through the Oh My Pi (omp) CLI.",
+  "requirements": {
+    "paseo": ">=0.11.0"
+  }
+}

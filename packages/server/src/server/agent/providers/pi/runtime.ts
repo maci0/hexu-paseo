@@ -1,4 +1,10 @@
-import type { PiTranscript } from "./transcript.js";
+import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import {
+  buildPiLikeLaunch,
+  type PiLikeImageInput,
+  type PiLikeRuntimeLaunch,
+  type PiLikeStartSessionInput,
+} from "../pi-shared/runtime.js";
 import type {
   PiModel,
   PiPromptAck,
@@ -7,53 +13,23 @@ import type {
   PiSessionState,
   PiSessionStats,
 } from "./rpc-types.js";
-import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
+import type { PiTranscript } from "./transcript.js";
 
-export interface PiRuntimeLaunch {
-  cwd: string;
-  argv: string[];
-  env?: Record<string, string>;
-  /** Start Pi as `[...wrap, ...argv]`. */
-  wrap?: readonly [string, ...string[]];
-  protocolMode?: "rpc" | "rpc-ui";
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  session?: string;
-  noSession?: boolean;
+export interface PiRuntimeLaunch extends PiLikeRuntimeLaunch {
   mcpConfigPath?: string;
   extensionPaths?: string[];
-  extraArgs?: string[];
 }
 
-export interface PiStartSessionInput {
-  cwd: string;
-  signal?: AbortSignal;
-  env?: Record<string, string>;
-  /** The agent's launch wrap; every Pi process started for the agent runs behind it. */
-  wrap?: readonly [string, ...string[]];
-  protocolMode?: "rpc" | "rpc-ui";
-  model?: string;
-  thinkingOptionId?: string;
-  modeId?: string;
-  session?: string;
-  noSession?: boolean;
+export interface PiStartSessionInput extends PiLikeStartSessionInput {
   mcpConfigPath?: string;
   extensionPaths?: string[];
-  extraArgs?: string[];
 }
 
 export interface PiRuntimeSession {
   readonly environment: Record<string, string>;
   onEvent(callback: (event: PiRuntimeEvent) => void): () => void;
-  prompt(
-    message: string,
-    images?: Array<{ type: "image"; data: string; mimeType: string }>,
-  ): Promise<PiPromptAck>;
-  steer(
-    message: string,
-    images?: Array<{ type: "image"; data: string; mimeType: string }>,
-  ): Promise<void>;
+  prompt(message: string, images?: PiLikeImageInput[]): Promise<PiPromptAck>;
+  steer(message: string, images?: PiLikeImageInput[]): Promise<void>;
   clearQueue(canRetire?: () => boolean): Promise<void>;
   compact(customInstructions?: string): Promise<void>;
   setAutoCompaction(enabled: boolean): Promise<void>;
@@ -87,76 +63,17 @@ export function buildPiLaunch(input: {
   runtimeSettings?: ProviderRuntimeSettings;
   session: PiStartSessionInput;
 }): PiRuntimeLaunch {
-  const command =
-    input.runtimeSettings?.command?.mode === "replace" && input.runtimeSettings.command.argv[0]
-      ? input.runtimeSettings.command.argv
-      : input.command;
-  const argv = [...command];
-
-  const protocolMode = input.session.protocolMode ?? "rpc";
-  appendPiLaunchArgs(argv, input.session, protocolMode);
+  const launch = buildPiLikeLaunch(input);
+  if (input.session.mcpConfigPath) {
+    launch.argv.push("--mcp-config", input.session.mcpConfigPath);
+  }
+  for (const extensionPath of input.session.extensionPaths ?? []) {
+    launch.argv.push("--extension", extensionPath);
+  }
 
   return {
-    cwd: input.session.cwd,
-    argv,
-    env:
-      input.runtimeSettings?.env || input.session.env
-        ? {
-            ...input.runtimeSettings?.env,
-            ...input.session.env,
-          }
-        : undefined,
-    wrap: input.session.wrap,
-    model: input.session.model,
-    thinkingOptionId: input.session.thinkingOptionId,
-    protocolMode,
-    modeId: input.session.modeId,
-    session: input.session.session,
-    noSession: input.session.noSession,
+    ...launch,
     mcpConfigPath: input.session.mcpConfigPath,
     extensionPaths: input.session.extensionPaths,
-    extraArgs: input.session.extraArgs,
   };
-}
-
-function appendPiLaunchArgs(
-  argv: string[],
-  session: PiStartSessionInput,
-  protocolMode: "rpc" | "rpc-ui",
-): void {
-  if (!hasModeFlag(argv)) {
-    argv.push("--mode", protocolMode);
-  }
-  if (session.extraArgs?.length) {
-    argv.push(...session.extraArgs);
-  }
-  if (session.model) {
-    argv.push("--model", session.model);
-  }
-  if (session.thinkingOptionId) {
-    argv.push("--thinking", session.thinkingOptionId);
-  }
-  if (session.noSession) {
-    argv.push("--no-session");
-  } else if (session.session) {
-    argv.push("--session", session.session);
-  }
-  if (session.mcpConfigPath) {
-    argv.push("--mcp-config", session.mcpConfigPath);
-  }
-  for (const extensionPath of session.extensionPaths ?? []) {
-    argv.push("--extension", extensionPath);
-  }
-}
-
-function hasModeFlag(argv: string[]): boolean {
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--mode") {
-      return true;
-    }
-    if (argv[i]?.startsWith("--mode=")) {
-      return true;
-    }
-  }
-  return false;
 }

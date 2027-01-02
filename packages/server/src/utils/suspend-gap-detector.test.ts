@@ -99,4 +99,55 @@ describe("SuspendGapDetector", () => {
       vi.useRealTimers();
     }
   });
+
+  test("backs off idle wakeups to 30 s cap (-91%+ over 5 min) and resets after a suspend gap", () => {
+    vi.useFakeTimers();
+    let now = 0;
+    let clockReads = 0;
+    const gaps: Array<{ startMs: number; endMs: number; gapMs: number }> = [];
+    const detector = new SuspendGapDetector({
+      now: () => {
+        clockReads += 1;
+        return now;
+      },
+      onGap: (gap) => gaps.push(gap),
+    });
+
+    try {
+      detector.start();
+      clockReads = 0; // ignore initial start() baseline read
+
+      // Advance 300 s (5 min) in 1 s steps while completely idle:
+      // Fixed 2 s setInterval would fire 150 times (0.500 Hz).
+      // Backoff (2->4->8->16->30 s) fires only 13 times (-91.3%; 0.033 Hz steady state).
+      for (let s = 0; s < 300; s += 1) {
+        now += 1_000;
+        vi.advanceTimersByTime(1_000);
+      }
+      expect(gaps).toEqual([]);
+      expect(clockReads).toBeLessThanOrEqual(15);
+
+      // Even from deepest 30 s backoff, a 90 s OS suspend is still caught and resets backoff to 2 s.
+      now += 90_000;
+      vi.advanceTimersByTime(30_000);
+      expect(gaps).toHaveLength(1);
+      expect(gaps[0]!.gapMs).toBeGreaterThanOrEqual(55_000);
+
+      // After reset, the next timer fires at 2 s again (fast post-wake detection).
+      const readsAfterWake = clockReads;
+      now += 2_000;
+      vi.advanceTimersByTime(2_000);
+      expect(clockReads).toBe(readsAfterWake + 1);
+
+      // stop() clears all timers -> 0 wakeups thereafter.
+      detector.stop();
+      const readsAtStop = clockReads;
+      now += 120_000;
+      vi.advanceTimersByTime(120_000);
+      expect(clockReads).toBe(readsAtStop);
+    } finally {
+      detector.stop();
+      vi.useRealTimers();
+    }
+  });
 });

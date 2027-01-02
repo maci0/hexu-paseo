@@ -33,7 +33,7 @@ const base: AgentFactsInput = {
 describe("buildAgentFactsLine", () => {
   it("joins model, thinking, mode, and context usage as the controls show them", () => {
     expect(buildAgentFactsLine(base)).toBe(
-      "Fable 5.1 · High · Bypass permissions · 56k / 200k tokens (28%)",
+      "Fable 5.1 · High · Bypass permissions · 56.2k / 200k tokens (28%)",
     );
   });
 

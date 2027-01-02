@@ -41,14 +41,16 @@ function parseStepPart(part: string, bounds: CronFieldBounds): { base: string; s
 
   const [base, stepSource] = stepParts;
   const normalizedStep = stepSource?.trim();
-  const step = normalizedStep === undefined ? 1 : Number.parseInt(normalizedStep, 10);
-  if (
-    !Number.isInteger(step) ||
-    step <= 0 ||
-    (normalizedStep !== undefined && String(step) !== normalizedStep)
-  ) {
+  if (normalizedStep !== undefined && !/^[1-9]\d*$/.test(normalizedStep)) {
     throw new Error(`Invalid cron ${bounds.name} step`);
   }
+
+  // Clamp strides beyond the field span so any canonical positive step (including
+  // values above u32::MAX or Number.MAX_SAFE_INTEGER) matches only the range start,
+  // matching `hexu-config::cron`.
+  const maxUsefulStep = bounds.max - bounds.min + 1;
+  const step =
+    normalizedStep === undefined ? 1 : Math.min(Number.parseInt(normalizedStep, 10), maxUsefulStep);
 
   return { base, step };
 }

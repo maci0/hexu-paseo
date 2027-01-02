@@ -1,5 +1,7 @@
 {
   "id": "provider-direct-example",
+  "name": "Direct provider example",
+  "description": "Implements ProviderRegistration directly with catalog listing, option controls, child sessions, and custom timeline items.",
   "requirements": {
     "paseo": ">=0.8.0"
   }

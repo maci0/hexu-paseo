@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import {
@@ -296,6 +296,71 @@ describe("managed process termination", () => {
 
     expect(result).toBe("terminated");
     expect(forced).toBe(false);
+  });
+
+  test("backs off pid exit polling by >90% during long waits and clears timer on exit", async () => {
+    vi.useFakeTimers();
+    let alive = true;
+    let pollChecks = 0;
+    const killSpy = vi.spyOn(process, "kill").mockImplementation((_pid, signal) => {
+      if (signal === 0) {
+        pollChecks += 1;
+        if (!alive) {
+          const error = new Error("ESRCH") as NodeJS.ErrnoException;
+          error.code = "ESRCH";
+          throw error;
+        }
+      }
+      return true;
+    });
+
+    try {
+      const target = createPidTarget(999_999);
+      const onExit = vi.fn();
+      target.once?.("exit", onExit);
+
+      // Initial liveness check happens synchronously before arming a timer.
+      expect(pollChecks).toBe(1);
+      pollChecks = 0;
+
+      // Over a 5s graceful wait, fixed 50ms polling would wake 100 times (20 Hz).
+      // Exponential backoff (50 -> 100 -> 200 -> 400 -> 800ms) wakes <= 9 times (>90% reduction).
+      vi.advanceTimersByTime(5_000);
+      expect(pollChecks).toBeLessThanOrEqual(10);
+      expect(onExit).not.toHaveBeenCalled();
+
+      // Signaling resets backoff to 50ms so exit is observed promptly.
+      target.kill("SIGKILL");
+      alive = false;
+      vi.advanceTimersByTime(50);
+      expect(onExit).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      killSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  test("emits exit without arming any polling timer when the pid is already dead", async () => {
+    vi.useFakeTimers();
+    const killSpy = vi.spyOn(process, "kill").mockImplementation(() => {
+      const error = new Error("ESRCH") as NodeJS.ErrnoException;
+      error.code = "ESRCH";
+      throw error;
+    });
+
+    try {
+      const target = createPidTarget(999_998);
+      const onExit = vi.fn();
+      target.once?.("exit", onExit);
+
+      expect(vi.getTimerCount()).toBe(0);
+      await Promise.resolve();
+      expect(onExit).toHaveBeenCalledTimes(1);
+    } finally {
+      killSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 

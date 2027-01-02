@@ -1,5 +1,9 @@
 {
   "id": "markdown-matcher",
   "name": "Markdown matcher example",
-  "requirements": { "paseo": ">=0.22.0", "app": ">0.22.4" }
+  "description": "Turns ticket and incident IDs in rendered Markdown into pressable links and plugin screens.",
+  "requirements": {
+    "paseo": ">=0.22.0",
+    "app": ">0.22.4"
+  }
 }

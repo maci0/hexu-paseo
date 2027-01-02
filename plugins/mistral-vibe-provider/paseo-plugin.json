@@ -1,1 +1,8 @@
-{ "id": "mistral-vibe-provider", "requirements": { "paseo": ">=0.22.0-beta.1" } }
+{
+  "id": "mistral-vibe-provider",
+  "name": "Mistral Vibe Provider",
+  "description": "Run Mistral's open-source Vibe coding assistant and track monthly usage.",
+  "requirements": {
+    "paseo": ">=0.22.0-beta.1"
+  }
+}

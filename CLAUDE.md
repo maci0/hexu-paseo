@@ -15,6 +15,11 @@ Paseo monitors and controls local AI coding agents from mobile, web, desktop, an
 - **Routing:** read [docs/expo-router.md](docs/expo-router.md) before changing routes, startup restore, or workspace selection.
 - **Daemon logs:** `$PASEO_HOME/daemon.log`.
 
+## GitHub Issues
+
+- When you find a bug, missing feature, or mismatch in another `hexuai/*` component, open a GitHub issue in that repository (`gh issue create -R hexuai/<repo>`) with repro steps and expected vs actual behavior (check existing open issues first to avoid duplicates).
+- Regularly check this repository's open GitHub issues (`gh issue list`) and fix issues in scope.
+
 ## Platform gating and hover
 
 Default is cross-platform. Import `isWeb`, `isNative`, and `getIsElectron` from [`packages/app/src/constants/platform.ts`](packages/app/src/constants/platform.ts) (`@/constants/platform`). Never compare `Platform.OS === "web"` or gate layout on `Platform.OS`.

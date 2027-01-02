@@ -192,3 +192,26 @@ with 16-point line height and an 11-point secondary label. Use these supplied to
 
 Give pressable rows an accessible label and show controls on touch layouts. The examples use
 only plugin-owned components and the tokens passed to the view.
+
+## Cross-host compatibility and manifest metadata
+
+A sidebar view plugin built with `paseo-plugin.json` and `index.client.tsx` runs across Paseo
+(desktop, web, and mobile) as well as Hexu:
+
+- **Feature-guard optional sidebar and client APIs:** Check optional registration methods before
+  calling them (for example, `typeof client.addSidebarView === "function"`), guard optional props
+  or callbacks such as `dismiss` and newer navigation helpers, and isolate host-dependent features
+  like `useTerminals` (`terminalCollection`) behind host checks or an error boundary so older hosts
+  degrade cleanly.
+- **Adapt to compact and mobile layouts:** Use `layout.compact` to adjust padding and row controls,
+  avoid hover-only affordances, provide accessible labels on pressable rows, and pull all colors
+  from `theme.colors`. Keep browser-only DOM code inside `client/web.ts`. If you also provide a
+  native Hexu entry (`index.hexu.tsx`), keep `index.client.tsx` working as the universal fallback.
+- **Provide complete manifest metadata:** In `paseo-plugin.json`, declare a stable `id`, clear
+  `name`, concise one-sentence `description`, an accurate `requirements.paseo` range (for example
+  `">=0.18.0"` when using `parentWorkspace` or sidebar-view APIs), and English `media` screenshots
+  showing the view.
+
+See [Publishing plugins](/docs/plugins/publishing) for the full
+[manifest metadata quality checklist](/docs/plugins/publishing#manifest-metadata-quality-checklist)
+and [cross-host compatibility guide](/docs/plugins/publishing#cross-host-compatibility-paseo-hexu-and-compatible-hosts).

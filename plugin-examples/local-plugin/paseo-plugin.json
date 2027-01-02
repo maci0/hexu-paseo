@@ -1,5 +1,7 @@
 {
   "id": "local-example",
+  "name": "Local plugin example",
+  "description": "Demonstrates a local client-and-server plugin with a workspace counter panel, composer pill, and daemon RPC.",
   "requirements": {
     "paseo": ">=0.8.0"
   }

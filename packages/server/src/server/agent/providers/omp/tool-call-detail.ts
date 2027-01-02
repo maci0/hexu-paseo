@@ -3,30 +3,22 @@ import type {
   ToolCallDetail,
   ToolCallTimelineItem,
 } from "../../agent-sdk-types.js";
+import { isRecord } from "../pi-shared/record.js";
+import {
+  type CommonTrackedToolCall,
+  copyOptional,
+  extractTextFromToolResult,
+  mapCommonToolDetail,
+  optionalString,
+  parseCommonToolArgs,
+  parseCommonToolResult,
+  type ToolResultDetailsBase,
+  type ToolResultObjectBase,
+  type UnknownToolCall,
+  type WriteToolInput,
+} from "../pi-shared/tool-call-detail.js";
 
-interface BashToolInput {
-  command: string;
-  timeout?: number;
-}
-
-interface ReadToolInput {
-  path: string;
-  offset?: number;
-  limit?: number;
-}
-
-interface EditToolInput {
-  path: string;
-  edits: Array<{
-    oldText: string;
-    newText: string;
-  }>;
-}
-
-interface WriteToolInput {
-  path: string;
-  content: string;
-}
+export { extractTextFromToolResult };
 
 interface FindToolInput {
   query: string;
@@ -34,77 +26,18 @@ interface FindToolInput {
   path?: string;
 }
 
-interface GrepToolInput {
-  pattern: string;
-  path?: string;
-  glob?: string;
-  ignoreCase?: boolean;
-  literal?: boolean;
-  context?: number;
-  limit?: number;
-}
-
-interface LsToolInput {
-  path?: string;
-  limit?: number;
-}
-
-interface OmpToolResultObject {
-  output?: string;
-  stdout?: string;
-  text?: string;
-  content?: OmpToolResultContent[];
-  exitCode?: number;
-  code?: number;
-  details?: OmpToolResultDetails;
-}
-
 interface OmpToolResultStructuredError {
   message: string;
 }
 
-interface OmpToolResultDetails {
-  diff?: string;
+interface OmpToolResultDetails extends ToolResultDetailsBase {
   error?: string | OmpToolResultStructuredError;
   mode?: string;
   xdev?: unknown;
 }
 
-interface OmpToolResultTextContent {
-  type: "text";
-  text: string;
-}
-
-interface OmpToolResultUnknownContent {
-  type: string;
-}
-
-type OmpToolResultContent = OmpToolResultTextContent | OmpToolResultUnknownContent;
+type OmpToolResultObject = ToolResultObjectBase<OmpToolResultDetails>;
 export type OmpToolResult = string | OmpToolResultObject | null;
-
-interface OmpBashToolCall {
-  kind: "bash";
-  toolName: "bash";
-  args: BashToolInput;
-}
-
-interface OmpReadToolCall {
-  kind: "read";
-  toolName: "read";
-  args: ReadToolInput;
-}
-
-interface OmpEditToolCall {
-  kind: "edit";
-  toolName: "edit";
-  args: EditToolInput;
-}
-
-interface OmpWriteToolCall {
-  kind: "write";
-  toolName: "write";
-  args: WriteToolInput;
-}
 
 interface OmpFindToolCall {
   kind: "find";
@@ -112,39 +45,9 @@ interface OmpFindToolCall {
   args: FindToolInput;
 }
 
-interface OmpGrepToolCall {
-  kind: "grep";
-  toolName: "grep";
-  args: GrepToolInput;
-}
-
-interface OmpLsToolCall {
-  kind: "ls";
-  toolName: "ls";
-  args: LsToolInput;
-}
-
-interface OmpUnknownToolCall {
-  kind: "unknown";
-  toolName: string;
-  args: unknown;
-}
-
-export type OmpTrackedToolCall = (
-  | OmpBashToolCall
-  | OmpReadToolCall
-  | OmpEditToolCall
-  | OmpWriteToolCall
-  | OmpFindToolCall
-  | OmpGrepToolCall
-  | OmpLsToolCall
-  | OmpUnknownToolCall
-) & { intent?: string };
-
-interface ToolCallOutputSummary {
-  output?: string;
-  exitCode?: number | null;
-}
+export type OmpTrackedToolCall = (CommonTrackedToolCall | OmpFindToolCall | UnknownToolCall) & {
+  intent?: string;
+};
 
 interface XdevExecuteDetails {
   tool: string;
@@ -154,23 +57,6 @@ interface XdevExecuteDetails {
 }
 
 const EXIT_CODE_MESSAGE_RE = /(?:Command|Process) exited with code \d+/i;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isFiniteNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value);
-}
-
-function hasExtraTextBlockKeys(block: Record<string, unknown>): boolean {
-  for (const key in block) {
-    if (key !== "type" && key !== "text") {
-      return true;
-    }
-  }
-  return false;
-}
 
 function isValidOmpToolResultDetails(value: unknown): boolean {
   if (!isRecord(value)) return false;
@@ -195,73 +81,6 @@ function parseXdevExecuteDetails(value: unknown): XdevExecuteDetails | null {
   };
 }
 
-function copyOptionalString<T extends object>(
-  raw: Record<string, unknown>,
-  out: T,
-  key: keyof T & string,
-): boolean {
-  const value = raw[key];
-  if (value !== undefined && value !== null) {
-    if (typeof value !== "string") return false;
-    (out as Record<string, unknown>)[key] = value;
-  } else if (value === undefined && key in raw) {
-    (out as Record<string, unknown>)[key] = undefined;
-  }
-  return true;
-}
-
-function copyOptionalNumber<T extends object>(
-  raw: Record<string, unknown>,
-  out: T,
-  key: keyof T & string,
-): boolean {
-  const value = raw[key];
-  if (value !== undefined && value !== null) {
-    if (!isFiniteNumber(value)) return false;
-    (out as Record<string, unknown>)[key] = value;
-  } else if (value === undefined && key in raw) {
-    (out as Record<string, unknown>)[key] = undefined;
-  }
-  return true;
-}
-
-function copyOptionalBoolean<T extends object>(
-  raw: Record<string, unknown>,
-  out: T,
-  key: keyof T & string,
-): boolean {
-  const value = raw[key];
-  if (value !== undefined && value !== null) {
-    if (typeof value !== "boolean") return false;
-    (out as Record<string, unknown>)[key] = value;
-  } else if (value === undefined && key in raw) {
-    (out as Record<string, unknown>)[key] = undefined;
-  }
-  return true;
-}
-
-function parseBashToolArgs(rawArgs: unknown): BashToolInput | null {
-  if (!isRecord(rawArgs) || typeof rawArgs.command !== "string") return null;
-  const out: BashToolInput = { command: rawArgs.command };
-  return copyOptionalNumber(rawArgs, out, "timeout") ? out : null;
-}
-
-function parseReadToolArgs(rawArgs: unknown): ReadToolInput | null {
-  if (!isRecord(rawArgs) || typeof rawArgs.path !== "string") return null;
-  const out: ReadToolInput = { path: rawArgs.path };
-  if (!copyOptionalNumber(rawArgs, out, "offset")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
-  return out;
-}
-
-function parseWriteToolArgs(rawArgs: unknown): WriteToolInput | null {
-  if (!isRecord(rawArgs)) return null;
-  const path = rawArgs.path;
-  const content = rawArgs.content;
-  if (typeof path !== "string" || typeof content !== "string") return null;
-  return { path, content };
-}
-
 function parseFindToolArgs(rawArgs: unknown): FindToolInput | null {
   if (
     !isRecord(rawArgs) ||
@@ -271,44 +90,8 @@ function parseFindToolArgs(rawArgs: unknown): FindToolInput | null {
   )
     return null;
   const out: FindToolInput = { query: rawArgs.query, grep_keywords: rawArgs.grep_keywords };
-  if (!copyOptionalString(rawArgs, out, "path")) return null;
+  if (!copyOptional(rawArgs, out, "path", optionalString)) return null;
   return out;
-}
-
-function parseGrepToolArgs(rawArgs: unknown): GrepToolInput | null {
-  if (!isRecord(rawArgs) || typeof rawArgs.pattern !== "string") return null;
-  const out: GrepToolInput = { pattern: rawArgs.pattern };
-  if (!copyOptionalString(rawArgs, out, "path")) return null;
-  if (!copyOptionalString(rawArgs, out, "glob")) return null;
-  if (!copyOptionalBoolean(rawArgs, out, "ignoreCase")) return null;
-  if (!copyOptionalBoolean(rawArgs, out, "literal")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "context")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
-  return out;
-}
-
-function parseLsToolArgs(rawArgs: unknown): LsToolInput | null {
-  if (!isRecord(rawArgs)) return null;
-  const out: LsToolInput = {};
-  if (!copyOptionalString(rawArgs, out, "path")) return null;
-  if (!copyOptionalNumber(rawArgs, out, "limit")) return null;
-  return out;
-}
-
-function parseOmpToolResultContent(rawContent: unknown): OmpToolResultContent[] | null {
-  if (!Array.isArray(rawContent)) return null;
-  let normalizedContent: OmpToolResultContent[] | undefined;
-  for (let i = 0; i < rawContent.length; i += 1) {
-    const block = rawContent[i];
-    if (!isRecord(block) || typeof block.type !== "string") return null;
-    if (block.type === "text" && typeof block.text === "string" && hasExtraTextBlockKeys(block)) {
-      normalizedContent ??= rawContent.slice(0, i) as OmpToolResultContent[];
-      normalizedContent.push({ type: "text", text: block.text });
-    } else if (normalizedContent) {
-      normalizedContent.push(block as unknown as OmpToolResultContent);
-    }
-  }
-  return normalizedContent ?? (rawContent as OmpToolResultContent[]);
 }
 
 function findFirstNonEmptyLine(text: string): string | undefined {
@@ -329,58 +112,7 @@ function findFirstNonEmptyLine(text: string): string | undefined {
 }
 
 export function parseToolResult(rawResult: unknown): OmpToolResult {
-  if (rawResult === null || typeof rawResult === "string") {
-    return rawResult;
-  }
-  if (!isRecord(rawResult)) {
-    return null;
-  }
-
-  if (rawResult.output !== undefined && typeof rawResult.output !== "string") return null;
-  if (rawResult.stdout !== undefined && typeof rawResult.stdout !== "string") return null;
-  if (rawResult.text !== undefined && typeof rawResult.text !== "string") return null;
-  if (rawResult.exitCode !== undefined && !isFiniteNumber(rawResult.exitCode)) return null;
-  if (rawResult.code !== undefined && !isFiniteNumber(rawResult.code)) return null;
-  if (rawResult.details !== undefined && !isValidOmpToolResultDetails(rawResult.details)) {
-    return null;
-  }
-
-  const rawContent = rawResult.content;
-  if (rawContent !== undefined) {
-    const content = parseOmpToolResultContent(rawContent);
-    if (!content) return null;
-    if (content !== rawContent) {
-      return { ...rawResult, content } as OmpToolResultObject;
-    }
-  }
-
-  return rawResult as OmpToolResultObject;
-}
-
-export function extractTextFromToolResult(result: OmpToolResult): string | undefined {
-  if (typeof result === "string") {
-    return result;
-  }
-  if (!result) {
-    return undefined;
-  }
-
-  const directText = result.output ?? result.stdout ?? result.text;
-  if (directText) {
-    return directText;
-  }
-  if (!result.content) {
-    return undefined;
-  }
-
-  const textParts: string[] = [];
-  for (const block of result.content) {
-    if (block.type === "text" && "text" in block) {
-      textParts.push(block.text);
-    }
-  }
-
-  return textParts.length > 0 ? textParts.join("\n") : undefined;
+  return parseCommonToolResult<OmpToolResultObject>(rawResult, isValidOmpToolResultDetails);
 }
 
 export function toolFailureMessage(result: OmpToolResult): string {
@@ -441,39 +173,12 @@ export function withOmpToolIntent(
 }
 
 function parseToolArgsByName(toolName: string, rawArgs: unknown): OmpTrackedToolCall {
-  switch (toolName) {
-    case "edit":
-      return parseEditToolArgs(rawArgs);
-    case "bash": {
-      const args = parseBashToolArgs(rawArgs);
-      if (args) return { kind: "bash", toolName: "bash", args };
-      break;
-    }
-    case "read": {
-      const args = parseReadToolArgs(rawArgs);
-      if (args) return { kind: "read", toolName: "read", args };
-      break;
-    }
-    case "write": {
-      const args = parseWriteToolArgs(rawArgs);
-      if (args) return { kind: "write", toolName: "write", args };
-      break;
-    }
-    case "find": {
-      const args = parseFindToolArgs(rawArgs);
-      if (args) return { kind: "find", toolName: "find", args };
-      break;
-    }
-    case "grep": {
-      const args = parseGrepToolArgs(rawArgs);
-      if (args) return { kind: "grep", toolName: "grep", args };
-      break;
-    }
-    case "ls": {
-      const args = parseLsToolArgs(rawArgs);
-      if (args) return { kind: "ls", toolName: "ls", args };
-      break;
-    }
+  if (toolName === "find") {
+    const args = parseFindToolArgs(rawArgs);
+    if (args) return { kind: "find", toolName: "find", args };
+  } else {
+    const parsed = parseCommonToolArgs(toolName, rawArgs);
+    if (parsed) return parsed;
   }
   return { kind: "unknown", toolName, args: rawArgs ?? null };
 }
@@ -507,15 +212,6 @@ export function mapToolDetail(
   const parsedResult = result ?? null;
 
   switch (toolCall.kind) {
-    case "bash": {
-      const summary = resolveToolCallOutput(parsedResult);
-      return {
-        type: "shell",
-        command: toolCall.args.command,
-        output: summary.output,
-        exitCode: summary.exitCode,
-      };
-    }
     case "read":
       if (toolCall.args.path.startsWith("xd://")) {
         return {
@@ -531,40 +227,24 @@ export function mapToolDetail(
           result: extractTextFromToolResult(parsedResult),
         };
       }
-      return {
-        type: "read",
-        filePath: toolCall.args.path,
-        content: extractTextFromToolResult(parsedResult),
-        offset: toolCall.args.offset,
-        limit: toolCall.args.limit,
-      };
-    case "edit": {
-      const firstEdit = toolCall.args.edits[0];
-      const unifiedDiff =
-        parsedResult && typeof parsedResult !== "string" ? parsedResult.details?.diff : undefined;
-
-      return {
-        type: "edit",
-        filePath: toolCall.args.path,
-        oldString: firstEdit?.oldText,
-        newString: firstEdit?.newText,
-        unifiedDiff,
-      };
-    }
+      return mapCommonToolDetail(toolCall, parsedResult);
     case "write":
       return mapWriteToolDetail(toolCall.args, parsedResult);
     case "find":
-      return mapFindToolDetail(toolCall.args, parsedResult);
-    case "grep":
-      return mapGrepToolDetail(toolCall.args, parsedResult);
-    case "ls":
-      return mapLsToolDetail(toolCall.args, parsedResult);
-    default:
+      return {
+        type: "search",
+        query: toolCall.args.query,
+        toolName: "search",
+        content: extractTextFromToolResult(parsedResult),
+      };
+    case "unknown":
       return {
         type: "unknown",
         input: toolCall.args,
         output: parsedResult,
       };
+    default:
+      return mapCommonToolDetail(toolCall, parsedResult);
   }
 }
 
@@ -602,111 +282,5 @@ function mapWriteToolDetail(args: WriteToolInput, result: OmpToolResult): ToolCa
     type: "write",
     filePath: args.path,
     content: args.content,
-  };
-}
-
-function resolveToolCallOutput(result: OmpToolResult): ToolCallOutputSummary {
-  if (typeof result === "string") {
-    return { output: result };
-  }
-  if (!result) {
-    return {};
-  }
-
-  const summary: ToolCallOutputSummary = {
-    output: extractTextFromToolResult(result),
-  };
-  if (typeof result.exitCode === "number") {
-    summary.exitCode = result.exitCode;
-    return summary;
-  }
-  if (typeof result.code === "number") {
-    summary.exitCode = result.code;
-    return summary;
-  }
-  summary.exitCode = null;
-  return summary;
-}
-
-function parseStrictEditToolArgs(rawArgs: unknown): EditToolInput | null {
-  if (!isRecord(rawArgs) || typeof rawArgs.path !== "string" || !Array.isArray(rawArgs.edits)) {
-    return null;
-  }
-  const rawEdits = rawArgs.edits;
-  const edits: EditToolInput["edits"] = [];
-  for (let i = 0; i < rawEdits.length; i += 1) {
-    const item = rawEdits[i];
-    if (!isRecord(item) || typeof item.oldText !== "string" || typeof item.newText !== "string") {
-      return null;
-    }
-    edits.push({ oldText: item.oldText, newText: item.newText });
-  }
-  return { path: rawArgs.path, edits };
-}
-
-function normalizeLegacyEditArgs(rawArgs: unknown): EditToolInput | null {
-  if (!isRecord(rawArgs) || typeof rawArgs.path !== "string") {
-    return null;
-  }
-  const oldSnake = rawArgs.old_string;
-  const oldCamel = rawArgs.oldString;
-  const newSnake = rawArgs.new_string;
-  const newCamel = rawArgs.newString;
-  if (
-    (oldSnake !== undefined && typeof oldSnake !== "string") ||
-    (oldCamel !== undefined && typeof oldCamel !== "string") ||
-    (newSnake !== undefined && typeof newSnake !== "string") ||
-    (newCamel !== undefined && typeof newCamel !== "string")
-  ) {
-    return null;
-  }
-
-  const oldText = oldSnake ?? oldCamel;
-  const newText = newSnake ?? newCamel;
-  if (!oldText || newText === undefined) {
-    return null;
-  }
-
-  return {
-    path: rawArgs.path,
-    edits: [{ oldText, newText }],
-  };
-}
-
-function parseEditToolArgs(rawArgs: unknown): OmpTrackedToolCall {
-  const parsed = parseStrictEditToolArgs(rawArgs);
-  if (parsed) {
-    return { kind: "edit", toolName: "edit", args: parsed };
-  }
-  const legacyArgs = normalizeLegacyEditArgs(rawArgs);
-  if (legacyArgs) {
-    return { kind: "edit", toolName: "edit", args: legacyArgs };
-  }
-  return { kind: "unknown", toolName: "edit", args: rawArgs ?? null };
-}
-
-function mapFindToolDetail(args: FindToolInput, result: OmpToolResult): ToolCallDetail {
-  return {
-    type: "search",
-    query: args.query,
-    toolName: "search",
-    content: extractTextFromToolResult(result),
-  };
-}
-
-function mapGrepToolDetail(args: GrepToolInput, result: OmpToolResult): ToolCallDetail {
-  return {
-    type: "search",
-    query: args.pattern,
-    toolName: "grep",
-    content: extractTextFromToolResult(result),
-  };
-}
-
-function mapLsToolDetail(args: LsToolInput, result: OmpToolResult): ToolCallDetail {
-  return {
-    type: "search",
-    query: args.path ?? "ls",
-    content: extractTextFromToolResult(result),
   };
 }

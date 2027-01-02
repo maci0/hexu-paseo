@@ -763,6 +763,7 @@ export interface WebSocketLike {
 }
 
 interface SessionConnectionBase {
+  tpEncodingFailed?: boolean;
   hubExecutionAgents?: HubExecutionAgents;
   /** Effective ceiling across caller `sessionPermissions` and any plugin-imposed ceiling. */
   permissionCeiling?: readonly DaemonPermission[];
@@ -2306,6 +2307,33 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  private discardTurbopaseo(ws: WebSocketLike): void {
+    const tp3 = this.turbopaseoCoalescers.get(ws);
+    if (tp3) {
+      if (tp3.timer) {
+        clearTimeout(tp3.timer);
+        tp3.timer = null;
+      }
+      if (tp3.bgTimer) {
+        clearTimeout(tp3.bgTimer);
+        tp3.bgTimer = null;
+      }
+      tp3.coalescer.clear();
+      this.turbopaseoCoalescers.delete(ws);
+    }
+    this.turbopaseoPending.delete(ws);
+    this.turbopaseoSessions.delete(ws);
+  }
+
+  // Encoding can advance the string and delta tables before a frame is ready.
+  // A peer that never received it cannot safely decode another frame on this socket.
+  private failTurbopaseoEncoding(ws: WebSocketLike, err: unknown): void {
+    const connection = this.sessions.get(ws);
+    if (connection) connection.tpEncodingFailed = true;
+    this.discardTurbopaseo(ws);
+    this.closePhysicalSocket({ ws, logMessage: "ws_turbopaseo_encode_failed", logFields: { err } });
+  }
+
   private flushTurbopaseoOutbound(ws: WebSocketLike, isImmediateFlush = false): void {
     const tp3 = this.turbopaseoCoalescers.get(ws);
     if (tp3) {
@@ -2332,7 +2360,7 @@ export class VoiceAssistantWebSocketServer {
       try {
         flushed = tp3.coalescer.flush(tp, isImmediateFlush, journalSeq);
       } catch (err) {
-        this.logger.warn({ err }, "ws_turbopaseo_encode_failed");
+        this.failTurbopaseoEncoding(ws, err);
         return;
       }
       if (!flushed) return;
@@ -2377,9 +2405,10 @@ export class VoiceAssistantWebSocketServer {
     if (!tp) return;
     let frame: Uint8Array;
     try {
-      frame = pending.length === 1 ? tp.encodeOutbound(pending[0]) : tp.encodeOutboundBatch(pending);
+      frame =
+        pending.length === 1 ? tp.encodeOutbound(pending[0]) : tp.encodeOutboundBatch(pending);
     } catch (err) {
-      this.logger.warn({ err }, "ws_turbopaseo_encode_failed");
+      this.failTurbopaseoEncoding(ws, err);
       return;
     }
     this.sendFrameToClient(ws, frame, frame.byteLength, () => {
@@ -2421,7 +2450,7 @@ export class VoiceAssistantWebSocketServer {
     // server_info goes out before chunking or a codec applies, as a plain text frame. The client
     // learns our support from it, so it cannot decode an encoded server_info, and the relay E2EE
     // downgrade check reads it as text. frame-compression.e2e.test.ts guards this.
-    const negotiatedTp = negotiateTurbopaseoVersion(
+    const negotiatedTp = connection.tpEncodingFailed ? 0 : negotiateTurbopaseoVersion(
       hello.capabilities?.[CLIENT_CAPS.turbopaseo],
       hello.capabilities?.[CLIENT_CAPS.turbopaseoVersion],
     );
@@ -2456,7 +2485,6 @@ export class VoiceAssistantWebSocketServer {
             path: shmPath,
             role: "server",
             create: true,
-            pollIntervalMs: 1,
             enableDoorbell: true,
           });
           try {
@@ -2475,7 +2503,7 @@ export class VoiceAssistantWebSocketServer {
       ws,
       this.createServerInfoMessage(
         connection,
-        negotiatedTp > 0 ? negotiatedTp : TURBOPASEO_PROTOCOL_VERSION,
+        connection.tpEncodingFailed ? 0 : negotiatedTp || TURBOPASEO_PROTOCOL_VERSION,
         resumeInfo,
         pendingShm ? { path: pendingShm.path } : undefined,
       ),
@@ -2661,11 +2689,12 @@ export class VoiceAssistantWebSocketServer {
     const tp = this.turbopaseoSessions.get(ws);
     if (tp) {
       this.flushTurbopaseoOutbound(ws);
+      if (!this.turbopaseoSessions.has(ws)) throw new Error("Source message delivery unavailable");
       let frame: Uint8Array;
       try {
         frame = tp.encodeOutbound(message);
       } catch (err) {
-        this.logger.warn({ err }, "ws_turbopaseo_encode_failed");
+        this.failTurbopaseoEncoding(ws, err);
         throw new Error("Source message delivery unavailable", { cause: err });
       }
       try {
@@ -2820,6 +2849,7 @@ export class VoiceAssistantWebSocketServer {
         for (let i = 0; i < tp3Sockets.length; i++) {
           const ws = tp3Sockets[i]!;
           this.flushTurbopaseoOutbound(ws, false);
+          if (!this.turbopaseoSessions.has(ws)) continue;
           this.sendFrameToClient(ws, encoded, encoded.byteLength, () => {
             this.runtimeMetrics.recordOutboundBinaryFrame(ws.bufferedAmount);
           });
@@ -4269,7 +4299,7 @@ export class VoiceAssistantWebSocketServer {
         ...(this.frameCodecs.length > 0
           ? { frameCodecs: this.frameCodecs.map((codec) => codec.id) }
           : {}),
-        turbopaseo: turbopaseoVersion,
+        ...(turbopaseoVersion && !connection.tpEncodingFailed ? { turbopaseo: turbopaseoVersion } : {}),
         agentRequestReceipts: true,
         workspaceRequestReceipts: true,
         creationLifecycle: true,
@@ -5358,21 +5388,7 @@ export class VoiceAssistantWebSocketServer {
 
   private async detachSocket(ws: WebSocketLike, details: SocketDetachDetails): Promise<void> {
     this.cleanupTp3Shm(ws);
-    const tp3 = this.turbopaseoCoalescers.get(ws);
-    if (tp3) {
-      if (tp3.timer) {
-        clearTimeout(tp3.timer);
-        tp3.timer = null;
-      }
-      if (tp3.bgTimer) {
-        clearTimeout(tp3.bgTimer);
-        tp3.bgTimer = null;
-      }
-      tp3.coalescer.clear();
-      this.turbopaseoCoalescers.delete(ws);
-    }
-    this.turbopaseoPending.delete(ws);
-    this.turbopaseoSessions.delete(ws);
+    this.discardTurbopaseo(ws);
     this.hostLinks.get(ws)?.close();
     this.hostLinks.delete(ws);
 

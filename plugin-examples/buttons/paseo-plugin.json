@@ -1,4 +1,14 @@
 {
   "id": "button-examples",
-  "requirements": { "paseo": ">=0.8.0" }
+  "name": "Button examples",
+  "description": "Demonstrates header buttons and composer pills with action, menu, popover, and state updates.",
+  "media": [
+    "screenshots/actions.png",
+    "screenshots/menu.png",
+    "screenshots/popover.png",
+    "screenshots/compact.png"
+  ],
+  "requirements": {
+    "paseo": ">=0.8.0"
+  }
 }

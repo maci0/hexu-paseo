@@ -1,5 +1,7 @@
 {
   "id": "diff-watch",
+  "name": "Diff watch",
+  "description": "Streams live Git changes relative to HEAD into a workspace panel via a daemon subscription.",
   "requirements": {
     "paseo": ">=0.15.0-beta.2"
   }

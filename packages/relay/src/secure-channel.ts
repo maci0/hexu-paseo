@@ -136,7 +136,17 @@ const PROTECTED_ENVELOPE_VERSION = 1;
 const PARAMS_VERSION = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT = 0x01;
 const PARAM_FLAGS_KNOWN = PARAM_FLAG_BINARY_CIPHERTEXT;
-const HANDSHAKE_RETRY_MS = 1000;
+const HANDSHAKE_RETRY_INITIAL_MS = 1_000;
+const HANDSHAKE_RETRY_MAX_MS = 8_000;
+
+/**
+ * Downward jitter in `[75%, 100%]` of `baseDelayMs`: keeps the first retry at `<= 1 s` for fast
+ * recovery on initial packet loss while spreading stalled reconnects and capping steady-state
+ * retry rate at ~0.125 Hz (-87.5% vs fixed 1 Hz polling).
+ */
+function nextHandshakeRetryDelayMs(baseDelayMs: number): number {
+  return Math.max(1, Math.round(baseDelayMs * (0.75 + Math.random() * 0.25)));
+}
 
 interface ProtectedEnvelope {
   v: number;
@@ -200,7 +210,9 @@ export async function openClientSecureChannel(
     legacySharedKey,
   });
 
-  let retry: ReturnType<typeof setInterval> | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let retryStopped = false;
+  let nextBaseDelayMs = HANDSHAKE_RETRY_INITIAL_MS;
   const emitSendError = (error: unknown) => {
     events.onerror?.(error instanceof Error ? error : new Error(String(error)));
   };
@@ -214,23 +226,35 @@ export async function openClientSecureChannel(
     }
   };
   const clearRetry = () => {
+    retryStopped = true;
     if (retry) {
-      clearInterval(retry);
+      clearTimeout(retry);
       retry = null;
     }
+  };
+  const scheduleRetry = () => {
+    if (retryStopped || channel.isOpen()) {
+      clearRetry();
+      return;
+    }
+    const delayMs = nextHandshakeRetryDelayMs(nextBaseDelayMs);
+    nextBaseDelayMs = Math.min(HANDSHAKE_RETRY_MAX_MS, nextBaseDelayMs * 2);
+    retry = setTimeout(() => {
+      retry = null;
+      if (retryStopped || channel.isOpen()) {
+        clearRetry();
+        return;
+      }
+      sendHello();
+      scheduleRetry();
+    }, delayMs);
+    unref(retry);
   };
   channel.onTransitionToOpen(clearRetry);
   channel.onClose(clearRetry);
 
   sendHello();
-  retry = setInterval(() => {
-    if (channel.isOpen()) {
-      clearRetry();
-      return;
-    }
-    sendHello();
-  }, HANDSHAKE_RETRY_MS);
-  unref(retry);
+  scheduleRetry();
 
   return channel;
 }

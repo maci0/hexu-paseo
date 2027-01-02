@@ -23,7 +23,6 @@ import {
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 45_000;
-const DEFAULT_IDLE_CHECK_INTERVAL_MS = 15_000;
 const MAX_WINDOW_BYTES = 0x7fffffff;
 
 export interface TunnelSocketLike {
@@ -157,7 +156,7 @@ export class TunnelSession {
   private connectionRecvWindowBytes: number;
   private uncreditedConnectionRecvBytes = 0;
   private lastInboundAt = Date.now();
-  private idleTimer: ReturnType<typeof setInterval> | null = null;
+  private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   get admission(): TunnelAdmission | null {
@@ -192,9 +191,6 @@ export class TunnelSession {
     );
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
-    const idleCheckIntervalMs =
-      options.idleCheckIntervalMs ??
-      Math.min(DEFAULT_IDLE_CHECK_INTERVAL_MS, Math.max(10, Math.floor(this.idleTimeoutMs / 3)));
     this.resolveHost = options.resolveHost;
     this.onCloseCallback = options.onClose;
 
@@ -205,18 +201,35 @@ export class TunnelSession {
     this.sendReadyHandshake();
 
     if (!this.closed && this.idleTimeoutMs > 0) {
-      this.idleTimer = setInterval(() => {
-        if (this.closed) return;
-        if (Date.now() - this.lastInboundAt >= this.idleTimeoutMs) {
-          this.logger.warn(
-            { idleTimeoutMs: this.idleTimeoutMs },
-            "Closing idle network tunnel session after liveness timeout",
-          );
-          this.close(1001, "Tunnel liveness timeout");
-        }
-      }, idleCheckIntervalMs);
-      this.idleTimer.unref?.();
+      this.armIdleDeadline();
     }
+  }
+
+  /**
+   * Arms a single unref'd one-shot timer directly at the remaining liveness deadline instead of
+   * polling on a fixed interval. Active inbound traffic updates `lastInboundAt` with zero timer
+   * churn and lazily re-arms only when the deadline is reached.
+   */
+  private armIdleDeadline(): void {
+    if (this.closed || this.idleTimeoutMs <= 0) return;
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+    const remainingMs = this.idleTimeoutMs - (Date.now() - this.lastInboundAt);
+    if (remainingMs <= 0) {
+      this.logger.warn(
+        { idleTimeoutMs: this.idleTimeoutMs },
+        "Closing idle network tunnel session after liveness timeout",
+      );
+      this.close(1001, "Tunnel liveness timeout");
+      return;
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.armIdleDeadline();
+    }, remainingMs);
+    this.idleTimer.unref?.();
   }
 
   get activeStreamCount(): number {
@@ -849,7 +862,7 @@ export class TunnelSession {
     if (this.closed) return;
     this.closed = true;
     if (this.idleTimer) {
-      clearInterval(this.idleTimer);
+      clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
     for (const stream of Array.from(this.streams.values())) {

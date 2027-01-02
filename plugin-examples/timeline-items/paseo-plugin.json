@@ -1,5 +1,7 @@
 {
   "id": "pi-tasks-timeline",
+  "name": "Pi tasks timeline",
+  "description": "Transforms Pi todo tool calls into versioned task-list timeline items with a custom renderer.",
   "requirements": {
     "paseo": ">=0.8.0"
   }

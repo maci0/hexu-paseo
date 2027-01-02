@@ -18,6 +18,11 @@ import {
   type ProviderSelectionModelRow,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
+import {
+  buildTokenBoundaryChars,
+  scorePreparedFourFields,
+  tokenFieldScore,
+} from "@/utils/token-field-score";
 
 /**
  * The desktop model picker: a rail of Profiles and providers beside the open entry's list, or a
@@ -525,13 +530,6 @@ function buildProfileItems<TProfile extends NavigableProfileRow>(
   return profiles.map((profile) => toProfileItem(profile));
 }
 
-const TIER_EXACT = 0;
-const TIER_WHOLE_WORD = 1;
-const TIER_PREFIX = 2;
-const TIER_WORD_START = 3;
-const TIER_SUBSTRING = 4;
-const TIER_SUBSEQUENCE = 5;
-const UNICODE_WHITESPACE = /\s/u;
 const MAX_CACHED_QUERY_RESULTS = 32;
 
 export interface SearchCandidate {
@@ -581,224 +579,6 @@ const searchCandidatesByProviders = new WeakMap<
 >();
 
 const candidateSearchCacheByArray = new WeakMap<readonly SearchCandidate[], CandidateSearchCache>();
-
-// Reusable scratch slots to avoid per-field and per-token MatchScore allocations.
-let matchTier = 0;
-let matchOffset = 0;
-let matchSpread = 0;
-
-function isWordBoundaryCode(code: number): boolean {
-  return !((code >= 97 && code <= 122) || (code >= 48 && code <= 57));
-}
-
-function isWhitespaceAt(text: string, index: number, code: number): boolean {
-  if (code < 128) {
-    return code === 32 || (code >= 9 && code <= 13);
-  }
-  return UNICODE_WHITESPACE.test(text[index]);
-}
-
-function scoreSubstringInField(token: string, text: string, firstFound: number): boolean {
-  const textLen = text.length;
-  const tokenLen = token.length;
-  const maxPos = textLen - tokenLen;
-  let found = firstFound;
-  let bestTier = TIER_SUBSEQUENCE;
-  let bestOffset = -1;
-  while (found !== -1) {
-    const startsAtBoundary = found === 0 || isWordBoundaryCode(text.charCodeAt(found - 1));
-    const endPos = found + tokenLen;
-    if (startsAtBoundary && (endPos === textLen || isWordBoundaryCode(text.charCodeAt(endPos)))) {
-      matchTier = TIER_WHOLE_WORD;
-      matchOffset = found;
-      matchSpread = tokenLen;
-      return true;
-    }
-    let tier = TIER_SUBSTRING;
-    if (found === 0) tier = TIER_PREFIX;
-    else if (startsAtBoundary) tier = TIER_WORD_START;
-    if (tier < bestTier) {
-      bestTier = tier;
-      bestOffset = found;
-    }
-    if (found >= maxPos) break;
-    found = text.indexOf(token, found + 1);
-  }
-  matchTier = bestTier;
-  matchOffset = bestOffset;
-  matchSpread = tokenLen;
-  return true;
-}
-
-function scoreSubsequenceInField(
-  token: string,
-  firstChar: string,
-  lastChar: string,
-  text: string,
-): boolean {
-  const tokenLen = token.length;
-  if (tokenLen <= 1) return false;
-  let start = text.indexOf(firstChar, 0);
-  if (start === -1) return false;
-  const end = text.lastIndexOf(lastChar);
-  const latestStart = end - tokenLen + 1;
-  if (start > latestStart) return false;
-
-  while (start !== -1 && start <= latestStart) {
-    let queryIndex = 1;
-    let index = start + 1;
-    let targetCode = token.charCodeAt(1);
-    while (queryIndex < tokenLen && index <= end) {
-      const code = text.charCodeAt(index);
-      index += 1;
-      if (isWhitespaceAt(text, index - 1, code)) break;
-      if (code === targetCode) {
-        queryIndex += 1;
-        if (queryIndex < tokenLen) targetCode = token.charCodeAt(queryIndex);
-      }
-    }
-    if (queryIndex === tokenLen) {
-      matchTier = TIER_SUBSEQUENCE;
-      matchOffset = start;
-      matchSpread = index - start;
-      return true;
-    }
-    start = text.indexOf(firstChar, index);
-  }
-  return false;
-}
-
-function scoreTokenInField(
-  token: string,
-  firstChar: string,
-  lastChar: string,
-  text: string,
-  allowSubsequence: boolean,
-): boolean {
-  const textLen = text.length;
-  const tokenLen = token.length;
-  if (textLen < tokenLen) return false;
-  if (textLen === tokenLen) {
-    if (text === token) {
-      matchTier = TIER_EXACT;
-      matchOffset = 0;
-      matchSpread = tokenLen;
-      return true;
-    }
-    return false;
-  }
-
-  const found = text.indexOf(token, 0);
-  if (found !== -1) {
-    return scoreSubstringInField(token, text, found);
-  }
-  if (!allowSubsequence) return false;
-  return scoreSubsequenceInField(token, firstChar, lastChar, text);
-}
-
-function isBetterCandidateScore(
-  matched: boolean,
-  bestTier: number,
-  bestOffset: number,
-  bestSpread: number,
-): boolean {
-  if (!matched || matchTier === TIER_EXACT || matchTier < bestTier) return true;
-  if (matchTier > bestTier) return false;
-  if (matchOffset !== bestOffset) return matchOffset < bestOffset;
-  return matchSpread < bestSpread;
-}
-
-function bestTokenScoreInModelFields(
-  token: string,
-  firstChar: string,
-  lastChar: string,
-  f0: string,
-  f1: string,
-  f2: string,
-  f3: string,
-): boolean {
-  let bestTier = 7;
-  let bestOffset = 0;
-  let bestSpread = 0;
-  let matched = false;
-
-  if (scoreTokenInField(token, firstChar, lastChar, f0, true)) {
-    bestTier = matchTier;
-    bestOffset = matchOffset;
-    bestSpread = matchSpread;
-    matched = true;
-    if (bestTier === TIER_EXACT) return true;
-  }
-
-  if (
-    f1 !== f0 &&
-    scoreTokenInField(token, firstChar, lastChar, f1, bestTier >= TIER_SUBSEQUENCE) &&
-    isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
-  ) {
-    bestTier = matchTier;
-    bestOffset = matchOffset;
-    bestSpread = matchSpread;
-    matched = true;
-    if (bestTier === TIER_EXACT) return true;
-  }
-
-  if (
-    scoreTokenInField(token, firstChar, lastChar, f2, bestTier >= TIER_SUBSEQUENCE) &&
-    isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
-  ) {
-    bestTier = matchTier;
-    bestOffset = matchOffset;
-    bestSpread = matchSpread;
-    matched = true;
-    if (bestTier === TIER_EXACT) return true;
-  }
-
-  if (
-    f3.length > 0 &&
-    scoreTokenInField(token, firstChar, lastChar, f3, bestTier >= TIER_SUBSEQUENCE) &&
-    isBetterCandidateScore(matched, bestTier, bestOffset, bestSpread)
-  ) {
-    bestTier = matchTier;
-    bestOffset = matchOffset;
-    bestSpread = matchSpread;
-    matched = true;
-  }
-
-  if (!matched) return false;
-  matchTier = bestTier;
-  matchOffset = bestOffset;
-  matchSpread = bestSpread;
-  return true;
-}
-
-function scorePreparedModelFields(
-  tokens: readonly string[],
-  firstChars: readonly string[],
-  lastChars: readonly string[],
-  f0: string,
-  f1: string,
-  f2: string,
-  f3: string,
-): boolean {
-  let totalTier = TIER_EXACT;
-  let totalOffset = 0;
-  let totalSpread = 0;
-  const tokenCount = tokens.length;
-
-  for (let t = 0; t < tokenCount; t += 1) {
-    if (!bestTokenScoreInModelFields(tokens[t], firstChars[t], lastChars[t], f0, f1, f2, f3)) {
-      return false;
-    }
-    totalTier += matchTier;
-    totalOffset += matchOffset;
-    totalSpread += matchSpread;
-  }
-
-  matchTier = totalTier;
-  matchOffset = totalOffset;
-  matchSpread = totalSpread;
-  return true;
-}
 
 function compareScoredCandidates(a: ScoredSearchCandidate, b: ScoredSearchCandidate): number {
   if (a.tier !== b.tier) return a.tier - b.tier;
@@ -919,20 +699,6 @@ function buildSearchPane<TProfile extends NavigableProfileRow>(
   };
 }
 
-function buildTokenBoundaryChars(tokens: readonly string[]): {
-  firstChars: string[];
-  lastChars: string[];
-} {
-  const firstChars: string[] = [];
-  const lastChars: string[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    firstChars.push(token[0]);
-    lastChars.push(token[token.length - 1]);
-  }
-  return { firstChars, lastChars };
-}
-
 function finalizeRankedCandidates(scored: ScoredSearchCandidate[]): SearchCandidate[] {
   if (scored.length === 0) return [];
   if (scored.length === 1) return [scored[0].candidate];
@@ -976,7 +742,7 @@ export function rankSearchMatches(
     for (let i = 0; i < source.length; i += 1) {
       const entry = source[i];
       if (
-        scorePreparedModelFields(
+        scorePreparedFourFields(
           tokens,
           firstChars,
           lastChars,
@@ -988,9 +754,9 @@ export function rankSearchMatches(
       ) {
         scored.push({
           candidate: entry.candidate,
-          tier: matchTier,
-          offset: matchOffset,
-          spread: matchSpread,
+          tier: tokenFieldScore.tier,
+          offset: tokenFieldScore.offset,
+          spread: tokenFieldScore.spread,
           folded: entry.folded,
           label: entry.label,
         });
@@ -1011,12 +777,12 @@ export function rankSearchMatches(
       const folded = candidate.tag === null ? 0 : 1;
       const entry: PreparedSearchCandidate = { candidate, folded, label, f0, f1, f2, f3 };
       entries.push(entry);
-      if (scorePreparedModelFields(tokens, firstChars, lastChars, f0, f1, f2, f3)) {
+      if (scorePreparedFourFields(tokens, firstChars, lastChars, f0, f1, f2, f3)) {
         scored.push({
           candidate,
-          tier: matchTier,
-          offset: matchOffset,
-          spread: matchSpread,
+          tier: tokenFieldScore.tier,
+          offset: tokenFieldScore.offset,
+          spread: tokenFieldScore.spread,
           folded,
           label,
         });

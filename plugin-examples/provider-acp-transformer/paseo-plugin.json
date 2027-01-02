@@ -1,5 +1,7 @@
 {
   "id": "provider-acp-transformer-example",
+  "name": "ACP provider transformer",
+  "description": "Registers an ACP agent provider via runAcpProvider with a custom vendor file-edit payload transformer.",
   "requirements": {
     "paseo": ">=0.8.0"
   }

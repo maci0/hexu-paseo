@@ -1,4 +1,8 @@
 {
   "id": "agent-tools",
-  "requirements": { "paseo": ">=0.14.0-beta.1" }
+  "name": "Agent tools",
+  "description": "Attaches a workspace note-appending tool to labeled agents.",
+  "requirements": {
+    "paseo": ">=0.14.0-beta.1"
+  }
 }

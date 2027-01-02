@@ -31,6 +31,7 @@ import {
   mapCodexPlanUpdateToTodo,
   mapCodexPlanToToolCall,
   normalizeCodexOutputSchema,
+  parseFrontMatter,
   threadItemToTimeline,
   toAgentUsage,
 } from "./codex-app-server-agent.js";
@@ -5791,6 +5792,139 @@ describe("Codex app-server provider", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  describe("parseFrontMatter (skills.catalog v1 parity)", () => {
+    test("strips UTF-8 BOM, handles CRLF, and joins YAML block scalars", () => {
+      const folded = [
+        "\uFEFF---",
+        "name: demo-skill",
+        "description: >-",
+        "  First line of description",
+        "  second line of description",
+        "---",
+        "Body line 1",
+        "Body line 2",
+      ].join("\r\n");
+
+      expect(parseFrontMatter(folded)).toEqual({
+        frontMatter: {
+          name: "demo-skill",
+          description: "First line of description second line of description",
+        },
+        body: "Body line 1\nBody line 2",
+      });
+
+      const literal = [
+        "---",
+        'name: "pipe-skill"',
+        "description: |+",
+        "  Alpha",
+        "  Beta",
+        "---",
+      ].join("\n");
+
+      expect(parseFrontMatter(literal)).toEqual({
+        frontMatter: {
+          name: "pipe-skill",
+          description: "Alpha Beta",
+        },
+        body: "",
+      });
+    });
+
+    test("prevents indented metadata keys from clobbering top-level keys and lets top-level version win", () => {
+      const nestedFirst = [
+        "---",
+        "name: real-skill",
+        "description: Top-level description.",
+        "metadata:",
+        "  name: shadowed-name",
+        "  description: shadowed-description",
+        '  version: "1.0.0"',
+        "version: '2.0.0'",
+        "---",
+      ].join("\n");
+
+      expect(parseFrontMatter(nestedFirst).frontMatter).toEqual({
+        name: "real-skill",
+        description: "Top-level description.",
+        version: "2.0.0",
+      });
+
+      const topLevelFirst = [
+        "---",
+        "name: real-skill",
+        "version: 3.1.0",
+        "metadata:",
+        "  version: 0.1.0",
+        "  name: shadowed-name",
+        "---",
+      ].join("\n");
+
+      expect(parseFrontMatter(topLevelFirst).frontMatter).toEqual({
+        name: "real-skill",
+        version: "3.1.0",
+      });
+
+      const nestedOnly = [
+        "---",
+        "name: nested-version-skill",
+        "metadata:",
+        '  version: "1.2.3"',
+        '  version: "9.9.9"',
+        "---",
+      ].join("\n");
+
+      expect(parseFrontMatter(nestedOnly).frontMatter).toEqual({
+        name: "nested-version-skill",
+        version: "1.2.3",
+      });
+    });
+
+    test("parses unclosed frontmatter until EOF and preserves listCodexSkills discovery with BOM and block scalars", async () => {
+      const unclosed = "\uFEFF---\r\nname: eof-skill\r\ndescription: >\r\n  Line one\r\n  line two";
+      expect(parseFrontMatter(unclosed)).toEqual({
+        frontMatter: {
+          name: "eof-skill",
+          description: "Line one line two",
+        },
+        body: "",
+      });
+
+      const tempDir = await mkdtemp(path.join(tmpdir(), "codex-skills-bom-"));
+      const cwd = path.join(tempDir, "repo");
+      const skillDir = path.join(cwd, ".codex", "skills", "bom-skill");
+      mkdirSync(skillDir, { recursive: true });
+      writeFileSync(
+        path.join(skillDir, "SKILL.md"),
+        [
+          "\uFEFF---",
+          "name: bom-skill",
+          "description: >",
+          "  Multi-line",
+          "  skill description.",
+          "metadata:",
+          "  name: wrong-name",
+          "  description: wrong-description",
+          '  version: "1.2.3"',
+          "---",
+        ].join("\r\n"),
+      );
+
+      try {
+        await expect(listCodexSkills(cwd, path.join(tempDir, "codex-home"))).resolves.toEqual([
+          {
+            name: "bom-skill",
+            description: "Multi-line skill description.",
+            argumentHint: "",
+            kind: "skill",
+          },
+        ]);
+      } finally {
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 
   test("a derived codex profile discovers repo skills through the registry's WorkspaceGitService", async () => {

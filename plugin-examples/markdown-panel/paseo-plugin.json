@@ -1,5 +1,7 @@
 {
   "id": "markdown-panel",
+  "name": "markdown-panel",
+  "description": "Adds a CodeMirror-based Rich Markdown file panel with debounced saving and conflict handling.",
   "requirements": {
     "paseo": ">=0.13.0"
   }

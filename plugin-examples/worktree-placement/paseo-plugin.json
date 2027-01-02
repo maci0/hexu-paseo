@@ -1,4 +1,8 @@
 {
   "id": "worktree-placement",
-  "requirements": { "paseo": ">=0.14.0-beta.1" }
+  "name": "Worktree placement",
+  "description": "Places new Git worktrees next to their source checkout using a worktree.create.before hook.",
+  "requirements": {
+    "paseo": ">=0.14.0-beta.1"
+  }
 }

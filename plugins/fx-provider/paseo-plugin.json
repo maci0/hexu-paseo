@@ -1,1 +1,8 @@
-{ "id": "fx-provider", "requirements": { "paseo": ">=0.11.0" } }
+{
+  "id": "fx-provider",
+  "name": "fx Provider",
+  "description": "Run Vercel Labs' native coding agent through the local fx ACP bridge.",
+  "requirements": {
+    "paseo": ">=0.11.0"
+  }
+}

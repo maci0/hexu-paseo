@@ -1,1 +1,8 @@
-{ "id": "hoplite-provider", "requirements": { "paseo": ">=0.11.0" } }
+{
+  "id": "hoplite-provider",
+  "name": "Hoplite Provider",
+  "description": "Run Hoplite's coding agent through the local hoplite ACP bridge.",
+  "requirements": {
+    "paseo": ">=0.11.0"
+  }
+}

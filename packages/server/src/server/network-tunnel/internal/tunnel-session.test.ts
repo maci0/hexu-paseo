@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import pino from "pino";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   decodeNetworkTunnelFrame,
   encodeNetworkTunnelFrame,
@@ -620,5 +620,48 @@ describe("TunnelSession binary TCP multiplexer", () => {
     expect(stream2.pendingOutboundHead).toBe(0);
     expect(stream2.pendingOutboundBytes).toBe(0);
     expect(session.activeStreamCount).toBe(0);
+  });
+
+  it("uses a single exact-deadline one-shot timer instead of periodic 15 s polling", async () => {
+    vi.useFakeTimers();
+    try {
+      const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      const initialIntervals = setIntervalSpy.mock.calls.length;
+      const initialTimeouts = setTimeoutSpy.mock.calls.length;
+
+      const ws = new InMemoryTunnelSocket();
+      const session = new TunnelSession({
+        ws,
+        principalId: "owner",
+        logger,
+        idleTimeoutMs: 45_000,
+      });
+      sessions.push(session);
+
+      expect(setIntervalSpy.mock.calls.length).toBe(initialIntervals);
+      expect(setTimeoutSpy.mock.calls.length - initialTimeouts).toBe(1);
+
+      // Inbound traffic at 20 s and 40 s causes zero intermediate timer churn.
+      await vi.advanceTimersByTimeAsync(20_000);
+      ws.receiveFrame({ type: "ping" });
+      await vi.advanceTimersByTimeAsync(20_000);
+      ws.receiveFrame({ type: "ping" });
+      expect(setTimeoutSpy.mock.calls.length - initialTimeouts).toBe(1);
+      expect(session.isClosed).toBe(false);
+
+      // At 45 s the single deadline fires, sees traffic at 40 s, and re-arms once for 40 s (t=85 s).
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(session.isClosed).toBe(false);
+      expect(setTimeoutSpy.mock.calls.length - initialTimeouts).toBe(2);
+
+      // Silent for the remaining 40 s -> closes at exact 45 s after the last ping (t=85 s).
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(session.isClosed).toBe(true);
+      expect(ws.closes.at(-1)).toMatchObject({ code: 1001 });
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,1 +1,8 @@
-{ "id": "workspace-row-badges", "requirements": { "paseo": ">=0.16.0" } }
+{
+  "id": "workspace-row-badges",
+  "name": "Workspace row badges",
+  "description": "Shows an attention badge under sidebar workspace titles when a workspace needs input or has failed.",
+  "requirements": {
+    "paseo": ">=0.16.0"
+  }
+}

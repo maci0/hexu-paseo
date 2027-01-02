@@ -1,4 +1,8 @@
 {
   "id": "new-workspace-issues-example",
-  "requirements": { "paseo": ">=0.8.0" }
+  "name": "New workspace issues",
+  "description": "Adds an issue picker to the New workspace flow that sets the worktree branch and workspace metadata.",
+  "requirements": {
+    "paseo": ">=0.8.0"
+  }
 }

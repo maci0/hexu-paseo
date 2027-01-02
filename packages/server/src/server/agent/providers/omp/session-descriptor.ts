@@ -1,29 +1,57 @@
-import type { Dirent } from "node:fs";
-import { open, readdir, readFile, stat } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { existsSync } from "node:fs";
 
 import type {
   ImportableProviderSession,
   ListImportableSessionsOptions,
 } from "../../agent-sdk-types.js";
-import { resolveOmpProfile } from "./provider-config.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
-import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
+import { isRecord } from "../pi-shared/record.js";
+import {
+  acquireHeadBuffer,
+  acquireTailBuffer,
+  EMPTY_BUFFER,
+  extractBaseModel,
+  extractJsonObjectLine,
+  extractMessageText,
+  hasJsonStringField,
+  listPiLikeImportableSessions,
+  NEEDLE_KEY_ROLE,
+  NEEDLE_SESSION_INFO,
+  NEEDLE_VAL_USER,
+  parseJsonRecord,
+  parseSessionHeadFromBuffer,
+  parseSessionHeader,
+  parseSessionTailFromBuffer,
+  type RankedSessionFile,
+  readFileMtime,
+  readNonEmptyString,
+  readTailSliceFromHandle,
+  releaseHeadBuffer,
+  releaseTailBuffer,
+  resolveConfigPath,
+  resolvePiLikeSessionsDir,
+  selectTopRankedSessionFiles,
+  SESSION_HEAD_BYTES,
+  type SessionDescriptorDialect,
+  type SessionHead,
+  type SessionHeader,
+  type SessionTail,
+  toImportableProviderSession,
+  walkJsonlFiles,
+} from "../pi-shared/session-descriptor.js";
+import { resolveOmpProfile } from "./provider-config.js";
+
+export type { RankedSessionFile };
+export { selectTopRankedSessionFiles as selectTopRankedOmpSessionFiles };
 
 const OMP_CONFIG_DIR_NAME = ".omp";
 const OMP_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
-// Import listing intentionally bounds header parsing to this window. Sessions
-// with unusually large preambles may omit their first-prompt preview.
-const HEAD_BYTES = 64 * 1024;
-const TAIL_BYTES = 256 * 1024;
-const FULL_SCAN_LINE_LIMIT = 2_000;
-// Rank all discovered files cheaply, then parse only a bounded recent window.
-// OMP keeps nested completed-subagent transcripts importable, so discovery
-// remains recursive rather than applying Pi's historical parent-only depth cap.
-const IMPORT_CANDIDATE_OVERSCAN = 40;
-const IMPORT_CANDIDATE_MIN = 400;
+
+const NEEDLE_SESSION = Buffer.from('"session"');
+const NEEDLE_TITLE = Buffer.from('"title"');
 
 export interface OmpSessionDescriptorOptions extends ListImportableSessionsOptions {
   sessionDir?: string;
@@ -31,27 +59,6 @@ export interface OmpSessionDescriptorOptions extends ListImportableSessionsOptio
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   reader?: OmpSessionFileReader;
-}
-
-interface OmpSessionHeader {
-  sessionId: string;
-  cwd: string;
-  createdAt: Date | null;
-}
-
-interface OmpSessionTail {
-  title: string | null;
-  lastActivityAt: Date | null;
-  lastUserMessage: string | null;
-  model: string | null;
-  thinkingOptionId: string | null;
-}
-
-interface OmpSessionHead {
-  title: string | null;
-  firstUserMessage: string | null;
-  model: string | null;
-  thinkingOptionId: string | null;
 }
 
 interface OmpSessionDescriptor {
@@ -63,10 +70,6 @@ interface OmpSessionDescriptor {
   lastActivityAt: Date;
   model: string | null;
   thinkingOptionId: string | null;
-}
-export interface RankedSessionFile {
-  file: string;
-  mtime: Date;
 }
 
 interface OmpSessionFileReader {
@@ -80,111 +83,41 @@ interface OmpSessionDescriptorReadOptions {
   matchesCwd?: ((cwd: string) => boolean) | null;
 }
 
-const MAX_POOLED_BUFFERS = 8;
-const headBufferPool: Buffer[] = [];
-const tailBufferPool: Buffer[] = [];
-const EMPTY_BUFFER = Buffer.alloc(0);
-
-const NEEDLE_SESSION = Buffer.from('"session"');
-const NEEDLE_SESSION_INFO = Buffer.from('"session_info"');
-const NEEDLE_TITLE = Buffer.from('"title"');
-const NEEDLE_MODEL_CHANGE = Buffer.from('"model_change"');
-const NEEDLE_THINKING_LEVEL_CHANGE = Buffer.from('"thinking_level_change"');
-const NEEDLE_PROVIDER = Buffer.from('"provider"');
-const NEEDLE_TIMESTAMP = Buffer.from('"timestamp"');
-const NEEDLE_KEY_ROLE = Buffer.from('"role"');
-const NEEDLE_VAL_USER = Buffer.from('"user"');
-const NEEDLE_MESSAGE = Buffer.from('"message"');
-
-function acquireBuffer(pool: Buffer[], size: number): Buffer {
-  return pool.pop() ?? Buffer.allocUnsafe(size);
-}
-
-function releaseBuffer(pool: Buffer[], buffer: Buffer): void {
-  if (pool.length < MAX_POOLED_BUFFERS) {
-    pool.push(buffer);
-  }
-}
-
-function isAsciiWhitespace(byte: number): boolean {
-  return (
-    byte === 0x20 ||
-    byte === 0x09 ||
-    byte === 0x0d ||
-    byte === 0x0a ||
-    byte === 0x0b ||
-    byte === 0x0c
-  );
-}
-
-function hasJsonStringField(lineBuf: Buffer, keyNeedle: Buffer, valueNeedle: Buffer): boolean {
-  const len = lineBuf.length;
-  const keyLen = keyNeedle.length;
-  const valLen = valueNeedle.length;
-  let pos = 0;
-  while (pos < len) {
-    const idx = lineBuf.indexOf(keyNeedle, pos);
-    if (idx === -1) return false;
-    let cursor = idx + keyLen;
-    while (cursor < len && isAsciiWhitespace(lineBuf[cursor]!)) {
-      cursor += 1;
-    }
-    if (cursor < len && lineBuf[cursor] === 0x3a /* : */) {
-      cursor += 1;
-      while (cursor < len && isAsciiWhitespace(lineBuf[cursor]!)) {
-        cursor += 1;
-      }
-      if (
-        cursor + valLen <= len &&
-        lineBuf.compare(valueNeedle, 0, valLen, cursor, cursor + valLen) === 0
-      ) {
-        return true;
-      }
-    }
-    pos = idx + keyLen;
-  }
-  return false;
-}
-
 export interface OmpImportSessionConfig {
   title?: string;
   model?: string;
   thinkingOptionId?: string;
 }
 
+const OMP_DIALECT: SessionDescriptorDialect = {
+  hasTitleNeedle: (lineBuf) =>
+    lineBuf.includes(NEEDLE_SESSION_INFO) || lineBuf.includes(NEEDLE_TITLE),
+  extractTitle(entry) {
+    if (entry.type === "session_info") return readNonEmptyString(entry.name);
+    if (entry.type === "title") return readNonEmptyString(entry.title);
+    return null;
+  },
+  extractModel(entry) {
+    // Pi records provider + modelId; OMP records a combined model string.
+    return (
+      extractBaseModel(entry) ??
+      (entry.type === "model_change" ? readNonEmptyString(entry.model) : null)
+    );
+  },
+};
+
 export async function listOmpImportableSessions(
   options: OmpSessionDescriptorOptions = {},
 ): Promise<ImportableProviderSession[]> {
   const sessionsDir = await resolveOmpSessionsDir(options);
-  const files = await walkJsonlFiles(sessionsDir);
-  const matchesCwd = options.cwd ? createRealpathAwarePathMatcher(options.cwd) : null;
-  const limit = options.limit ?? 20;
-  const candidateLimit =
-    options.scanLimit === undefined && matchesCwd
-      ? undefined
-      : Math.min(
-          options.scanLimit ?? Math.max(limit * IMPORT_CANDIDATE_OVERSCAN, IMPORT_CANDIDATE_MIN),
-          500,
-        );
-  const candidates = await rankSessionFilesByMtime(files, candidateLimit);
-  const sessions: ImportableProviderSession[] = [];
-
-  for (const entry of candidates) {
-    const session = await readOmpImportableSession({
-      filePath: entry.file,
+  return listPiLikeImportableSessions(sessionsDir, options, async ({ filePath, matchesCwd }) => {
+    const descriptor = await readOmpSessionDescriptor({
+      filePath,
       reader: options.reader,
       matchesCwd,
     });
-    if (!session) continue;
-    sessions.push(session);
-    if (sessions.length >= limit) {
-      break;
-    }
-  }
-
-  return sessions.sort(
-    (left, right) => right.lastActivityAt.getTime() - left.lastActivityAt.getTime(),
-  );
+    return descriptor ? toImportableProviderSession(filePath, descriptor) : null;
+  });
 }
 
 /**
@@ -248,42 +181,34 @@ async function isReadableFile(filePath: string): Promise<boolean> {
 async function headerSessionIdMatches(filePath: string, sessionId: string): Promise<boolean> {
   const handle = await open(filePath, "r").catch(() => null);
   if (!handle) return false;
-  const headBuf = acquireBuffer(headBufferPool, HEAD_BYTES);
+  const headBuf = acquireHeadBuffer();
   try {
-    const { bytesRead } = await handle.read(headBuf, 0, HEAD_BYTES, 0);
+    const { bytesRead } = await handle.read(headBuf, 0, SESSION_HEAD_BYTES, 0);
     if (bytesRead <= 0) return false;
     return parseSessionHeaderFromBuffer(headBuf.subarray(0, bytesRead))?.sessionId === sessionId;
   } finally {
-    releaseBuffer(headBufferPool, headBuf);
+    releaseHeadBuffer(headBuf);
     await handle.close().catch(() => undefined);
   }
 }
 
 async function resolveOmpSessionsDir(options: OmpSessionDescriptorOptions): Promise<string> {
-  const env = { ...(options.env ?? process.env), ...options.runtimeSettings?.env };
+  const baseEnv = options.env ?? process.env;
+  const env = options.runtimeSettings?.env
+    ? { ...baseEnv, ...options.runtimeSettings.env }
+    : baseEnv;
   const homeDir = options.homeDir ?? homedir();
-  const baseDir = options.cwd ?? process.cwd();
-
-  if (options.sessionDir?.trim()) {
-    return resolveConfigPath(options.sessionDir, { baseDir, homeDir });
-  }
-
   const agentDir = resolveOmpAgentDir({ env, homeDir });
-
-  const envSessionDir = env[OMP_SESSION_DIR_ENV];
-  if (envSessionDir?.trim()) {
-    return resolveConfigPath(envSessionDir, { baseDir, homeDir });
-  }
-
-  const settingsSessionDir = await readConfiguredSessionDir({
-    agentDir,
+  return resolvePiLikeSessionsDir({
+    sessionDir: options.sessionDir,
     cwd: options.cwd,
+    env,
+    homeDir,
+    sessionDirEnvKey: OMP_SESSION_DIR_ENV,
+    configDirName: OMP_CONFIG_DIR_NAME,
+    agentDir,
+    defaultSessionsDir: () => resolveOmpDefaultSessionsDir(env, agentDir),
   });
-  if (settingsSessionDir?.trim()) {
-    return resolveConfigPath(settingsSessionDir, { baseDir, homeDir });
-  }
-
-  return resolveOmpDefaultSessionsDir(env, agentDir);
 }
 
 function resolveOmpDefaultSessionsDir(env: NodeJS.ProcessEnv, agentDir: string): string {
@@ -314,330 +239,125 @@ function resolveOmpAgentDir(input: { env: NodeJS.ProcessEnv; homeDir: string }):
   return path.join(profileRoot, "agent");
 }
 
-async function readConfiguredSessionDir(input: {
-  agentDir: string;
-  cwd: string | undefined;
-}): Promise<string | null> {
-  const values = await Promise.all([
-    readSessionDirFromSettings(path.join(input.agentDir, "settings.json")),
-    input.cwd
-      ? readSessionDirFromSettings(path.join(input.cwd, OMP_CONFIG_DIR_NAME, "settings.json"))
-      : null,
-  ]);
-  return values[1] ?? values[0] ?? null;
-}
-
-async function readSessionDirFromSettings(settingsPath: string): Promise<string | null> {
-  try {
-    const parsed = JSON.parse(await readFile(settingsPath, "utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-    const sessionDir = Reflect.get(parsed, "sessionDir");
-    return typeof sessionDir === "string" && sessionDir.trim() ? sessionDir : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveConfigPath(value: string, options: { baseDir: string; homeDir: string }): string {
-  if (value === "~") {
-    return options.homeDir;
-  }
-  if (value.startsWith("~/")) {
-    return path.join(options.homeDir, value.slice(2));
-  }
-  return path.isAbsolute(value) ? value : path.resolve(options.baseDir, value);
-}
-
-async function walkJsonlFiles(root: string): Promise<string[]> {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  const files = await Promise.all(
-    entries.map(async (entry) => {
-      const entryPath = path.join(root, entry.name);
-      if (entry.isDirectory()) {
-        return await walkJsonlFiles(entryPath);
-      }
-      return entry.isFile() && entry.name.endsWith(".jsonl") ? [entryPath] : [];
-    }),
-  );
-  return files.flat();
-}
-
-function sortRankedSessionFilesFallback(
-  entries: readonly RankedSessionFile[],
-  limit?: number,
-): RankedSessionFile[] {
-  const sorted = entries
-    .slice()
-    .sort((left, right) => right.mtime.getTime() - left.mtime.getTime());
-  return limit === undefined ? sorted : sorted.slice(0, limit);
-}
-
-function siftDownRankedSessionHeap(
-  heapTimes: Float64Array,
-  heapIndices: Uint32Array,
-  size: number,
-  startPos: number,
-  time: number,
-  index: number,
-): void {
-  let pos = startPos;
-  const half = size >>> 1;
-  while (pos < half) {
-    let child = (pos << 1) + 1;
-    let childTime = heapTimes[child]!;
-    let childIndex = heapIndices[child]!;
-    const right = child + 1;
-    if (right < size) {
-      const rightTime = heapTimes[right]!;
-      const rightIndex = heapIndices[right]!;
-      if (rightTime < childTime || (rightTime === childTime && rightIndex > childIndex)) {
-        child = right;
-        childTime = rightTime;
-        childIndex = rightIndex;
-      }
-    }
-    if (time < childTime || (time === childTime && index > childIndex)) {
-      break;
-    }
-    heapTimes[pos] = childTime;
-    heapIndices[pos] = childIndex;
-    pos = child;
-  }
-  heapTimes[pos] = time;
-  heapIndices[pos] = index;
-}
-
-function selectTopOneRankedSessionFile(entries: readonly RankedSessionFile[]): RankedSessionFile[] {
-  let bestIndex = 0;
-  let bestTime = entries[0]!.mtime.getTime();
-  if (Number.isNaN(bestTime)) {
-    return sortRankedSessionFilesFallback(entries, 1);
-  }
-  for (let i = 1; i < entries.length; i += 1) {
-    const time = entries[i]!.mtime.getTime();
-    if (time <= bestTime) continue;
-    if (Number.isNaN(time)) {
-      return sortRankedSessionFilesFallback(entries, 1);
-    }
-    bestTime = time;
-    bestIndex = i;
-  }
-  return [entries[bestIndex]!];
-}
-
-function selectTopKRankedSessionFilesHeap(
-  entries: readonly RankedSessionFile[],
-  k: number,
-): RankedSessionFile[] {
-  const heapTimes = new Float64Array(k);
-  const heapIndices = new Uint32Array(k);
-  for (let i = 0; i < k; i += 1) {
-    const time = entries[i]!.mtime.getTime();
-    if (Number.isNaN(time)) {
-      return sortRankedSessionFilesFallback(entries, k);
-    }
-    heapTimes[i] = time;
-    heapIndices[i] = i;
-  }
-  for (let i = (k >>> 1) - 1; i >= 0; i -= 1) {
-    siftDownRankedSessionHeap(heapTimes, heapIndices, k, i, heapTimes[i]!, heapIndices[i]!);
-  }
-  let rootTime = heapTimes[0]!;
-  for (let i = k; i < entries.length; i += 1) {
-    const time = entries[i]!.mtime.getTime();
-    if (time <= rootTime) continue;
-    if (Number.isNaN(time)) {
-      return sortRankedSessionFilesFallback(entries, k);
-    }
-    siftDownRankedSessionHeap(heapTimes, heapIndices, k, 0, time, i);
-    rootTime = heapTimes[0]!;
-  }
-  const result: RankedSessionFile[] = [];
-  for (let pos = k - 1; pos > 0; pos -= 1) {
-    result.push(entries[heapIndices[0]!]!);
-    siftDownRankedSessionHeap(heapTimes, heapIndices, pos, 0, heapTimes[pos]!, heapIndices[pos]!);
-  }
-  result.push(entries[heapIndices[0]!]!);
-  result.reverse();
-  return result;
-}
-
-function selectTopKRankedSessionFilesFull(
-  entries: readonly RankedSessionFile[],
-  k: number,
-): RankedSessionFile[] {
-  const len = entries.length;
-  const times = new Float64Array(len);
-  const indices = new Uint32Array(len);
-  for (let i = 0; i < len; i += 1) {
-    const time = entries[i]!.mtime.getTime();
-    if (Number.isNaN(time)) {
-      return sortRankedSessionFilesFallback(entries, k);
-    }
-    times[i] = time;
-    indices[i] = i;
-  }
-  indices.sort((left, right) => times[right]! - times[left]! || left - right);
-  const result: RankedSessionFile[] = [];
-  for (let i = 0; i < k; i += 1) {
-    result.push(entries[indices[i]!]!);
-  }
-  return result;
-}
-
-export function selectTopRankedOmpSessionFiles(
-  entries: readonly RankedSessionFile[],
-  limit?: number,
-): RankedSessionFile[] {
-  const len = entries.length;
-  if (len === 0) {
-    return [];
-  }
-  let k: number;
-  if (limit === undefined) {
-    k = len;
-  } else {
-    const maxResults = Math.floor(limit);
-    if (!(maxResults > 0)) {
-      return [];
-    }
-    k = maxResults < len ? maxResults : len;
-  }
-  if (len === 1) {
-    return [entries[0]!];
-  }
-  if (k === 1) {
-    return selectTopOneRankedSessionFile(entries);
-  }
-  if (k < len && k <= len >>> 1) {
-    return selectTopKRankedSessionFilesHeap(entries, k);
-  }
-  return selectTopKRankedSessionFilesFull(entries, k);
-}
-
-async function rankSessionFilesByMtime(
-  files: string[],
-  limit?: number,
-): Promise<RankedSessionFile[]> {
-  if (files.length === 0 || (limit !== undefined && !(Math.floor(limit) > 0))) {
-    return [];
-  }
-  const ranked = await Promise.all(
-    files.map(async (file) => {
-      const mtime = await readFileMtime(file);
-      return mtime ? { file, mtime } : null;
-    }),
-  );
-  const valid: RankedSessionFile[] = [];
-  for (const entry of ranked) {
-    if (entry !== null) {
-      valid.push(entry);
-    }
-  }
-  return selectTopRankedOmpSessionFiles(valid, limit);
-}
-
-async function readOmpImportableSession(
-  options: OmpSessionDescriptorReadOptions,
-): Promise<ImportableProviderSession | null> {
-  const descriptor = await readOmpSessionDescriptor(options);
-  if (!descriptor) return null;
-
-  return {
-    providerHandleId: options.filePath,
-    cwd: descriptor.cwd,
-    title: descriptor.title,
-    firstPromptPreview: normalizePromptPreview(descriptor.firstUserMessage),
-    lastPromptPreview: normalizePromptPreview(
-      descriptor.lastUserMessage ?? descriptor.firstUserMessage,
-    ),
-    lastActivityAt: descriptor.lastActivityAt,
-  };
-}
-
 async function readOmpSessionDescriptor({
   filePath,
   reader,
   matchesCwd,
 }: OmpSessionDescriptorReadOptions): Promise<OmpSessionDescriptor | null> {
   if (reader) {
-    return readOmpSessionDescriptorWithReader(filePath, reader, matchesCwd);
+    return scanOmpSession(
+      filePath,
+      {
+        async readHead() {
+          const headChunk = await reader.readHead(filePath);
+          return headChunk ? Buffer.from(headChunk, "utf8") : null;
+        },
+        async readTail() {
+          const tail = await reader.readTail(filePath).catch(() => "");
+          return {
+            tailSlice: tail ? Buffer.from(tail, "utf8") : EMPTY_BUFFER,
+            wholeFileInHead: false,
+          };
+        },
+        mtime: () => readFileMtime(filePath),
+      },
+      matchesCwd,
+    );
   }
-  return readOmpSessionDescriptorFromFile(filePath, matchesCwd);
+
+  const handle = await open(filePath, "r").catch(() => null);
+  if (!handle) return null;
+
+  const headBuf = acquireHeadBuffer();
+  let tailBuf: Buffer | null = null;
+  let fileStats: Awaited<ReturnType<typeof handle.stat>> | null = null;
+  try {
+    return await scanOmpSession(
+      filePath,
+      {
+        async readHead() {
+          const headRead = await handle.read(headBuf, 0, SESSION_HEAD_BYTES, 0);
+          return headRead.bytesRead > 0 ? headBuf.subarray(0, headRead.bytesRead) : null;
+        },
+        async readTail(headSlice) {
+          if (headSlice.length < SESSION_HEAD_BYTES) {
+            return { tailSlice: headSlice, wholeFileInHead: true };
+          }
+          fileStats = await handle.stat().catch(() => null);
+          if (
+            fileStats &&
+            fileStats.size <= SESSION_HEAD_BYTES &&
+            headSlice.length === fileStats.size
+          ) {
+            return { tailSlice: headSlice, wholeFileInHead: true };
+          }
+          if (!fileStats) {
+            return { tailSlice: EMPTY_BUFFER, wholeFileInHead: false };
+          }
+          tailBuf = acquireTailBuffer();
+          return {
+            tailSlice: await readTailSliceFromHandle(handle, fileStats.size, tailBuf),
+            wholeFileInHead: false,
+          };
+        },
+        async mtime() {
+          const stats = fileStats ?? (await handle.stat().catch(() => null));
+          return stats?.mtime ?? null;
+        },
+      },
+      matchesCwd,
+    );
+  } finally {
+    releaseHeadBuffer(headBuf);
+    if (tailBuf) {
+      releaseTailBuffer(tailBuf);
+    }
+    await handle.close().catch(() => undefined);
+  }
 }
 
-async function readOmpSessionDescriptorWithReader(
+async function scanOmpSession(
   filePath: string,
-  reader: OmpSessionFileReader,
+  io: {
+    readHead(): Promise<Buffer | null>;
+    readTail(headSlice: Buffer): Promise<{ tailSlice: Buffer; wholeFileInHead: boolean }>;
+    mtime(): Promise<Date | null>;
+  },
   matchesCwd?: ((cwd: string) => boolean) | null,
 ): Promise<OmpSessionDescriptor | null> {
+  const headSlice = await io.readHead();
+  if (!headSlice) return null;
+
   // OMP may emit title/session_info lines before the session header.
-  const headChunk = await reader.readHead(filePath);
-  if (!headChunk) return null;
-  const headBuf = Buffer.from(headChunk, "utf8");
-  const header = parseSessionHeaderFromBuffer(headBuf);
+  const header = parseSessionHeaderFromBuffer(headSlice);
   if (!header) return null;
   // Workspace misses need only the header, even when the match is an older file.
   if (matchesCwd && !matchesCwd(header.cwd)) return null;
 
-  const tail = await reader.readTail(filePath).catch(() => "");
-  const tailInfo = parseSessionTailFromBuffer(tail ? Buffer.from(tail, "utf8") : EMPTY_BUFFER);
-  const headInfo =
-    tailInfo.title && tailInfo.model && tailInfo.thinkingOptionId
-      ? {
-          title: null,
-          firstUserMessage: parseFirstUserMessageFromBuffer(headBuf),
-          model: null,
-          thinkingOptionId: null,
-        }
-      : parseSessionHeadFromBuffer(headBuf);
-  const explicitTitle = tailInfo.title ?? headInfo.title;
-  const title =
-    explicitTitle ?? readReadableSessionTitleFromPath(filePath) ?? headInfo.firstUserMessage;
-  const model = tailInfo.model ?? headInfo.model;
-  const thinkingOptionId = tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId;
+  const { tailSlice, wholeFileInHead } = await io.readTail(headSlice);
+  const tailInfo = parseSessionTailFromBuffer(tailSlice, OMP_DIALECT);
+  const headInfo = resolveOmpHeadInfo(headSlice, tailInfo, wholeFileInHead);
   const lastActivityAt =
-    tailInfo.lastActivityAt ?? (await readFileMtime(filePath)) ?? header.createdAt ?? new Date(0);
+    tailInfo.lastActivityAt ?? (await io.mtime()) ?? header.createdAt ?? new Date(0);
+  const explicitTitle = tailInfo.title ?? headInfo.title;
 
   return {
     cwd: header.cwd,
     explicitTitle,
-    title,
+    title: explicitTitle ?? readReadableSessionTitleFromPath(filePath) ?? headInfo.firstUserMessage,
     firstUserMessage: headInfo.firstUserMessage,
     lastUserMessage: tailInfo.lastUserMessage,
     lastActivityAt,
-    model,
-    thinkingOptionId,
+    model: tailInfo.model ?? headInfo.model,
+    thinkingOptionId: tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId,
   };
-}
-
-function extractJsonObjectLine(buf: Buffer, rawStart: number, rawEnd: number): Buffer | null {
-  let start = rawStart;
-  let end = rawEnd;
-  while (start < end && isAsciiWhitespace(buf[start]!)) start += 1;
-  while (end > start && isAsciiWhitespace(buf[end - 1]!)) end -= 1;
-  if (start >= end) return null;
-  const first = buf[start]!;
-  const last = buf[end - 1]!;
-  if ((first < 0x80 && first !== 0x7b) || (last < 0x80 && last !== 0x7d)) {
-    return null;
-  }
-  return buf.subarray(start, end);
 }
 
 function resolveOmpHeadInfo(
   headSlice: Buffer,
-  tailInfo: OmpSessionTail,
+  tailInfo: SessionTail,
   wholeFileInHead: boolean,
-): OmpSessionHead {
+): SessionHead {
   if (wholeFileInHead) {
     return {
       title: null,
@@ -656,97 +376,7 @@ function resolveOmpHeadInfo(
       thinkingOptionId: null,
     };
   }
-  return parseSessionHeadFromBuffer(headSlice);
-}
-
-async function readTailSliceFromHandle(
-  handle: Awaited<ReturnType<typeof open>>,
-  fileSize: number,
-  tailBuf: Buffer,
-): Promise<Buffer> {
-  const tailStart = Math.max(0, fileSize - TAIL_BYTES);
-  const tailLength = fileSize - tailStart;
-  const tailRead = await handle.read(tailBuf, 0, tailLength, tailStart).catch(() => null);
-  return tailRead && tailRead.bytesRead > 0
-    ? tailBuf.subarray(0, tailRead.bytesRead)
-    : EMPTY_BUFFER;
-}
-
-async function resolveLastActivityAt(
-  tailLastActivityAt: Date | null,
-  fileStats: Awaited<ReturnType<Awaited<ReturnType<typeof open>>["stat"]>> | null,
-  handle: Awaited<ReturnType<typeof open>>,
-  createdAt: Date | null,
-): Promise<Date> {
-  if (tailLastActivityAt) return tailLastActivityAt;
-  const stats = fileStats ?? (await handle.stat().catch(() => null));
-  return stats?.mtime ?? createdAt ?? new Date(0);
-}
-
-async function readOmpSessionDescriptorFromFile(
-  filePath: string,
-  matchesCwd?: ((cwd: string) => boolean) | null,
-): Promise<OmpSessionDescriptor | null> {
-  const handle = await open(filePath, "r").catch(() => null);
-  if (!handle) return null;
-
-  const headBuf = acquireBuffer(headBufferPool, HEAD_BYTES);
-  let tailBuf: Buffer | null = null;
-  try {
-    const headRead = await handle.read(headBuf, 0, HEAD_BYTES, 0);
-    if (headRead.bytesRead <= 0) return null;
-    const headSlice = headBuf.subarray(0, headRead.bytesRead);
-
-    // OMP may emit title/session_info lines before the session header.
-    const header = parseSessionHeaderFromBuffer(headSlice);
-    if (!header) return null;
-    // Workspace misses need only the header, even when the match is an older file.
-    if (matchesCwd && !matchesCwd(header.cwd)) return null;
-
-    let fileStats: Awaited<ReturnType<typeof handle.stat>> | null = null;
-    let wholeFileInHead = headRead.bytesRead < HEAD_BYTES;
-    let tailSlice = headSlice;
-
-    if (!wholeFileInHead) {
-      fileStats = await handle.stat().catch(() => null);
-      if (fileStats && fileStats.size <= HEAD_BYTES && headRead.bytesRead === fileStats.size) {
-        wholeFileInHead = true;
-      } else if (fileStats) {
-        tailBuf = acquireBuffer(tailBufferPool, TAIL_BYTES);
-        tailSlice = await readTailSliceFromHandle(handle, fileStats.size, tailBuf);
-      } else {
-        tailSlice = EMPTY_BUFFER;
-      }
-    }
-
-    const tailInfo = parseSessionTailFromBuffer(tailSlice);
-    const headInfo = resolveOmpHeadInfo(headSlice, tailInfo, wholeFileInHead);
-    const lastActivityAt = await resolveLastActivityAt(
-      tailInfo.lastActivityAt,
-      fileStats,
-      handle,
-      header.createdAt,
-    );
-
-    const explicitTitle = tailInfo.title ?? headInfo.title;
-    return {
-      cwd: header.cwd,
-      title:
-        explicitTitle ?? readReadableSessionTitleFromPath(filePath) ?? headInfo.firstUserMessage,
-      explicitTitle,
-      firstUserMessage: headInfo.firstUserMessage,
-      lastUserMessage: tailInfo.lastUserMessage,
-      lastActivityAt,
-      model: tailInfo.model ?? headInfo.model,
-      thinkingOptionId: tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId,
-    };
-  } finally {
-    releaseBuffer(headBufferPool, headBuf);
-    if (tailBuf) {
-      releaseBuffer(tailBufferPool, tailBuf);
-    }
-    await handle.close().catch(() => undefined);
-  }
+  return parseSessionHeadFromBuffer(headSlice, OMP_DIALECT);
 }
 
 function toOmpImportSessionConfig(descriptor: OmpSessionDescriptor): OmpImportSessionConfig {
@@ -757,7 +387,7 @@ function toOmpImportSessionConfig(descriptor: OmpSessionDescriptor): OmpImportSe
   };
 }
 
-function parseSessionHeaderFromBuffer(head: Buffer): OmpSessionHeader | null {
+function parseSessionHeaderFromBuffer(head: Buffer): SessionHeader | null {
   let lineStart = 0;
   const len = head.length;
   while (lineStart < len) {
@@ -803,244 +433,6 @@ function parseFirstUserMessageFromBuffer(head: Buffer): string | null {
   return null;
 }
 
-function mightMatchHeadLine(lineBuf: Buffer, needFirstUserMessage: boolean): boolean {
-  return (
-    lineBuf.includes(NEEDLE_SESSION_INFO) ||
-    lineBuf.includes(NEEDLE_TITLE) ||
-    lineBuf.includes(NEEDLE_MODEL_CHANGE) ||
-    lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE) ||
-    lineBuf.includes(NEEDLE_PROVIDER) ||
-    (needFirstUserMessage &&
-      lineBuf.includes(NEEDLE_VAL_USER) &&
-      hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER))
-  );
-}
-
-function applyHeadEntry(state: OmpSessionHead, entry: Record<string, unknown>): boolean {
-  if (entry.type === "session_info") {
-    state.title = readNonEmptyString(entry.name) ?? state.title;
-  }
-  if (entry.type === "title") {
-    state.title = readNonEmptyString(entry.title) ?? state.title;
-  }
-
-  state.model = extractModel(entry) ?? state.model;
-  state.thinkingOptionId = extractThinkingOptionId(entry) ?? state.thinkingOptionId;
-
-  if (
-    !state.firstUserMessage &&
-    entry.type === "message" &&
-    isRecord(entry.message) &&
-    entry.message.role === "user"
-  ) {
-    state.firstUserMessage = extractMessageText(entry.message.content);
-  }
-
-  return Boolean(state.title && state.firstUserMessage && state.model && state.thinkingOptionId);
-}
-
-function parseSessionHeadFromBuffer(head: Buffer): OmpSessionHead {
-  const state: OmpSessionHead = {
-    title: null,
-    firstUserMessage: null,
-    model: null,
-    thinkingOptionId: null,
-  };
-  let lineCount = 0;
-  let lineStart = 0;
-  const len = head.length;
-
-  while (lineStart < len) {
-    const nl = head.indexOf(0x0a, lineStart);
-    const end = nl === -1 ? len : nl;
-    const lineBuf = extractJsonObjectLine(head, lineStart, end);
-    lineStart = nl === -1 ? len : nl + 1;
-    lineCount += 1;
-    if (!lineBuf) continue;
-
-    if (mightMatchHeadLine(lineBuf, !state.firstUserMessage)) {
-      const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
-      if (!entry) continue;
-      if (applyHeadEntry(state, entry)) break;
-    }
-
-    if (lineCount >= FULL_SCAN_LINE_LIMIT && state.firstUserMessage) {
-      break;
-    }
-  }
-
-  return state;
-}
-
-async function readFileMtime(filePath: string): Promise<Date | null> {
-  try {
-    return (await stat(filePath)).mtime;
-  } catch {
-    return null;
-  }
-}
-
-function parseSessionHeader(firstLine: string): OmpSessionHeader | null {
-  const entry = parseJsonRecord(firstLine);
-  if (!entry || entry.type !== "session") return null;
-  const sessionId = typeof entry.id === "string" ? entry.id : null;
-  const cwd = typeof entry.cwd === "string" ? entry.cwd : null;
-  if (!sessionId || !cwd) return null;
-  const createdAt = parseDate(entry.timestamp);
-  return { sessionId, cwd, createdAt };
-}
-
-interface OmpTailScanState extends OmpSessionTail {
-  fallbackTimestamp: Date | null;
-}
-
-function mightMatchTailLine(lineBuf: Buffer, state: OmpTailScanState): boolean {
-  if (!state.title && (lineBuf.includes(NEEDLE_SESSION_INFO) || lineBuf.includes(NEEDLE_TITLE))) {
-    return true;
-  }
-  if (!state.thinkingOptionId && lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE)) return true;
-  if (
-    !state.model &&
-    (lineBuf.includes(NEEDLE_MODEL_CHANGE) || lineBuf.includes(NEEDLE_PROVIDER))
-  ) {
-    return true;
-  }
-  if (
-    !state.lastActivityAt &&
-    lineBuf.includes(NEEDLE_TIMESTAMP) &&
-    (!state.fallbackTimestamp || lineBuf.includes(NEEDLE_MESSAGE))
-  ) {
-    return true;
-  }
-  return (
-    !state.lastUserMessage &&
-    lineBuf.includes(NEEDLE_VAL_USER) &&
-    hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER)
-  );
-}
-
-function applyTailEntry(state: OmpTailScanState, entry: Record<string, unknown>): boolean {
-  if (!state.title && entry.type === "session_info") {
-    state.title = readNonEmptyString(entry.name);
-  }
-  if (!state.title && entry.type === "title") {
-    state.title = readNonEmptyString(entry.title);
-  }
-  if (!state.model) {
-    state.model = extractModel(entry);
-  }
-  if (!state.thinkingOptionId) {
-    state.thinkingOptionId = extractThinkingOptionId(entry);
-  }
-
-  const entryTimestamp = !state.lastActivityAt ? parseDate(entry.timestamp) : null;
-  if (!state.fallbackTimestamp && entryTimestamp) {
-    state.fallbackTimestamp = entryTimestamp;
-  }
-
-  if (entry.type === "message") {
-    if (!state.lastActivityAt && entryTimestamp) {
-      state.lastActivityAt = entryTimestamp;
-    }
-    if (!state.lastUserMessage && isRecord(entry.message) && entry.message.role === "user") {
-      state.lastUserMessage = extractMessageText(entry.message.content);
-    }
-  }
-
-  return Boolean(
-    state.title &&
-    state.lastActivityAt &&
-    state.lastUserMessage &&
-    state.model &&
-    state.thinkingOptionId,
-  );
-}
-
-function parseSessionTailFromBuffer(tail: Buffer): OmpSessionTail {
-  const state: OmpTailScanState = {
-    title: null,
-    lastActivityAt: null,
-    fallbackTimestamp: null,
-    lastUserMessage: null,
-    model: null,
-    thinkingOptionId: null,
-  };
-
-  let lineEnd = tail.length;
-  while (lineEnd > 0) {
-    const nl = tail.lastIndexOf(0x0a, lineEnd - 1);
-    const lineBuf = extractJsonObjectLine(tail, nl === -1 ? 0 : nl + 1, lineEnd);
-    lineEnd = nl;
-
-    if (lineBuf && mightMatchTailLine(lineBuf, state)) {
-      const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
-      if (entry && applyTailEntry(state, entry)) {
-        break;
-      }
-    }
-
-    if (nl === -1) break;
-  }
-
-  return {
-    title: state.title,
-    lastActivityAt: state.lastActivityAt ?? state.fallbackTimestamp,
-    lastUserMessage: state.lastUserMessage,
-    model: state.model,
-    thinkingOptionId: state.thinkingOptionId,
-  };
-}
-
-function extractModel(entry: Record<string, unknown>): string | null {
-  if (entry.type === "model_change") {
-    // Pi records provider + modelId; OMP records a combined model string.
-    return buildModelId(entry.provider, entry.modelId) ?? readNonEmptyString(entry.model);
-  }
-
-  if (entry.type === "message" && isRecord(entry.message)) {
-    return buildModelId(entry.message.provider, entry.message.model);
-  }
-
-  return null;
-}
-
-function extractThinkingOptionId(entry: Record<string, unknown>): string | null {
-  return entry.type === "thinking_level_change" ? readNonEmptyString(entry.thinkingLevel) : null;
-}
-
-function buildModelId(provider: unknown, modelId: unknown): string | null {
-  const providerName = readNonEmptyString(provider);
-  const modelName = readNonEmptyString(modelId);
-  if (!providerName || !modelName) {
-    return null;
-  }
-  return `${providerName}/${modelName}`;
-}
-
-function parseJsonRecord(line: string): Record<string, unknown> | null {
-  if (!line) return null;
-  try {
-    const parsed = JSON.parse(line) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function normalizePromptPreview(text: string | null): string | null {
-  const normalized = text?.trim().replace(/\s+/g, " ") ?? "";
-  if (!normalized) return null;
-  return normalized.length > 160 ? normalized.slice(0, 160) : normalized;
-}
-
 function readReadableSessionTitleFromPath(filePath: string): string | null {
   const stem = path.basename(filePath, ".jsonl").trim();
   if (!stem) {
@@ -1053,28 +445,4 @@ function readReadableSessionTitleFromPath(filePath: string): string | null {
     return null;
   }
   return stem;
-}
-
-function parseDate(value: unknown): Date | null {
-  if (typeof value !== "string" && typeof value !== "number") {
-    return null;
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function extractMessageText(content: unknown): string | null {
-  if (typeof content === "string") {
-    return content.trim() || null;
-  }
-  if (!Array.isArray(content)) {
-    return null;
-  }
-  const text = content
-    .flatMap((part) =>
-      isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-    )
-    .join("\n\n")
-    .trim();
-  return text || null;
 }

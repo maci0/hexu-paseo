@@ -1,1 +1,8 @@
-{ "id": "host-agents", "requirements": { "paseo": ">=0.8.0" } }
+{
+  "id": "host-agents",
+  "name": "Host agents",
+  "description": "Lists connected hosts and queries agent counts across hosts from a plugin screen.",
+  "requirements": {
+    "paseo": ">=0.8.0"
+  }
+}

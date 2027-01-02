@@ -3,6 +3,8 @@ name: paseo-plugin
 description: Build and manage trusted Paseo plugins. Use when the user asks to create, edit, install, reload, enable, disable, remove, publish, or troubleshoot a Paseo plugin, or to add a plugin contribution such as a screen, sidebar item, sidebar view, workspace row badge, workspace, agent, or file panel, Command Center item, slash command, header button, composer pill, composer control, attachment source, New workspace field, settings screen, theme, timeline item, code block renderer, lifecycle hook, system prompt instructions, agent tools, MCP servers, agent provider, usage source, worktree manager, plugin RPC or subscription, or Paseo SDK calls from plugin code.
 ---
 
+Always write the product name `hexu` in lowercase, even in headings and at the start of sentences.
+
 # Paseo plugins
 
 Build or manage the plugin that the user asked for. Do the work yourself. Do not send the user to the docs in place of the work.
@@ -769,6 +771,30 @@ After (English default with localized screenshots):
   }
 }
 ```
+
+## Manifest metadata quality checklist
+
+Verify manifest metadata and contracts before publishing or shipping a plugin:
+
+- **`id`:** Lowercase ASCII matching `^[a-z][a-z0-9-]*$`, at most 128 bytes; `paseo` is reserved. Keep it stable across releases because daemon settings persist under the plugin ID.
+- **`name` and `description`:** Clear human-readable `name` and concise one-sentence `description` (no secrets or raw error dumps).
+- **`requirements.paseo`:** Accurate minimum compatible Paseo version range, plus `requirements.app` when depending on newer app-side APIs.
+- **Verified `media` screenshots:** Visual plugins include verified English default `media` (and optional `translations.<locale>.media`), using forward-slash relative paths inside the package (no `..` or symlinks, included in `package.json` `files`) or HTTP 200 public HTTPS image/video URLs.
+- **Explicit RPC and subscription `permissions`:** Set explicit least-privilege `permissions` on every `defineRpc` and `defineSubscription` (such as `["workspace.read"]` or `["workspace.write"]`); omitting `permissions` defaults to Owner-only `["daemon.manage"]` and denies Collaborators.
+- **`context.paseo` vs `server.paseo`:** Call `context.paseo` inside RPC and subscription handlers to enforce the caller's live permissions and stamp their account. Reserve `server.paseo` (the Owner-level `plugin:<id>` service account) for background timers, webhooks, or explicitly privileged tasks.
+- **`managerSummary` and `managerActions`:** Additive manifest fields for hexu and compatible hosts (safely ignored by stock Paseo):
+  - Declare `managerSummary` (`{ "id": "<plugin-id>", "description": "<concise summary>" }`) paired with a read-only `manager.summary` RPC accepting `{}` that returns `status: "ok" | "unavailable"` (with `reason` when `"unavailable"`, never fabricating zeroed counts), `dataAt` (ISO-8601 or `null`), compact non-secret `summary`, and optional `warnings`.
+  - Declare `managerActions` entries with explicit `effect: "read" | "change"`, clear `title` and `description`, and strict JSON Schema `input` (`{ "type": "object", "properties": { ... }, "additionalProperties": false }`). Mark internal, sign-in, or secret/binary-returning RPCs with `"hidden": true`, and set `"rpc": true` for headless server-only actions.
+
+## Cross-host compatibility (Paseo, hexu, and compatible hosts)
+
+Build one plugin that works cleanly on stock Paseo (desktop, mobile, web, and daemon) and on hexu (`hexu-ui`, `hexu-server`, `hexu-cli`) or other compatible hosts:
+
+- **Primary manifest:** Keep `paseo-plugin.json` as the primary manifest (read natively by both Paseo and hexu). If you also ship `hexu-plugin.json`, keep both files identical so discovery and installation do not fail on conflicting manifests. Keep `managerSummary` and `managerActions` additive.
+- **Universal UI + optional hexu UI:** Write `index.client.tsx` with React Native primitives for universal coverage across Paseo desktop/mobile/web and `hexu-ui`. Optionally add `index.hexu.tsx` alongside `index.client.tsx` for a native hexu UI while sharing `index.server.ts` and `shared/` Zod contracts.
+- **Feature-guard optional client APIs:** Register core contributions first and guard optional registrations (`typeof client.addX === "function"`), optional props (`openScreen`, `navigation`), and optional `/client/ui` exports before using them.
+- **Theme, layout, and web isolation:** Honor `layout.compact` and `theme.colors` (with numeric fallbacks like `theme.fontSize?.base ?? 14`). Keep all browser DOM access inside `client/web.ts` gated behind `Platform.OS === "web"` with a native fallback or no-op.
+- **Probe daemon extensions before use:** Never assume host-specific daemon extensions exist on every host. Probe capability first (or handle unsupported errors explicitly) and return a clear unavailable state rather than crashing or fabricating zeroed data.
 
 ## Verify the outcome
 

@@ -1,7 +1,7 @@
-import { mkdtemp, open, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   acquirePidLock,
@@ -10,6 +10,7 @@ import {
   PidLockError,
   refreshPidLock,
   releasePidLock,
+  startPidLockHeartbeat,
   updatePidLock,
 } from "./pid-lock.js";
 
@@ -311,6 +312,91 @@ describe("pid-lock ownership", () => {
 
       await expect(readFile(pidPath, "utf-8")).resolves.toBe(JSON.stringify({ pid: "unknown" }));
     } finally {
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("event-driven heartbeat performs zero idle disk writes and detects lock loss immediately", async () => {
+    const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-watch-"));
+    const pidPath = join(paseoHome, "paseo.pid");
+    const errors: unknown[] = [];
+
+    let stopHeartbeat: (() => void) | null = null;
+    try {
+      await acquirePidLock(paseoHome, null, { ownerPid: process.pid });
+      const initialMtimeMs = (await stat(pidPath)).mtimeMs;
+
+      stopHeartbeat = startPidLockHeartbeat(paseoHome, {
+        ownerPid: process.pid,
+        onError: (error) => errors.push(error),
+      });
+
+      // Idle period: zero mtime updates and zero ownership errors.
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect((await stat(pidPath)).mtimeMs).toBe(initialMtimeMs);
+      expect(errors).toHaveLength(0);
+
+      // Same-owner updatePidLock must not falsely report ownership loss.
+      await updatePidLock(
+        paseoHome,
+        { listen: "127.0.0.1:6767", serverId: "srv_watch" },
+        { ownerPid: process.pid },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(errors).toHaveLength(0);
+
+      // External deletion triggers immediate PidLockError via fs.watch (not waiting 30 s).
+      await unlink(pidPath);
+      const deadline = Date.now() + 2_000;
+      while (errors.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(errors.length).toBeGreaterThanOrEqual(1);
+      expect(errors[0]).toBeInstanceOf(PidLockError);
+    } finally {
+      stopHeartbeat?.();
+      await rm(paseoHome, { recursive: true, force: true });
+    }
+  });
+
+  test("falls back to read-only exponential backoff when fs.watch is unavailable", async () => {
+    const paseoHome = await mkdtemp(join(tmpdir(), "paseo-pid-lock-fallback-"));
+    const pidPath = join(paseoHome, "paseo.pid");
+    const errors: unknown[] = [];
+
+    let stopHeartbeat: (() => void) | null = null;
+    try {
+      await acquirePidLock(paseoHome, null, { ownerPid: process.pid });
+      const initialMtimeMs = (await stat(pidPath)).mtimeMs;
+
+      vi.useFakeTimers();
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+      stopHeartbeat = startPidLockHeartbeat(paseoHome, {
+        ownerPid: process.pid,
+        intervalMs: 30_000,
+        onError: (error) => errors.push(error),
+        watchDirectory: () => {
+          throw new Error("watch unsupported");
+        },
+      });
+
+      // Over 210 s idle: 30 s -> 60 s -> 120 s = only 3 timers (vs 7 fixed 30 s ticks).
+      await vi.advanceTimersByTimeAsync(210_000);
+      const fallbackDelays = setTimeoutSpy.mock.calls
+        .map((call) => Number(call[1]))
+        .filter((ms) => ms >= 30_000);
+      expect(fallbackDelays.slice(0, 3)).toEqual([30_000, 60_000, 120_000]);
+      expect(errors).toHaveLength(0);
+
+      stopHeartbeat();
+      stopHeartbeat = null;
+      vi.useRealTimers();
+
+      // Read-only fallback check never mutates paseo.pid mtime.
+      expect((await stat(pidPath)).mtimeMs).toBe(initialMtimeMs);
+    } finally {
+      stopHeartbeat?.();
+      vi.useRealTimers();
       await rm(paseoHome, { recursive: true, force: true });
     }
   });

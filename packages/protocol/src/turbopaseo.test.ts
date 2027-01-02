@@ -34,7 +34,8 @@ import {
   TP3_UNIX_FRAME_TEXT,
 } from "./turbopaseo-node.js";
 import { connect as netConnect } from "node:net";
-import { unlinkSync } from "node:fs";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { vi } from "vitest";
 
 describe("turbopaseo TP1 protocol", () => {
   const deflate = createNodeTpDeflateCodec();
@@ -859,5 +860,179 @@ describe("turbopaseo TP3 protocol", () => {
     expect((got[1] as Buffer)[3]).toBe(9);
     peerA.terminate();
     peerB.terminate();
+  });
+
+  it("delivers bidirectional Tp3ShmRing frames via Unix doorbell with zero idle poll timers", async () => {
+    const mockAddonPath = `/tmp/tp3-mock-shm-addon-${process.pid}-${Date.now()}.cjs`;
+    writeFileSync(
+      mockAddonPath,
+      [
+        "const regions = new Map();",
+        "module.exports = {",
+        "  lz4CompressBlock(src) { return Buffer.from(src); },",
+        "  lz4DecompressBlock(src) { return Buffer.from(src); },",
+        "  createLz4StreamEncoder() { return {}; },",
+        "  streamCompress(_h, src, s = 0, l = src.byteLength) { return Buffer.from(src.subarray(s, s + l)); },",
+        "  streamRecordUncompressed() {},",
+        "  createLz4StreamDecoder() { return {}; },",
+        "  streamDecompress(_h, src) { return Buffer.from(src); },",
+        "  streamAppendHistory() {},",
+        "  mmapShared(path, size, create) {",
+        "    if (create || !regions.has(path)) {",
+        "      regions.set(path, new SharedArrayBuffer(size));",
+        "    }",
+        "    return regions.get(path);",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const shmPath = `/tmp/tp3-doorbell-${process.pid}-${Date.now()}.shm`;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    let server: Tp3ShmRing | null = null;
+    let client: Tp3ShmRing | null = null;
+
+    try {
+      server = new Tp3ShmRing({
+        path: shmPath,
+        role: "server",
+        create: true,
+        pollIntervalMs: 1,
+        enableDoorbell: true,
+        nativeAddonPath: mockAddonPath,
+      });
+      client = new Tp3ShmRing({
+        path: shmPath,
+        role: "client",
+        create: false,
+        pollIntervalMs: 1,
+        enableDoorbell: true,
+        nativeAddonPath: mockAddonPath,
+      });
+
+      // Doorbell-enabled rings must never arm a continuous setInterval poll timer.
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect((server as unknown as { pollTimer: unknown }).pollTimer).toBeNull();
+      expect((client as unknown as { pollTimer: unknown }).pollTimer).toBeNull();
+
+      const serverRx: string[] = [];
+      const clientRx: Array<string | Buffer> = [];
+      const serverDone = new Promise<void>((resolve) => {
+        server!.on("message", (data: string | Buffer) => {
+          serverRx.push(Buffer.isBuffer(data) ? data.toString("utf8") : data);
+          if (serverRx.length === 25) resolve();
+        });
+      });
+      const clientDone = new Promise<void>((resolve) => {
+        client!.on("message", (data: string | Buffer) => {
+          clientRx.push(Buffer.isBuffer(data) ? Buffer.from(data) : data);
+          if (clientRx.length === 25) resolve();
+        });
+      });
+
+      for (let i = 0; i < 25; i++) {
+        client.send(`c2s-${i}`);
+        server.send(i % 2 === 0 ? `s2c-${i}` : Buffer.from(`s2c-bin-${i}`));
+      }
+
+      await Promise.all([serverDone, clientDone]);
+      expect(serverRx).toEqual(Array.from({ length: 25 }, (_, i) => `c2s-${i}`));
+      expect(clientRx.map((m) => (Buffer.isBuffer(m) ? m.toString("utf8") : m))).toEqual(
+        Array.from({ length: 25 }, (_, i) => (i % 2 === 0 ? `s2c-${i}` : `s2c-bin-${i}`)),
+      );
+
+      // Remain idle and verify still zero poll timers armed.
+      await new Promise((r) => setTimeout(r, 40));
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      expect((server as unknown as { pollTimer: unknown }).pollTimer).toBeNull();
+      expect((client as unknown as { pollTimer: unknown }).pollTimer).toBeNull();
+
+      // Close from client and verify server observes close via doorbell/EOF and cleans up .bell.
+      const serverClosed = new Promise<string>((resolve) => {
+        server!.on("close", (_code: number, reason: Buffer) => resolve(reason.toString("utf8")));
+      });
+      client.close(1000, "doorbell-bye");
+      expect(await serverClosed).toBe("doorbell-bye");
+      expect(existsSync(`${shmPath}.bell`)).toBe(false);
+    } finally {
+      setIntervalSpy.mockRestore();
+      server?.terminate();
+      client?.terminate();
+      try { unlinkSync(mockAddonPath); } catch {}
+      try { unlinkSync(`${shmPath}.bell`); } catch {}
+    }
+  });
+
+  it("uses adaptive fallback polling only when Tp3ShmRing doorbell is unavailable", async () => {
+    const mockAddonPath = `/tmp/tp3-mock-shm-fallback-${process.pid}-${Date.now()}.cjs`;
+    writeFileSync(
+      mockAddonPath,
+      [
+        "const regions = new Map();",
+        "module.exports = {",
+        "  lz4CompressBlock(src) { return Buffer.from(src); },",
+        "  lz4DecompressBlock(src) { return Buffer.from(src); },",
+        "  createLz4StreamEncoder() { return {}; },",
+        "  streamCompress(_h, src, s = 0, l = src.byteLength) { return Buffer.from(src.subarray(s, s + l)); },",
+        "  streamRecordUncompressed() {},",
+        "  createLz4StreamDecoder() { return {}; },",
+        "  streamDecompress(_h, src) { return Buffer.from(src); },",
+        "  streamAppendHistory() {},",
+        "  mmapShared(path, size, create) {",
+        "    if (create || !regions.has(path)) {",
+        "      regions.set(path, new SharedArrayBuffer(size));",
+        "    }",
+        "    return regions.get(path);",
+        "  },",
+        "};",
+      ].join("\n"),
+    );
+
+    const shmPath = `/tmp/tp3-fallback-${process.pid}-${Date.now()}.shm`;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    let server: Tp3ShmRing | null = null;
+    let client: Tp3ShmRing | null = null;
+
+    try {
+      server = new Tp3ShmRing({
+        path: shmPath,
+        role: "server",
+        create: true,
+        pollIntervalMs: 0,
+        enableDoorbell: false,
+        nativeAddonPath: mockAddonPath,
+      });
+      client = new Tp3ShmRing({
+        path: shmPath,
+        role: "client",
+        create: false,
+        pollIntervalMs: 5,
+        enableDoorbell: true,
+        nativeAddonPath: mockAddonPath,
+      });
+
+      // Even in fallback mode, one-shot adaptive setTimeout is used rather than setInterval.
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+
+      const received = new Promise<string>((resolve) => {
+        client!.on("message", (data: string | Buffer) => {
+          resolve(Buffer.isBuffer(data) ? data.toString("utf8") : data);
+        });
+      });
+      server.send("fallback-hello");
+      expect(await received).toBe("fallback-hello");
+
+      // While idle in fallback mode, backoff increases above the 5 ms base interval.
+      await new Promise((r) => setTimeout(r, 80));
+      expect((client as unknown as { currentFallbackPollMs: number }).currentFallbackPollMs).toBeGreaterThan(5);
+
+      client.terminate();
+      expect((client as unknown as { pollTimer: unknown }).pollTimer).toBeNull();
+    } finally {
+      setIntervalSpy.mockRestore();
+      server?.terminate();
+      client?.terminate();
+      try { unlinkSync(mockAddonPath); } catch {}
+    }
   });
 });

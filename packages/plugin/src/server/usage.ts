@@ -155,7 +155,7 @@ export function windowFromUsedPct(input: {
 }): UsageWindow {
   const usedPct =
     typeof input.utilizationPct === "number" && Number.isFinite(input.utilizationPct)
-      ? Math.max(0, input.utilizationPct)
+      ? Math.min(100, Math.max(0, input.utilizationPct))
       : null;
   const window: UsageWindow = {
     id: input.id,
@@ -224,15 +224,16 @@ function durationWindowName(seconds: number): { id: string; label: string; short
 /**
  * The tone scale for anything measured against a known limit, windows and balances alike.
  *
- * Thresholds match `deriveTone` in the app's provider-usage/tone.ts, which is what the
- * client falls back to when a window arrives without a tone. Healthy is "ok" rather than
- * "default" because that is what every provider setting a tone has always sent, and it is
- * what the bars render today below their thresholds.
+ * Thresholds match `windowTone` in the app's usage/tone.ts and `hexu-core`'s
+ * `provider.account` v1 (`>= 90` danger, `>= 75` warning, `< 75` normal, clamped to `0..=100`).
+ * Healthy is "ok" rather than "default" because that is what every provider setting a tone has
+ * always sent, and it is what the bars render today below their thresholds.
  */
 export function toneFromUsedPct(usedPct: number | null | undefined): UsageWindow["tone"] {
   if (typeof usedPct !== "number" || !Number.isFinite(usedPct)) return "default";
-  if (usedPct > 90) return "danger";
-  if (usedPct >= 70) return "warning";
+  const clamped = Math.min(100, Math.max(0, usedPct));
+  if (clamped >= 90) return "danger";
+  if (clamped >= 75) return "warning";
   return "ok";
 }
 

@@ -1,5 +1,7 @@
 {
   "id": "lifecycle-actions",
+  "name": "Lifecycle actions",
+  "description": "Demonstrates server lifecycle hooks that filter permissions, inject env vars, and customize agent creation.",
   "requirements": {
     "paseo": ">=0.14.0-beta.1"
   }

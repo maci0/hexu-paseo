@@ -327,3 +327,31 @@ test("switch press keeps the input time and pairs clocks on the shortest native 
     },
   ]);
 });
+
+test("arms no render-summary timer while idle and disarms back to 0 Hz after flushing", () => {
+  vi.useFakeTimers();
+  const { recorder, events } = fixture();
+  recorder.start();
+
+  // Only the native heartbeat interval is active while idle (0 render-flush timers vs 1 Hz before).
+  expect(vi.getTimerCount()).toBe(1);
+  vi.advanceTimersByTime(10_000);
+  expect(events).toEqual([]);
+  expect(vi.getTimerCount()).toBe(1);
+
+  // Recording a render arms a single one-shot flush timer, then returns to 0 render timers after flush.
+  recorder.render({
+    id: "Stream",
+    phase: "update",
+    actualDuration: 4,
+    startTime: 0,
+    commitTime: 4,
+  });
+  expect(vi.getTimerCount()).toBe(2);
+  vi.advanceTimersByTime(1_000);
+  expect(events.map((event) => event.name)).toEqual(["react.render.summary"]);
+  expect(vi.getTimerCount()).toBe(1);
+
+  recorder.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});

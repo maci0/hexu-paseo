@@ -3,6 +3,12 @@ import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { watchdog } from "@/watchdog";
 import { createHostLogger } from "./host-logger";
 import {
+  computeNextProbeDelayMs as computeHostProbeDelayMs,
+  PROBE_INACTIVE_WHILE_ONLINE_INITIAL_MS,
+  PROBE_INACTIVE_WHILE_ONLINE_MAX_MS,
+  probeIntervalForConnection,
+} from "./probe-schedule";
+import {
   createAgentArchiveReconciler,
   type AgentArchiveDesiredState,
   type AgentArchiveReconciler,
@@ -354,11 +360,6 @@ export interface HostRuntimeStartOptions {
   initialConnection?: AdoptedConnection;
 }
 
-const PROBE_TICK_MS = 2_000;
-const PROBE_STEADY_MS = 10_000;
-const PROBE_MAX_BACKOFF_MS = 30_000;
-const PROBE_INACTIVE_WHILE_ONLINE_INITIAL_MS = 120_000;
-const PROBE_INACTIVE_WHILE_ONLINE_MAX_MS = 30 * 60_000;
 const ACTIVE_RTT_WINDOW_MS = 60_000;
 const NO_LATENCY_REFRESH = Promise.resolve();
 const ADAPTIVE_SWITCH_THRESHOLD_MS = 40;
@@ -667,26 +668,6 @@ function findConnectionById(host: HostProfile, connectionId: string | null): Hos
   return host.connections.find((connection) => connection.id === connectionId) ?? null;
 }
 
-function probeIntervalForConnection(
-  firstSeenAt: number,
-  isActiveOnline: boolean,
-  hasActiveOnlineConnection: boolean,
-  inactiveOnlineIntervalMs: number,
-  now: number,
-): number {
-  if (isActiveOnline) {
-    return PROBE_STEADY_MS;
-  }
-  if (hasActiveOnlineConnection) {
-    return inactiveOnlineIntervalMs;
-  }
-  const age = now - firstSeenAt;
-  if (age < 10_000) return 2_000;
-  if (age < 30_000) return 5_000;
-  if (age < 60_000) return PROBE_STEADY_MS;
-  return PROBE_MAX_BACKOFF_MS;
-}
-
 function createRoutedTransportFactory(
   getOrigin: () => DaemonClient,
   serverId: string,
@@ -957,7 +938,8 @@ export class HostRuntimeController {
   private activeClient: DaemonClient | null = null;
   private unsubscribeClientStatus: (() => void) | null = null;
   private unsubscribeClientHandlers: (() => void) | null = null;
-  private probeIntervalHandle: ReturnType<typeof setInterval> | null = null;
+  private probeTimerHandle: ReturnType<typeof setTimeout> | null = null;
+  private autoProbeEnabled = false;
   private started = false;
   private connectionFirstSeenAt = new Map<string, number>();
   private connectionLastProbedAt = new Map<string, number>();
@@ -1041,9 +1023,8 @@ export class HostRuntimeController {
       return;
     }
     if (options?.autoProbe !== false) {
-      this.probeIntervalHandle = setInterval(() => {
-        void this.runProbeCycleNow();
-      }, PROBE_TICK_MS);
+      this.autoProbeEnabled = true;
+      this.scheduleNextProbe();
     }
   }
 
@@ -1053,10 +1034,8 @@ export class HostRuntimeController {
     this.switchRequestVersion += 1;
     this.probeRequestVersion += 1;
     this.started = false;
-    if (this.probeIntervalHandle) {
-      clearInterval(this.probeIntervalHandle);
-      this.probeIntervalHandle = null;
-    }
+    this.autoProbeEnabled = false;
+    this.clearProbeTimer();
     if (this.unsubscribeClientStatus) {
       this.unsubscribeClientStatus();
       this.unsubscribeClientStatus = null;
@@ -1263,6 +1242,7 @@ export class HostRuntimeController {
   ensureConnected(options?: { verify?: boolean }): void {
     if (options?.verify) {
       this.resetInactiveOnlineProbeBackoff();
+      this.scheduleNextProbe();
     }
     this.activeClient?.ensureConnected(options);
   }
@@ -1410,9 +1390,53 @@ export class HostRuntimeController {
       if (this.probeCycleInFlight === cycle) {
         this.probeCycleInFlight = null;
       }
+      this.scheduleNextProbe();
     });
     this.probeCycleInFlight = cycle;
     return cycle;
+  }
+
+  private clearProbeTimer(): void {
+    if (this.probeTimerHandle) {
+      clearTimeout(this.probeTimerHandle);
+      this.probeTimerHandle = null;
+    }
+  }
+
+  private computeNextProbeDelayMs(now: number): number | null {
+    return computeHostProbeDelayMs({
+      started: this.started,
+      autoProbeEnabled: this.autoProbeEnabled,
+      connectionIds: this.host.connections.map((connection) => connection.id),
+      refusedConnectionIds: this.refusedConnectionIds,
+      isOnline: this.snapshot.connectionStatus === "online",
+      activeConnectionId: this.snapshot.activeConnectionId,
+      connectionFirstSeenAt: this.connectionFirstSeenAt,
+      connectionLastProbedAt: this.connectionLastProbedAt,
+      inactiveOnlineIntervalMs: this.inactiveOnlineProbeIntervalMs(),
+      now,
+    });
+  }
+
+  private scheduleNextProbe(): void {
+    this.clearProbeTimer();
+    if (!this.started || !this.autoProbeEnabled || this.probeCycleInFlight) {
+      return;
+    }
+    const delayMs = this.computeNextProbeDelayMs(performance.now());
+    if (delayMs === null) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (this.probeTimerHandle === timer) {
+        this.probeTimerHandle = null;
+      }
+      void this.runProbeCycleNow();
+    }, delayMs);
+    if (typeof (timer as { unref?: unknown }).unref === "function") {
+      (timer as { unref: () => void }).unref();
+    }
+    this.probeTimerHandle = timer;
   }
 
   /**
@@ -1892,11 +1916,19 @@ export class HostRuntimeController {
     if (!hasChanged) {
       return;
     }
+    const previousConnectionStatus = this.snapshot.connectionStatus;
+    const previousActiveConnectionId = this.snapshot.activeConnectionId;
     this.snapshot = {
       ...this.snapshot,
       ...preservedPatch,
       serverId: this.host.serverId,
     };
+    if (
+      this.snapshot.connectionStatus !== previousConnectionStatus ||
+      this.snapshot.activeConnectionId !== previousActiveConnectionId
+    ) {
+      this.scheduleNextProbe();
+    }
     for (const listener of this.listeners) {
       listener();
     }

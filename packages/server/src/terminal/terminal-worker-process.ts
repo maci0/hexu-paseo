@@ -19,6 +19,7 @@ import {
   type TerminalWorkerRecord,
 } from "./terminal-worker-record.js";
 import { createTerminalWorkerRecordPublisher } from "./terminal-worker-record-publisher.js";
+import { createOrphanRecordWatcher } from "./terminal-worker-orphan-watch.js";
 import { listenOnTerminalWorkerSocket } from "./terminal-worker-socket-path.js";
 import {
   TERMINAL_WORKER_PROTOCOL_OVERRIDE_ENV,
@@ -44,9 +45,6 @@ const READY_TIMEOUT_MS = 15_000;
 const HELLO_TIMEOUT_MS = 5_000;
 // A freshly launched worker waits this long for its first controller before giving up.
 const FIRST_CONTROLLER_TIMEOUT_MS = 30_000;
-// While nobody controls it, the worker checks that its record still exists. A deleted record
-// (a removed $PASEO_HOME) means no daemon can ever find these terminals again.
-const ORPHAN_CHECK_INTERVAL_MS = 10_000;
 const READY_FD = 3;
 
 interface WorkerArgs {
@@ -219,6 +217,16 @@ function runWorker(argv: string[]): void {
     writeTerminalWorkerRecord(args.paseoHome, state);
   });
 
+  const orphanWatcher = createOrphanRecordWatcher({
+    recordPath: terminalWorkerRecordPath(args.paseoHome, process.pid),
+    exists: existsSync,
+    onOrphaned: () => {
+      if (!controller) {
+        void killEveryTerminalAndExit();
+      }
+    },
+  });
+
   async function persistRecord(): Promise<void> {
     if (!record || exiting) return;
     record = {
@@ -238,6 +246,7 @@ function runWorker(argv: string[]): void {
   function exitWorker(code: number): void {
     if (exiting) return;
     exiting = true;
+    orphanWatcher.stop();
     recordPublisher.stop();
     removeOwnFiles();
     server?.close();
@@ -670,6 +679,7 @@ function runWorker(argv: string[]): void {
         authenticated = true;
         // One controller at a time: a new authenticated connection replaces the old one.
         controller = framed;
+        orphanWatcher.stop();
         replayController.setConnection(framed);
         everControlled = true;
         const ack: TerminalWorkerHelloAck = {
@@ -699,6 +709,9 @@ function runWorker(argv: string[]): void {
         controller = null;
         replayController.setConnection(null);
         exitIfIdle();
+        if (!exiting) {
+          orphanWatcher.start();
+        }
       }
     });
   }
@@ -754,11 +767,9 @@ function runWorker(argv: string[]): void {
     setTimeout(() => {
       if (!everControlled && sessionsById.size === 0) exitWorker(0);
     }, FIRST_CONTROLLER_TIMEOUT_MS).unref();
-    setInterval(() => {
-      if (!controller && !existsSync(terminalWorkerRecordPath(args.paseoHome, process.pid))) {
-        void killEveryTerminalAndExit();
-      }
-    }, ORPHAN_CHECK_INTERVAL_MS);
+    if (!controller) {
+      orphanWatcher.start();
+    }
   }
 
   process.on("SIGTERM", () => {

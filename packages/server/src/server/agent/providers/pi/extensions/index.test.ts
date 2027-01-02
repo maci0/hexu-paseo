@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { mkdtemp, appendFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -300,5 +300,67 @@ describe("Pi extension host", () => {
         : null,
     ).toEqual(live?.detail);
     expect(parseToolArgs("subagent", args).toolName).toBe("subagent");
+  });
+
+  test("stays at 0 Hz with zero timers when idle and disarms after active polls finish", async () => {
+    vi.useFakeTimers();
+    let active = false;
+    let polls = 0;
+    const host = new PiExtensionHost([
+      {
+        id: "idle-aware",
+        createSession: () => ({
+          mapToolCall: () => {
+            active = true;
+            return { subagents: [{ type: "upsert", id: "job-1", status: "running" }] };
+          },
+          hasActivePolls: () => active,
+          poll: () => {
+            polls += 1;
+            if (polls >= 2) {
+              active = false;
+              return { subagents: [{ type: "upsert", id: "job-1", status: "completed" }] };
+            }
+            return undefined;
+          },
+        }),
+      },
+    ]);
+
+    try {
+      host.follow(() => undefined);
+      // Idle host must arm 0 timers (0 Hz instead of continuous 4 Hz polling).
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(polls).toBe(0);
+
+      // Default built-in host also stays at 0 Hz when no async subagents are active.
+      const defaultHost = createPiExtensionHost();
+      defaultHost.follow(() => undefined);
+      expect(vi.getTimerCount()).toBe(0);
+      defaultHost.close();
+
+      // Launching an async job arms polling, backs off on unchanged polls, and parks at 0 Hz once done.
+      host.mapToolCall({
+        callId: "job-1",
+        toolName: "spawn",
+        args: {},
+        status: "running",
+        result: null,
+      });
+      expect(vi.getTimerCount()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(polls).toBe(1);
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Second tick fires after backoff (500ms), completes job, and disarms back to 0 Hz.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(polls).toBe(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      host.close();
+      vi.useRealTimers();
+    }
   });
 });

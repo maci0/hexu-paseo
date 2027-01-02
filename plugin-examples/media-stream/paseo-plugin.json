@@ -1,5 +1,7 @@
 {
   "id": "media-stream",
+  "name": "Media stream",
+  "description": "Streams multiplexed binary video and audio frames into a workspace panel with frame upload verification.",
   "requirements": {
     "paseo": ">=0.15.0-beta.2"
   }

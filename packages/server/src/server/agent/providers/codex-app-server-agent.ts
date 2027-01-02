@@ -896,44 +896,103 @@ function tokenizeCommandArgs(args: string): string[] {
   return tokens;
 }
 
-function parseFrontMatter(markdown: string): {
+interface FrontMatterParseState {
+  frontMatter: Record<string, string>;
+  activeKey: string | null;
+  inMetadata: boolean;
+  hasVersion: boolean;
+}
+
+function unquoteFrontMatterValue(raw: string): string {
+  return raw.replace(/^['"]+/, "").replace(/['"]+$/, "");
+}
+
+function isYamlBlockScalar(raw: string): boolean {
+  return /^(?:>[-+]?|\|[-+]?)$/.test(raw);
+}
+
+function applyIndentedFrontMatterLine(state: FrontMatterParseState, trimmed: string): void {
+  if (state.activeKey && trimmed) {
+    const existing = state.frontMatter[state.activeKey];
+    state.frontMatter[state.activeKey] = existing ? `${existing} ${trimmed}` : trimmed;
+    return;
+  }
+  if (state.inMetadata && !state.hasVersion && trimmed.startsWith("version:")) {
+    state.hasVersion = true;
+    const nestedVersion = unquoteFrontMatterValue(trimmed.slice("version:".length).trim());
+    if (nestedVersion) {
+      state.frontMatter["version"] = nestedVersion;
+    }
+  }
+}
+
+function applyTopLevelFrontMatterLine(
+  state: FrontMatterParseState,
+  line: string,
+  trimmed: string,
+): void {
+  state.activeKey = null;
+  state.inMetadata = false;
+  if (!trimmed || trimmed.startsWith("#")) {
+    return;
+  }
+  if (line.trimEnd() === "metadata:") {
+    state.inMetadata = true;
+    return;
+  }
+  const idx = trimmed.indexOf(":");
+  if (idx <= 0) {
+    return;
+  }
+  const key = trimmed.slice(0, idx).trim();
+  const rawValue = trimmed.slice(idx + 1).trim();
+  if (!key) {
+    return;
+  }
+  if (key === "version") {
+    state.hasVersion = true;
+  }
+  if (isYamlBlockScalar(rawValue) || rawValue === "") {
+    delete state.frontMatter[key];
+    state.activeKey = key;
+    return;
+  }
+  const value = unquoteFrontMatterValue(rawValue);
+  if (value) {
+    state.frontMatter[key] = value;
+  } else {
+    delete state.frontMatter[key];
+  }
+}
+
+export function parseFrontMatter(markdown: string): {
   frontMatter: Record<string, string>;
   body: string;
 } {
-  const lines = markdown.split("\n");
+  const stripped = markdown.replace(/^\uFEFF+/, "");
+  const lines = stripped.split(/\r?\n/);
   if (lines[0]?.trim() !== "---") {
     return { frontMatter: {}, body: markdown };
   }
-  let end = -1;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (lines[i]?.trim() === "---") {
-      end = i;
-      break;
-    }
-  }
-  if (end === -1) {
-    return { frontMatter: {}, body: markdown };
-  }
-  const metaLines = lines.slice(1, end);
-  const body = lines.slice(end + 1).join("\n");
-  const frontMatter: Record<string, string> = {};
+  const end = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
+  const metaLines = end === -1 ? lines.slice(1) : lines.slice(1, end);
+  const body = end === -1 ? "" : lines.slice(end + 1).join("\n");
+  const state: FrontMatterParseState = {
+    frontMatter: {},
+    activeKey: null,
+    inMetadata: false,
+    hasVersion: false,
+  };
+
   for (const line of metaLines) {
     const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) {
-      continue;
-    }
-    const idx = trimmed.indexOf(":");
-    if (idx <= 0) {
-      continue;
-    }
-    const key = trimmed.slice(0, idx).trim();
-    let value = trimmed.slice(idx + 1).trim();
-    value = value.replace(/^['"]/, "").replace(/['"]$/, "");
-    if (key && value) {
-      frontMatter[key] = value;
+    if (/^\s/.test(line)) {
+      applyIndentedFrontMatterLine(state, trimmed);
+    } else {
+      applyTopLevelFrontMatterLine(state, line, trimmed);
     }
   }
-  return { frontMatter, body };
+  return { frontMatter: state.frontMatter, body };
 }
 
 async function listCodexCustomPrompts(codexHome: string): Promise<AgentSlashCommand[]> {

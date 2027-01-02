@@ -475,12 +475,13 @@ function launchContract(launch: PluginSessionOpenResult) {
   return {
     ...chainedFields(launch),
     mcpServers: launch.mcpServers,
-    tools: launch.tools.map(({ pluginId, name, title, description, inputSchema }) => ({
+    tools: launch.tools.map(({ pluginId, name, title, description, inputSchema, alwaysLoad }) => ({
       pluginId,
       name,
       title,
       description,
       inputSchema,
+      ...(alwaysLoad !== undefined ? { alwaysLoad } : {}),
     })),
   };
 }

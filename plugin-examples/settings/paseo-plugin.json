@@ -1,5 +1,12 @@
 {
   "id": "settings-example",
+  "name": "settings-example",
+  "description": "Demonstrates shared host plugin settings with immediate saves, draft editing, and revision conflict detection.",
+  "media": [
+    "screenshots/android.png",
+    "screenshots/electron.png",
+    "screenshots/web-compact.png"
+  ],
   "requirements": {
     "paseo": ">=0.8.0"
   }

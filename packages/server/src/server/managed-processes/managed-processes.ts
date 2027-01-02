@@ -23,7 +23,8 @@ export function windowsPowerShellPath(env: NodeJS.ProcessEnv = process.env): str
 
 const MANAGED_PROCESS_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
 const MANAGED_PROCESS_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
-const MANAGED_PROCESS_EXIT_POLL_INTERVAL_MS = 50;
+const MANAGED_PROCESS_EXIT_POLL_INITIAL_MS = 50;
+const MANAGED_PROCESS_EXIT_POLL_MAX_MS = 800;
 const MANAGED_PROCESS_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 // `ps -o lstart` emits a fixed-width 24-char ctime stamp, e.g. "Sat Jun 20 10:30:40 2026".
 const POSIX_LSTART_WIDTH = 24;
@@ -457,26 +458,77 @@ function normalizeCommandLine(commandLine: string): string {
 }
 
 export function createPidTarget(pid: number): TreeKillTarget {
+  const listeners = new Set<() => void>();
+  let exited = false;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollDelayMs = MANAGED_PROCESS_EXIT_POLL_INITIAL_MS;
+
+  const clearPollTimer = () => {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+  };
+
+  const notifyExit = () => {
+    if (exited) return;
+    exited = true;
+    clearPollTimer();
+    const pending = [...listeners];
+    listeners.clear();
+    for (const listener of pending) {
+      listener();
+    }
+  };
+
+  const schedulePoll = (delayMs: number) => {
+    clearPollTimer();
+    if (exited || listeners.size === 0) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      if (exited || listeners.size === 0) return;
+      if (!isProcessAlive(pid)) {
+        notifyExit();
+        return;
+      }
+      pollDelayMs = Math.min(pollDelayMs * 2, MANAGED_PROCESS_EXIT_POLL_MAX_MS);
+      schedulePoll(pollDelayMs);
+    }, delayMs);
+    pollTimer.unref();
+  };
+
   return {
     pid,
     exitCode: null,
     signalCode: null,
     kill(signal?: NodeJS.Signals | number) {
       process.kill(pid, signal);
+      if (!exited && listeners.size > 0) {
+        pollDelayMs = MANAGED_PROCESS_EXIT_POLL_INITIAL_MS;
+        schedulePoll(pollDelayMs);
+      }
       return true;
     },
     // The reaper has no ChildProcess handle for a leftover from a previous
-    // daemon, so it observes exit by polling the pid. Without this, termination
-    // can never see a graceful SIGTERM exit and always waits out the full
-    // graceful+force window before escalating to SIGKILL.
+    // daemon, so it observes exit by polling the pid with bounded exponential
+    // backoff via unref'd one-shot timers. Without this, termination can never
+    // see a graceful SIGTERM exit and always waits out the full graceful+force
+    // window before escalating to SIGKILL.
     once(_event, listener) {
-      const timer = setInterval(() => {
-        if (!isProcessAlive(pid)) {
-          clearInterval(timer);
-          listener();
-        }
-      }, MANAGED_PROCESS_EXIT_POLL_INTERVAL_MS);
-      timer.unref();
+      if (exited) {
+        queueMicrotask(listener);
+        return;
+      }
+      if (!isProcessAlive(pid)) {
+        listeners.add(listener);
+        queueMicrotask(notifyExit);
+        return;
+      }
+      listeners.add(listener);
+      if (pollTimer === null) {
+        pollDelayMs = MANAGED_PROCESS_EXIT_POLL_INITIAL_MS;
+        schedulePoll(pollDelayMs);
+      }
     },
   };
 }

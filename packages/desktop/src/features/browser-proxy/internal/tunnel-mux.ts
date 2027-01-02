@@ -34,6 +34,8 @@ interface ActiveStream {
 const DEFAULT_OPEN_TIMEOUT_MS = 15_000;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 30_000;
+const DEFAULT_IDLE_HEARTBEAT_INTERVAL_MS = 30_000;
+const DEFAULT_IDLE_HEARTBEAT_TIMEOUT_MS = 45_000;
 
 export interface TunnelMuxClientOptions {
   heartbeatIntervalMs?: number;
@@ -45,14 +47,18 @@ export class TunnelMuxClient {
   private readonly maxFramePayloadBytes: number;
   private readonly initialStreamWindowBytes: number;
   private readonly initialConnectionWindowBytes: number;
+  private readonly heartbeatIntervalMs: number;
   private readonly heartbeatTimeoutMs: number;
+  private readonly idleHeartbeatIntervalMs: number;
+  private readonly idleHeartbeatTimeoutMs: number;
   private sendConnWindow: number;
   private recvConnConsumed = 0;
   private nextStreamId = 1;
   private closed = false;
   private lastInboundAt = Date.now();
   private inboundFrameSeq = 0;
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
+  private heartbeatScheduledAt = 0;
   private readonly unsubBinary: () => void;
   private readonly unsubClose: () => void;
   private readonly closeListeners = new Set<(error?: Error) => void>();
@@ -69,8 +75,16 @@ export class TunnelMuxClient {
     this.initialConnectionWindowBytes = Math.max(1, wire.ready.initialConnectionWindowBytes);
     this.sendConnWindow = this.initialConnectionWindowBytes;
 
-    const heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    const explicitTiming =
+      options?.heartbeatIntervalMs !== undefined || options?.heartbeatTimeoutMs !== undefined;
+    this.heartbeatIntervalMs = options?.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.heartbeatTimeoutMs = options?.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS;
+    this.idleHeartbeatIntervalMs = explicitTiming
+      ? this.heartbeatIntervalMs
+      : DEFAULT_IDLE_HEARTBEAT_INTERVAL_MS;
+    this.idleHeartbeatTimeoutMs = explicitTiming
+      ? this.heartbeatTimeoutMs
+      : DEFAULT_IDLE_HEARTBEAT_TIMEOUT_MS;
 
     this.unsubBinary = wire.onBinary((bytes) => {
       this.handleInboundBytes(bytes);
@@ -79,19 +93,56 @@ export class TunnelMuxClient {
       this.handleWireClosed(error);
     });
 
-    if (heartbeatIntervalMs > 0 && this.heartbeatTimeoutMs > 0) {
-      this.heartbeatTimer = setInterval(() => {
-        if (this.closed) return;
-        if (Date.now() - this.lastInboundAt >= this.heartbeatTimeoutMs) {
-          const timeoutError = new Error("Tunnel heartbeat timed out");
-          this.handleWireClosed(timeoutError);
-          this.wire.close();
-          return;
-        }
-        this.sendFrameBestEffort({ type: "ping" });
-      }, heartbeatIntervalMs);
-      this.heartbeatTimer.unref?.();
+    if (this.heartbeatIntervalMs > 0 && this.heartbeatTimeoutMs > 0) {
+      this.armHeartbeat(this.effectiveHeartbeatIntervalMs());
     }
+  }
+
+  private effectiveHeartbeatIntervalMs(): number {
+    return this.streams.size === 0 ? this.idleHeartbeatIntervalMs : this.heartbeatIntervalMs;
+  }
+
+  private effectiveHeartbeatTimeoutMs(): number {
+    return this.streams.size === 0 ? this.idleHeartbeatTimeoutMs : this.heartbeatTimeoutMs;
+  }
+
+  private armHeartbeat(delayMs: number): void {
+    if (this.closed || this.heartbeatIntervalMs <= 0 || this.heartbeatTimeoutMs <= 0) {
+      return;
+    }
+    if (this.heartbeatTimer) {
+      clearTimeout(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    const clampedDelayMs = Math.max(1, Math.ceil(delayMs));
+    this.heartbeatScheduledAt = Date.now() + clampedDelayMs;
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = null;
+      this.heartbeatScheduledAt = 0;
+      this.onHeartbeatTick();
+    }, clampedDelayMs);
+    this.heartbeatTimer.unref?.();
+  }
+
+  private onHeartbeatTick(): void {
+    if (this.closed) return;
+    const now = Date.now();
+    const intervalMs = this.effectiveHeartbeatIntervalMs();
+    const timeoutMs = this.effectiveHeartbeatTimeoutMs();
+    const sinceInboundMs = now - this.lastInboundAt;
+    if (sinceInboundMs >= timeoutMs) {
+      const timeoutError = new Error("Tunnel heartbeat timed out");
+      this.handleWireClosed(timeoutError);
+      this.wire.close();
+      return;
+    }
+    if (sinceInboundMs < intervalMs) {
+      // Inbound traffic proved the wire alive; skip redundant ping and wait the remaining window.
+      this.armHeartbeat(intervalMs - sinceInboundMs);
+      return;
+    }
+    this.sendFrameBestEffort({ type: "ping" });
+    this.armHeartbeat(Math.min(intervalMs, timeoutMs - sinceInboundMs));
   }
 
   public isClosed(): boolean {
@@ -144,6 +195,11 @@ export class TunnelMuxClient {
     };
 
     this.streams.set(streamId, stream);
+    // Tighten from relaxed 30 s idle keepalive back to active 15 s cadence when a stream opens.
+    if (this.heartbeatTimer && this.heartbeatScheduledAt > Date.now() + this.heartbeatIntervalMs) {
+      const remainingMs = Math.max(1, this.heartbeatIntervalMs - (Date.now() - this.lastInboundAt));
+      this.armHeartbeat(remainingMs);
+    }
 
     let resolveOpen!: (result: OpenTunnelStreamResult) => void;
     const promise = new Promise<OpenTunnelStreamResult>((resolve) => {
@@ -575,8 +631,9 @@ export class TunnelMuxClient {
     }
     this.closed = true;
     if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer);
+      clearTimeout(this.heartbeatTimer);
       this.heartbeatTimer = null;
+      this.heartbeatScheduledAt = 0;
     }
     this.unsubBinary();
     this.unsubClose();

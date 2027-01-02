@@ -116,7 +116,12 @@ function buildInvalidHelloError(rawText: string, parsed?: unknown): Error {
   );
 }
 
-const HANDSHAKE_RETRY_MS = 1000;
+const HANDSHAKE_RETRY_INITIAL_MS = 1_000;
+const HANDSHAKE_RETRY_MAX_MS = 8_000;
+
+function nextHandshakeRetryDelayMs(baseDelayMs: number): number {
+  return Math.max(1, Math.round(baseDelayMs * (0.75 + Math.random() * 0.25)));
+}
 const REHANDSHAKE_REJECTION_CODE = 1008;
 const ENCRYPTED_PAYLOAD_OVERHEAD_BYTES = 40;
 
@@ -177,7 +182,9 @@ export async function createClientChannel(
   };
   const helloText = JSON.stringify(hello);
 
-  let retry: ReturnType<typeof setInterval> | null = null;
+  let retry: ReturnType<typeof setTimeout> | null = null;
+  let retryStopped = false;
+  let nextBaseDelayMs = HANDSHAKE_RETRY_INITIAL_MS;
   const emitSendError = (error: unknown) => {
     const err = error instanceof Error ? error : new Error(String(error));
     events.onerror?.(err);
@@ -197,9 +204,31 @@ export async function createClientChannel(
     }
   };
   const clearRetry = () => {
+    retryStopped = true;
     if (retry) {
-      clearInterval(retry);
+      clearTimeout(retry);
       retry = null;
+    }
+  };
+  const scheduleRetry = () => {
+    if (retryStopped || channel.isOpen()) {
+      clearRetry();
+      return;
+    }
+    const delayMs = nextHandshakeRetryDelayMs(nextBaseDelayMs);
+    nextBaseDelayMs = Math.min(HANDSHAKE_RETRY_MAX_MS, nextBaseDelayMs * 2);
+    retry = setTimeout(() => {
+      retry = null;
+      if (retryStopped || channel.isOpen()) {
+        clearRetry();
+        return;
+      }
+      sendHello();
+      scheduleRetry();
+    }, delayMs);
+    // Avoid keeping Node processes alive (e.g. tests) if the handshake is stuck.
+    if (hasUnref(retry)) {
+      retry.unref();
     }
   };
 
@@ -207,17 +236,7 @@ export async function createClientChannel(
   channel.onClose(() => clearRetry());
 
   sendHello();
-  retry = setInterval(() => {
-    if (channel.isOpen()) {
-      clearRetry();
-      return;
-    }
-    sendHello();
-  }, HANDSHAKE_RETRY_MS);
-  // Avoid keeping Node processes alive (e.g. tests) if the handshake is stuck.
-  if (hasUnref(retry)) {
-    retry.unref();
-  }
+  scheduleRetry();
 
   return channel;
 }
@@ -333,6 +352,7 @@ export class EncryptedChannel {
   private flushingPendingSends = false;
   private onOpenCallbacks: Array<() => void> = [];
   private onCloseCallbacks: Array<() => void> = [];
+  private closeNotified = false;
 
   constructor(
     transport: Transport,
@@ -350,7 +370,7 @@ export class EncryptedChannel {
       onclose: (code: number, reason: string) => {
         this.state = "closed";
         this.events.onclose?.(code, reason);
-        for (const cb of this.onCloseCallbacks) cb();
+        this.notifyClosed();
       },
       onerror: (error: Error) => {
         this.events.onerror?.(error);
@@ -543,13 +563,20 @@ export class EncryptedChannel {
     );
   }
 
-  private rejectKeyRotation(): void {
+  private notifyClosed(): void {
     this.state = "closed";
+    if (this.closeNotified) return;
+    this.closeNotified = true;
+    for (const cb of this.onCloseCallbacks) cb();
+  }
+
+  private rejectKeyRotation(): void {
+    this.notifyClosed();
     this.transport.close(REHANDSHAKE_REJECTION_CODE, REHANDSHAKE_KEY_MISMATCH_CLOSE_REASON);
   }
 
   close(code = 1000, reason = "Normal closure"): void {
-    this.state = "closed";
+    this.notifyClosed();
     this.transport.close(code, reason);
   }
 

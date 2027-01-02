@@ -18,6 +18,7 @@ export const agentToolMetadataSchema = z
     title: z.string().optional(),
     description: z.string(),
     inputSchema: z.record(z.string(), z.unknown()),
+    alwaysLoad: z.boolean().optional(),
     pluginId: z.string().optional(),
     pluginInstanceId: z.string().optional(),
   })
@@ -87,6 +88,7 @@ export function serializeAgentTool(tool: AgentToolDefinition): AgentToolMetadata
     title: tool.title,
     description: tool.description,
     inputSchema: z.toJSONSchema(tool.input, { target: "draft-7", io: "input" }),
+    ...(tool.alwaysLoad !== undefined ? { alwaysLoad: tool.alwaysLoad } : {}),
   });
 }
 

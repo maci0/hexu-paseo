@@ -21,6 +21,11 @@ export interface AgentToolDefinition {
   title?: string;
   description: string;
   input: z.ZodType;
+  /**
+   * Whether hosts that support deferred tool loading should include this tool eagerly on every
+   * turn rather than deferring it behind tool search. When omitted, the host keeps its default.
+   */
+  alwaysLoad?: boolean;
   execute(input: unknown, context: AgentToolContext): AgentToolResult | Promise<AgentToolResult>;
 }
 
@@ -29,6 +34,7 @@ export function defineAgentTool<Input extends z.ZodType>(tool: {
   title?: string;
   description: string;
   input: Input;
+  alwaysLoad?: boolean;
   execute(
     input: z.output<Input>,
     context: AgentToolContext,

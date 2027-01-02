@@ -7,6 +7,7 @@ import {
   formatMetricRate,
   formatMetricTokens,
   formatTokenPair,
+  formatTokenSummary,
   mergeTimeIntervals,
 } from "./metrics.js";
 
@@ -37,26 +38,64 @@ describe("formatMetricTokens", () => {
     [0, "0"],
     [7, "7"],
     [999, "999"],
-    [999.6, "1.0K"],
-    [1_000, "1.0K"],
-    [1_234, "1.2K"],
-    [18_900, "18.9K"],
-    [999_949, "999.9K"],
-    [999_950, "1.0M"],
+    [999.6, "1k"],
+    [1_000, "1k"],
+    [1_050, "1k"],
+    [1_150, "1.2k"],
+    [1_234, "1.2k"],
+    [1_250, "1.2k"],
+    [18_900, "18.9k"],
+    [99_949, "99.9k"],
+    [99_950, "100k"],
+    [100_000, "100k"],
+    [999_499, "999k"],
+    [999_500, "1M"],
+    [1_000_000, "1M"],
+    [1_050_000, "1M"],
     [1_234_567, "1.2M"],
-    [2_500_000_000, "2500.0M"],
+    [99_950_000, "100M"],
+    [100_000_000, "100M"],
+    [2_500_000_000, "2500M"],
+    [Number.MAX_SAFE_INTEGER, "9007199255M"],
   ])("shows %d as %s", (tokens, expected) => {
     expect(formatMetricTokens(tokens)).toBe(expected);
   });
 
-  it.each([-5, Number.NaN, Number.POSITIVE_INFINITY])("counts %d as no tokens", (tokens) => {
-    expect(formatMetricTokens(tokens)).toBe("0");
+  it.each([-5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "counts %d as no tokens",
+    (tokens) => {
+      expect(formatMetricTokens(tokens)).toBe("0");
+    },
+  );
+});
+
+describe("formatTokenSummary", () => {
+  it.each([
+    [999, "999 tokens"],
+    [1_000, "1k tokens"],
+    [1_050, "1k tokens"],
+    [1_150, "1.2k tokens"],
+    [99_949, "99.9k tokens"],
+    [99_950, "100k tokens"],
+    [999_499, "999k tokens"],
+    [999_500, "1M tokens"],
+    [1_200_000, "1.2M tokens"],
+    [99_950_000, "100M tokens"],
+  ])("shows %d as %s", (tokens, expected) => {
+    expect(formatTokenSummary(tokens)).toBe(expected);
   });
+
+  it.each([undefined, 0, 0.4, -5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    "omits summary for %s",
+    (tokens) => {
+      expect(formatTokenSummary(tokens)).toBeUndefined();
+    },
+  );
 });
 
 describe("formatTokenPair", () => {
   it("shows input going up and output coming down", () => {
-    expect(formatTokenPair(18_900, 2_300)).toBe("18.9K ↑ · 2.3K ↓");
+    expect(formatTokenPair(18_900, 2_300)).toBe("18.9k ↑ · 2.3k ↓");
     expect(formatTokenPair(120, 0)).toBe("120 ↑ · 0 ↓");
   });
 });

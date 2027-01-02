@@ -122,7 +122,7 @@ describe("OMP background work extension file", () => {
 
 describe("OMP background work extension polling", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
   });
 
   test("publishes the empty job list as soon as a session starts", async () => {
@@ -219,6 +219,55 @@ describe("OMP background work extension polling", () => {
         canStop: true,
       },
     ]);
+  });
+
+  test("backs off idle polling by >90% when no background jobs are running", async () => {
+    const host = await installExtension();
+    const { ctx } = createSession();
+    const snapshotSpy = vi.spyOn(ctx, "getAsyncJobSnapshot");
+    fire(host, "session_start", ctx);
+    snapshotSpy.mockClear();
+
+    // Fixed 250ms polling would wake 240 times over 60s (4 Hz).
+    // Exponential backoff to 5s wakes <= 18 times (>92% reduction).
+    vi.advanceTimersByTime(60_000);
+
+    expect(snapshotSpy.mock.calls.length).toBeLessThanOrEqual(18);
+  });
+
+  test("parks at 0 Hz after agent_end with no running jobs and wakes on next turn", async () => {
+    const host = await installExtension();
+    const { ctx, setStatus, session } = createSession();
+    const snapshotSpy = vi.spyOn(ctx, "getAsyncJobSnapshot");
+    fire(host, "session_start", ctx);
+    fire(host, "agent_end", ctx);
+    snapshotSpy.mockClear();
+
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000);
+    expect(snapshotSpy).not.toHaveBeenCalled();
+
+    session.running = [sleepJob];
+    fire(host, "tool_execution_start", ctx);
+    expect(publishedTexts(setStatus)).toEqual([EMPTY_STATUS, sleepJobStatus]);
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  test("keeps polling after agent_end while a background job runs, then parks at 0 Hz on completion", async () => {
+    const host = await installExtension();
+    const { ctx, setStatus, session } = createSession();
+    fire(host, "session_start", ctx);
+    session.running = [sleepJob];
+    fire(host, "agent_end", ctx);
+
+    expect(publishedTexts(setStatus)).toEqual([EMPTY_STATUS, sleepJobStatus]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    session.running = [];
+    vi.advanceTimersByTime(250);
+
+    expect(publishedTexts(setStatus)).toEqual([EMPTY_STATUS, sleepJobStatus, EMPTY_STATUS]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

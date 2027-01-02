@@ -1,5 +1,7 @@
 {
   "id": "catppuccin",
+  "name": "Catppuccin",
+  "description": "Adds the Catppuccin Mocha app theme.",
   "requirements": {
     "paseo": ">=0.16.0"
   }

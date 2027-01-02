@@ -4,7 +4,9 @@ import { app, type BrowserWindow, powerMonitor } from "electron";
 // 2026-11-19. Workaround for Electron/Chromium macOS display-sleep compositor
 // stalls; re-test when Electron/Chromium is upgraded.
 
-// How often the main process probes the renderer for frame production.
+// Delay after display wake / unlock before running the one-shot frame probe.
+const FRAME_PROBE_POST_WAKE_DELAY_MS = 250;
+// Delay between consecutive stalled probes while confirming a sustained stall.
 const FRAME_PROBE_INTERVAL_MS = 2000;
 // A probed frame must arrive within this window or the probe counts as stalled.
 const FRAME_PROBE_DEADLINE_MS = 300;
@@ -82,8 +84,52 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
   let lastRecoveryAt = 0;
   let consecutiveRecoveries = 0;
   let screenLocked = false;
+  let pendingPostWakeCheck = false;
+  let closed = false;
+  let probeTimer: ReturnType<typeof setTimeout> | null = null;
+  let graceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearProbeTimer = () => {
+    if (probeTimer !== null) {
+      clearTimeout(probeTimer);
+      probeTimer = null;
+    }
+  };
+
+  const clearGraceTimer = () => {
+    if (graceTimer !== null) {
+      clearTimeout(graceTimer);
+      graceTimer = null;
+    }
+  };
+
+  const scheduleProbe = (delayMs: number) => {
+    clearProbeTimer();
+    if (closed || win.isDestroyed() || recovering || screenLocked) {
+      return;
+    }
+    probeTimer = setTimeout(() => {
+      probeTimer = null;
+      void probeFrameProduction();
+    }, delayMs);
+    probeTimer.unref?.();
+  };
+
+  const triggerPostWakeProbe = () => {
+    if (closed || win.isDestroyed() || screenLocked) {
+      return;
+    }
+    if (!win.isVisible() || win.isMinimized()) {
+      pendingPostWakeCheck = true;
+      return;
+    }
+    pendingPostWakeCheck = false;
+    stalledChecks = 0;
+    scheduleProbe(FRAME_PROBE_POST_WAKE_DELAY_MS);
+  };
 
   const recoverCompositor = async () => {
+    clearProbeTimer();
     recovering = true;
     lastRecoveryAt = Date.now();
     consecutiveRecoveries += 1;
@@ -100,12 +146,21 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
         console.warn("[compositor-watchdog] Could not restart GPU process", error);
       }
     }
-    await new Promise((resolve) => setTimeout(resolve, GPU_RELAUNCH_GRACE_MS));
+    await new Promise<void>((resolve) => {
+      graceTimer = setTimeout(() => {
+        graceTimer = null;
+        resolve();
+      }, GPU_RELAUNCH_GRACE_MS);
+      graceTimer.unref?.();
+    });
     recovering = false;
+    if (!closed && !win.isDestroyed() && consecutiveRecoveries < MAX_CONSECUTIVE_RECOVERIES) {
+      scheduleProbe(FRAME_PROBE_INTERVAL_MS);
+    }
   };
 
   const probeFrameProduction = async () => {
-    if (win.isDestroyed() || recovering) {
+    if (closed || win.isDestroyed() || recovering) {
       return;
     }
     // A freeze is only meaningful, and only distinguishable from a normal idle
@@ -120,6 +175,9 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
     try {
       result = await win.webContents.executeJavaScript(FRAME_PROBE_SOURCE);
     } catch {
+      return;
+    }
+    if (closed || win.isDestroyed() || recovering) {
       return;
     }
     if (!result || result.visibilityState !== "visible") {
@@ -142,24 +200,66 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
       })
     ) {
       void recoverCompositor();
+      return;
+    }
+    if (
+      stalledChecks < FRAME_STALL_CHECKS_TO_RECOVER &&
+      consecutiveRecoveries < MAX_CONSECUTIVE_RECOVERIES
+    ) {
+      scheduleProbe(FRAME_PROBE_INTERVAL_MS);
     }
   };
 
-  const probeTimer = setInterval(() => void probeFrameProduction(), FRAME_PROBE_INTERVAL_MS);
+  const handleSuspend = () => {
+    clearProbeTimer();
+    stalledChecks = 0;
+  };
   const handleScreenLocked = () => {
     screenLocked = true;
+    clearProbeTimer();
     stalledChecks = 0;
   };
   const handleScreenUnlocked = () => {
     screenLocked = false;
+    pendingPostWakeCheck = true;
+    triggerPostWakeProbe();
+  };
+  const handleResume = () => {
+    pendingPostWakeCheck = true;
+    triggerPostWakeProbe();
+  };
+  const handleWindowVisible = () => {
+    if (pendingPostWakeCheck) {
+      triggerPostWakeProbe();
+    }
+  };
+  const handleWindowHidden = () => {
+    clearProbeTimer();
     stalledChecks = 0;
   };
+
+  powerMonitor.on("suspend", handleSuspend);
+  powerMonitor.on("resume", handleResume);
   powerMonitor.on("lock-screen", handleScreenLocked);
   powerMonitor.on("unlock-screen", handleScreenUnlocked);
+  win.on("show", handleWindowVisible);
+  win.on("restore", handleWindowVisible);
+  win.on("focus", handleWindowVisible);
+  win.on("hide", handleWindowHidden);
+  win.on("minimize", handleWindowHidden);
 
   win.once("closed", () => {
-    clearInterval(probeTimer);
+    closed = true;
+    clearProbeTimer();
+    clearGraceTimer();
+    powerMonitor.off("suspend", handleSuspend);
+    powerMonitor.off("resume", handleResume);
     powerMonitor.off("lock-screen", handleScreenLocked);
     powerMonitor.off("unlock-screen", handleScreenUnlocked);
+    win.off("show", handleWindowVisible);
+    win.off("restore", handleWindowVisible);
+    win.off("focus", handleWindowVisible);
+    win.off("hide", handleWindowHidden);
+    win.off("minimize", handleWindowHidden);
   });
 }

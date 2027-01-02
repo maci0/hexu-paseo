@@ -7,12 +7,26 @@ describe("context window meter formatting", () => {
     expect(formatContextPercentage(42, "fr")).toBe("42\u00a0%");
   });
 
-  it("rolls a count that rounds up to 1000k over to 1m", () => {
-    expect(formatTokenCount(999_499)).toBe("999k");
-    expect(formatTokenCount(999_500)).toBe("1m");
-    expect(formatTokenCount(999_999)).toBe("1m");
-    expect(formatTokenCount(1_000_000)).toBe("1m");
+  it("matches hexu-core provider.account v1 compact token label boundaries", () => {
+    expect(formatTokenCount(0)).toBe("0");
+    expect(formatTokenCount(999)).toBe("999");
     expect(formatTokenCount(999.6)).toBe("1k");
+    expect(formatTokenCount(1_000)).toBe("1k");
+    expect(formatTokenCount(1_050)).toBe("1k");
+    expect(formatTokenCount(1_150)).toBe("1.2k");
+    expect(formatTokenCount(1_250)).toBe("1.2k");
+    expect(formatTokenCount(1_500)).toBe("1.5k");
+    expect(formatTokenCount(99_949)).toBe("99.9k");
+    expect(formatTokenCount(99_950)).toBe("100k");
+    expect(formatTokenCount(999_499)).toBe("999k");
+    expect(formatTokenCount(999_500)).toBe("1M");
+    expect(formatTokenCount(999_999)).toBe("1M");
+    expect(formatTokenCount(1_000_000)).toBe("1M");
+    expect(formatTokenCount(1_050_000)).toBe("1M");
+    expect(formatTokenCount(1_200_000)).toBe("1.2M");
+    expect(formatTokenCount(99_950_000)).toBe("100M");
+    expect(formatTokenCount(100_000_000)).toBe("100M");
+    expect(formatTokenCount(Number.MAX_SAFE_INTEGER)).toBe("9007199255M");
   });
 
   it("renders non-finite and negative counts as zero, not NaN/Infinity", () => {

@@ -93,7 +93,7 @@ describe("OpenCode v2 turn metrics", () => {
       { label: "Elapsed", value: "2.8s" },
       { label: "Model time", value: "2.6s" },
       { label: "TTFT", value: "0.5s" },
-      { label: "Tokens", value: "2.0K ↑ · 1.0K ↓" },
+      { label: "Tokens", value: "2k ↑ · 1k ↓" },
       { label: "Cache", value: "60%", tone: "ok" },
       { label: "Cost", value: "$0.012" },
     ]);
@@ -131,7 +131,7 @@ describe("OpenCode v2 turn metrics", () => {
     // The final reply streamed 600 tokens in 0.6s.
     expect(metric(metrics, "Response")?.value).toBe("~1000 tok/s");
     expect(metric(metrics, "Average TTFT")?.value).toBe("0.3s");
-    expect(metric(metrics, "Tokens")?.value).toBe("1.5K ↑ · 1.0K ↓");
+    expect(metric(metrics, "Tokens")?.value).toBe("1.5k ↑ · 1k ↓");
     expect(metric(metrics, "Cache")).toEqual({ label: "Cache", value: "83%", tone: "ok" });
     expect(metric(metrics, "Cost")?.value).toBe("$0.030");
   });
@@ -282,7 +282,7 @@ describe("OpenCode v2 session metrics", () => {
         step("running", { created: 5 }),
       ]),
     ).toEqual([
-      { label: "Tokens", value: "40.0K ↑ · 3.5K ↓" },
+      { label: "Tokens", value: "40k ↑ · 3.5k ↓" },
       { label: "Cache (last reply)", value: "90%", tone: "ok" },
       { label: "Cost", value: "$1.23" },
     ]);
@@ -335,7 +335,7 @@ describe("OpenCode v2 metrics through the session", () => {
       const sessionUpdates = events.filter((event) => event.type === "session_metrics_updated");
       expect(sessionUpdates.at(-1)).toMatchObject({
         metrics: [
-          { label: "Tokens", value: "2.0K ↑ · 1.0K ↓" },
+          { label: "Tokens", value: "2k ↑ · 1k ↓" },
           { label: "Cache (last reply)", value: "80%", tone: "ok" },
           { label: "Cost", value: "$0.500" },
         ],

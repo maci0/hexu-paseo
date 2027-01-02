@@ -1,7 +1,8 @@
 {
   "id": "agent-chat-example",
+  "name": "Agent chat example",
+  "description": "An agent list beside an embedded agent chat",
   "requirements": {
     "paseo": ">=0.16.0"
-  },
-  "description": "An agent list beside an embedded agent chat"
+  }
 }

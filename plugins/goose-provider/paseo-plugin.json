@@ -1,1 +1,8 @@
-{ "id": "goose-provider", "requirements": { "paseo": ">=0.17.0" } }
+{
+  "id": "goose-provider",
+  "name": "goose Provider",
+  "description": "Run goose, a local open-source AI agent that automates engineering tasks.",
+  "requirements": {
+    "paseo": ">=0.17.0"
+  }
+}

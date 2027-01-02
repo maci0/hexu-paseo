@@ -66,6 +66,8 @@ export interface PiExtensionSession {
   mapRuntimeNotification?(message: string): PiExtensionCustomMapping | undefined;
   /** Called on the live follow cadence to report state Pi only writes to disk. */
   poll?(): PiExtensionCustomMapping | undefined;
+  /** Returns false when `poll()` has no pending work, letting the host stay idle at 0 Hz. */
+  hasActivePolls?(): boolean;
   mapCustomMessage?(
     message: Extract<PiAgentMessage, { role: "custom" }>,
   ): PiExtensionCustomMapping | undefined;

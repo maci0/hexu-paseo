@@ -173,7 +173,7 @@ describe("Pi session metrics", () => {
         piReplyStep(reply()),
       ),
     ).toEqual([
-      { label: "Tokens", value: "50.0K ↑ · 4.0K ↓" },
+      { label: "Tokens", value: "50k ↑ · 4k ↓" },
       { label: "Cache (last reply)", value: "75%", tone: "ok" },
       { label: "Cost", value: "$2.50" },
       { label: "Tool calls", value: "12" },
@@ -281,7 +281,7 @@ describe("Pi metrics through the session", () => {
       // 0.1s.
       { label: "Average TTFT", value: "0.5s" },
       { label: "Steps", value: "2" },
-      { label: "Tokens", value: "2.0K ↑ · 1.2K ↓" },
+      { label: "Tokens", value: "2k ↑ · 1.2k ↓" },
       { label: "Cache", value: "75%", tone: "ok" },
       { label: "Cost", value: "$0.024" },
     ]);
@@ -289,7 +289,7 @@ describe("Pi metrics through the session", () => {
       .poll(() => lastEvent(events, "session_metrics_updated"))
       .toMatchObject({
         metrics: [
-          { label: "Tokens", value: "2.0K ↑ · 1.2K ↓" },
+          { label: "Tokens", value: "2k ↑ · 1.2k ↓" },
           { label: "Cache (last reply)", value: "75%", tone: "ok" },
           { label: "Cost", value: "$0.024" },
           { label: "Tool calls", value: "2" },
@@ -319,7 +319,7 @@ describe("Pi metrics through the session", () => {
     const completed = firstEvent(events, "turn_completed");
     const metrics = completed?.metrics;
     expect(value(metrics, "Steps")).toBeUndefined();
-    expect(value(metrics, "Tokens")).toBe("1.0K ↑ · 600 ↓");
+    expect(value(metrics, "Tokens")).toBe("1k ↑ · 600 ↓");
   });
 });
 
@@ -385,7 +385,7 @@ describe("Pi history metrics", () => {
     expect(events.at(-1)).toMatchObject({
       type: "session_metrics_updated",
       metrics: [
-        { label: "Tokens", value: "3.0K ↑ · 1.8K ↓" },
+        { label: "Tokens", value: "3k ↑ · 1.8k ↓" },
         { label: "Cache (last reply)", value: "75%", tone: "ok" },
         { label: "Cost", value: "$0.036" },
         { label: "Tool calls", value: "2" },

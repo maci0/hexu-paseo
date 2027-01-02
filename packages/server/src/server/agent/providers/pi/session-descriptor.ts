@@ -1,6 +1,5 @@
-import { isRecord } from "./record.js";
-import { createReadStream, createWriteStream, type Dirent } from "node:fs";
-import { open, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { open, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -10,19 +9,38 @@ import type {
   ListImportableSessionsOptions,
 } from "../../agent-sdk-types.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
-import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
+import {
+  acquireHeadBuffer,
+  acquireTailBuffer,
+  EMPTY_BUFFER,
+  extractBaseModel,
+  extractJsonObjectLine,
+  listPiLikeImportableSessions,
+  NEEDLE_SESSION_INFO,
+  parseJsonRecord,
+  parseSessionHeadFromBuffer,
+  parseSessionHeader,
+  parseSessionTailFromBuffer,
+  readFileMtime,
+  readNonEmptyString,
+  readTailSliceFromHandle,
+  releaseHeadBuffer,
+  releaseTailBuffer,
+  resolveConfigPath,
+  resolvePiLikeSessionsDir,
+  SESSION_HEAD_BYTES,
+  type SessionDescriptorDialect,
+  type SessionHeader,
+  toImportableProviderSession,
+} from "../pi-shared/session-descriptor.js";
 
 const PI_CONFIG_DIR_NAME = ".pi";
 const PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
-const HEAD_BYTES = 64 * 1024;
 const PREVIEW_SCAN_BYTES = 1024 * 1024;
-const TAIL_BYTES = 256 * 1024;
-const FULL_SCAN_LINE_LIMIT = 2_000;
 const PI_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
-// Rank all discovered files cheaply, then parse only a bounded recent window.
-const IMPORT_CANDIDATE_OVERSCAN = 40;
-const IMPORT_CANDIDATE_MIN = 400;
+// JSON can encode any character in a field name or value as a Unicode escape.
+const UNICODE_ESCAPE = Buffer.from("\\u");
 
 interface PiSessionDescriptorOptions extends ListImportableSessionsOptions {
   sessionDir?: string;
@@ -30,27 +48,6 @@ interface PiSessionDescriptorOptions extends ListImportableSessionsOptions {
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
   reader?: PiSessionFileReader;
-}
-
-interface PiSessionHeader {
-  sessionId: string;
-  cwd: string;
-  createdAt: Date | null;
-}
-
-interface PiSessionTail {
-  title: string | null;
-  lastActivityAt: Date | null;
-  lastUserMessage: string | null;
-  model: string | null;
-  thinkingOptionId: string | null;
-}
-
-interface PiSessionHead {
-  title: string | null;
-  firstUserMessage: string | null;
-  model: string | null;
-  thinkingOptionId: string | null;
 }
 
 interface PiSessionDescriptor {
@@ -61,10 +58,6 @@ interface PiSessionDescriptor {
   lastActivityAt: Date;
   model: string | null;
   thinkingOptionId: string | null;
-}
-interface RankedSessionFile {
-  file: string;
-  mtime: Date;
 }
 
 interface PiSessionFileReader {
@@ -78,110 +71,31 @@ interface PiSessionDescriptorReadOptions {
   matchesCwd?: ((cwd: string) => boolean) | null;
 }
 
-const MAX_POOLED_BUFFERS = 8;
-const headBufferPool: Buffer[] = [];
-const tailBufferPool: Buffer[] = [];
-const EMPTY_BUFFER = Buffer.alloc(0);
-
-// JSON can encode any character in a field name or value as a Unicode escape.
-const UNICODE_ESCAPE = Buffer.from("\\u");
-const NEEDLE_SESSION_INFO = Buffer.from('"session_info"');
-const NEEDLE_MODEL_CHANGE = Buffer.from('"model_change"');
-const NEEDLE_THINKING_LEVEL_CHANGE = Buffer.from('"thinking_level_change"');
-const NEEDLE_PROVIDER = Buffer.from('"provider"');
-const NEEDLE_TIMESTAMP = Buffer.from('"timestamp"');
-const NEEDLE_KEY_ROLE = Buffer.from('"role"');
-const NEEDLE_VAL_USER = Buffer.from('"user"');
-const NEEDLE_MESSAGE = Buffer.from('"message"');
-
-function acquireBuffer(pool: Buffer[], size: number): Buffer {
-  return pool.pop() ?? Buffer.allocUnsafe(size);
-}
-
-function releaseBuffer(pool: Buffer[], buffer: Buffer): void {
-  if (pool.length < MAX_POOLED_BUFFERS) {
-    pool.push(buffer);
-  }
-}
-
-function isAsciiWhitespace(byte: number): boolean {
-  return (
-    byte === 0x20 ||
-    byte === 0x09 ||
-    byte === 0x0d ||
-    byte === 0x0a ||
-    byte === 0x0b ||
-    byte === 0x0c
-  );
-}
-
-function hasJsonStringField(lineBuf: Buffer, keyNeedle: Buffer, valueNeedle: Buffer): boolean {
-  const len = lineBuf.length;
-  const keyLen = keyNeedle.length;
-  const valLen = valueNeedle.length;
-  let pos = 0;
-  while (pos < len) {
-    const idx = lineBuf.indexOf(keyNeedle, pos);
-    if (idx === -1) return false;
-    let cursor = idx + keyLen;
-    while (cursor < len && isAsciiWhitespace(lineBuf[cursor]!)) {
-      cursor += 1;
-    }
-    if (cursor < len && lineBuf[cursor] === 0x3a /* : */) {
-      cursor += 1;
-      while (cursor < len && isAsciiWhitespace(lineBuf[cursor]!)) {
-        cursor += 1;
-      }
-      if (
-        cursor + valLen <= len &&
-        lineBuf.compare(valueNeedle, 0, valLen, cursor, cursor + valLen) === 0
-      ) {
-        return true;
-      }
-    }
-    pos = idx + keyLen;
-  }
-  return false;
-}
-
 export interface PiImportSessionConfig {
   title?: string;
   model?: string;
   thinkingOptionId?: string;
 }
 
+const PI_DIALECT: SessionDescriptorDialect = {
+  matchEscapedLine: (lineBuf) => lineBuf.includes(UNICODE_ESCAPE),
+  hasTitleNeedle: (lineBuf) => lineBuf.includes(NEEDLE_SESSION_INFO),
+  extractTitle: explicitSessionName,
+  extractModel: extractBaseModel,
+};
+
 export async function listPiImportableSessions(
   options: PiSessionDescriptorOptions = {},
 ): Promise<ImportableProviderSession[]> {
   const sessionsDir = await resolvePiSessionsDir(options);
-  const files = await walkJsonlFiles(sessionsDir);
-  const matchesCwd = options.cwd ? createRealpathAwarePathMatcher(options.cwd) : null;
-  const limit = options.limit ?? 20;
-  const ranked = await rankSessionFilesByMtime(files);
-  const candidateLimit = Math.min(
-    options.scanLimit ?? Math.max(limit * IMPORT_CANDIDATE_OVERSCAN, IMPORT_CANDIDATE_MIN),
-    500,
-  );
-  const candidates =
-    options.scanLimit === undefined && matchesCwd ? ranked : ranked.slice(0, candidateLimit);
-  const sessions: ImportableProviderSession[] = [];
-
-  for (const entry of candidates) {
-    const session = await readPiImportableSession({
-      filePath: entry.file,
+  return listPiLikeImportableSessions(sessionsDir, options, async ({ filePath, matchesCwd }) => {
+    const descriptor = await readPiSessionDescriptor({
+      filePath,
       reader: options.reader,
       matchesCwd,
     });
-    if (!session) continue;
-    sessions.push(session);
-    if (sessions.length >= limit) {
-      break;
-    }
-  }
-
-  return sessions.sort(
-    (left, right) => right.lastActivityAt.getTime() - left.lastActivityAt.getTime(),
-  );
+    return descriptor ? toImportableProviderSession(filePath, descriptor) : null;
+  });
 }
 
 export async function copyPiSessionFileWithCwd(input: {
@@ -268,129 +182,29 @@ async function readExplicitSessionName(filePath: string): Promise<string | null>
 }
 
 async function resolvePiSessionsDir(options: PiSessionDescriptorOptions): Promise<string> {
-  const env = options.env ?? process.env;
+  const baseEnv = options.env ?? process.env;
+  const env = options.runtimeSettings?.env
+    ? { ...baseEnv, ...options.runtimeSettings.env }
+    : baseEnv;
   const homeDir = options.homeDir ?? homedir();
-  const baseDir = options.cwd ?? process.cwd();
-
-  if (options.sessionDir?.trim()) {
-    return resolveConfigPath(options.sessionDir, { baseDir, homeDir });
-  }
-
-  const agentDir = resolvePiAgentDir({ runtimeSettings: options.runtimeSettings, env, homeDir });
-
-  const envSessionDir =
-    options.runtimeSettings?.env?.[PI_SESSION_DIR_ENV] ?? env[PI_SESSION_DIR_ENV];
-  if (envSessionDir?.trim()) {
-    return resolveConfigPath(envSessionDir, { baseDir, homeDir });
-  }
-
-  const settingsSessionDir = await readConfiguredSessionDir({
-    agentDir,
+  const agentDir = resolvePiAgentDir({ env, homeDir });
+  return resolvePiLikeSessionsDir({
+    sessionDir: options.sessionDir,
     cwd: options.cwd,
+    env,
+    homeDir,
+    sessionDirEnvKey: PI_SESSION_DIR_ENV,
+    configDirName: PI_CONFIG_DIR_NAME,
+    agentDir,
   });
-  if (settingsSessionDir?.trim()) {
-    return resolveConfigPath(settingsSessionDir, { baseDir, homeDir });
-  }
-
-  return path.join(agentDir, "sessions");
 }
 
-function resolvePiAgentDir(input: {
-  runtimeSettings?: ProviderRuntimeSettings;
-  env: NodeJS.ProcessEnv;
-  homeDir: string;
-}): string {
-  const configured = input.runtimeSettings?.env?.[PI_AGENT_DIR_ENV] ?? input.env[PI_AGENT_DIR_ENV];
+function resolvePiAgentDir(input: { env: NodeJS.ProcessEnv; homeDir: string }): string {
+  const configured = input.env[PI_AGENT_DIR_ENV];
   if (configured?.trim()) {
     return resolveConfigPath(configured, { baseDir: process.cwd(), homeDir: input.homeDir });
   }
   return path.join(input.homeDir, PI_CONFIG_DIR_NAME, "agent");
-}
-
-async function readConfiguredSessionDir(input: {
-  agentDir: string;
-  cwd: string | undefined;
-}): Promise<string | null> {
-  const values = await Promise.all([
-    readSessionDirFromSettings(path.join(input.agentDir, "settings.json")),
-    input.cwd
-      ? readSessionDirFromSettings(path.join(input.cwd, PI_CONFIG_DIR_NAME, "settings.json"))
-      : null,
-  ]);
-  return values[1] ?? values[0] ?? null;
-}
-
-async function readSessionDirFromSettings(settingsPath: string): Promise<string | null> {
-  try {
-    const parsed = JSON.parse(await readFile(settingsPath, "utf8")) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return null;
-    }
-    const sessionDir = Reflect.get(parsed, "sessionDir");
-    return typeof sessionDir === "string" && sessionDir.trim() ? sessionDir : null;
-  } catch {
-    return null;
-  }
-}
-
-function resolveConfigPath(value: string, options: { baseDir: string; homeDir: string }): string {
-  if (value === "~") {
-    return options.homeDir;
-  }
-  if (value.startsWith("~/")) {
-    return path.join(options.homeDir, value.slice(2));
-  }
-  return path.isAbsolute(value) ? value : path.resolve(options.baseDir, value);
-}
-
-async function walkJsonlFiles(root: string): Promise<string[]> {
-  let entries: Dirent[];
-  try {
-    entries = await readdir(root, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-
-  const files = await Promise.all(
-    entries.map(async (entry) => {
-      const entryPath = path.join(root, entry.name);
-      if (entry.isDirectory()) {
-        return await walkJsonlFiles(entryPath);
-      }
-      return entry.isFile() && entry.name.endsWith(".jsonl") ? [entryPath] : [];
-    }),
-  );
-  return files.flat();
-}
-
-async function rankSessionFilesByMtime(files: string[]): Promise<RankedSessionFile[]> {
-  const ranked = await Promise.all(
-    files.map(async (file) => {
-      const mtime = await readFileMtime(file);
-      return mtime ? { file, mtime } : null;
-    }),
-  );
-  return ranked
-    .filter((entry): entry is RankedSessionFile => entry !== null)
-    .sort((left, right) => right.mtime.getTime() - left.mtime.getTime());
-}
-
-async function readPiImportableSession(
-  options: PiSessionDescriptorReadOptions,
-): Promise<ImportableProviderSession | null> {
-  const descriptor = await readPiSessionDescriptor(options);
-  if (!descriptor) return null;
-
-  return {
-    providerHandleId: options.filePath,
-    cwd: descriptor.cwd,
-    title: descriptor.title,
-    firstPromptPreview: normalizePromptPreview(descriptor.firstUserMessage),
-    lastPromptPreview: normalizePromptPreview(
-      descriptor.lastUserMessage ?? descriptor.firstUserMessage,
-    ),
-    lastActivityAt: descriptor.lastActivityAt,
-  };
 }
 
 async function readPiSessionDescriptor({
@@ -409,20 +223,20 @@ async function readPiSessionDescriptor({
     );
   const handle = await open(filePath, "r").catch(() => null);
   if (!handle) return null;
-  const head = acquireBuffer(headBufferPool, HEAD_BYTES);
+  const head = acquireHeadBuffer();
   let tail: Buffer | null = null;
   try {
     return await scanSession(
       {
         async readHead(size) {
-          const buffer = size === HEAD_BYTES ? head : Buffer.allocUnsafe(size);
+          const buffer = size === SESSION_HEAD_BYTES ? head : Buffer.allocUnsafe(size);
           const { bytesRead } = await handle.read(buffer, 0, size, 0);
           return buffer.subarray(0, bytesRead);
         },
         async readTail() {
           const stats = await handle.stat().catch(() => null);
           if (!stats) return EMPTY_BUFFER;
-          tail = acquireBuffer(tailBufferPool, TAIL_BYTES);
+          tail = acquireTailBuffer();
           return readTailSliceFromHandle(handle, stats.size, tail);
         },
         mtime: async () => (await handle.stat().catch(() => null))?.mtime ?? null,
@@ -430,8 +244,8 @@ async function readPiSessionDescriptor({
       matchesCwd,
     );
   } finally {
-    releaseBuffer(headBufferPool, head);
-    if (tail) releaseBuffer(tailBufferPool, tail);
+    releaseHeadBuffer(head);
+    if (tail) releaseTailBuffer(tail);
     await handle.close().catch(() => undefined);
   }
 }
@@ -444,16 +258,19 @@ async function scanSession(
   },
   matchesCwd: PiSessionDescriptorReadOptions["matchesCwd"],
 ): Promise<PiSessionDescriptor | null> {
-  const head = await reader.readHead(HEAD_BYTES);
+  const head = await reader.readHead(SESSION_HEAD_BYTES);
   const header = parseSessionHeaderFromFirstLine(head);
   if (!header || (matchesCwd && !matchesCwd(header.cwd))) return null;
-  const complete = head.length < HEAD_BYTES;
-  const tailInfo = parseSessionTailFromBuffer(complete ? head : await reader.readTail());
-  const headInfo = parseSessionHeadFromBuffer(head);
+  const complete = head.length < SESSION_HEAD_BYTES;
+  const tailInfo = parseSessionTailFromBuffer(
+    complete ? head : await reader.readTail(),
+    PI_DIALECT,
+  );
+  const headInfo = parseSessionHeadFromBuffer(head, PI_DIALECT);
   let preview = headInfo;
   if (!headInfo.firstUserMessage && !complete) {
     const extended = await reader.readHead(PREVIEW_SCAN_BYTES);
-    if (extended.length) preview = parseSessionHeadFromBuffer(extended);
+    if (extended.length) preview = parseSessionHeadFromBuffer(extended, PI_DIALECT);
   }
   return {
     cwd: header.cwd,
@@ -467,287 +284,15 @@ async function scanSession(
   };
 }
 
-function extractJsonObjectLine(buf: Buffer, rawStart: number, rawEnd: number): Buffer | null {
-  let start = rawStart;
-  let end = rawEnd;
-  while (start < end && isAsciiWhitespace(buf[start]!)) start += 1;
-  while (end > start && isAsciiWhitespace(buf[end - 1]!)) end -= 1;
-  if (start >= end) return null;
-  const first = buf[start]!;
-  const last = buf[end - 1]!;
-  if ((first < 0x80 && first !== 0x7b) || (last < 0x80 && last !== 0x7d)) {
-    return null;
-  }
-  return buf.subarray(start, end);
-}
-
-async function readTailSliceFromHandle(
-  handle: Awaited<ReturnType<typeof open>>,
-  fileSize: number,
-  tailBuf: Buffer,
-): Promise<Buffer> {
-  const tailStart = Math.max(0, fileSize - TAIL_BYTES);
-  const tailLength = fileSize - tailStart;
-  const tailRead = await handle.read(tailBuf, 0, tailLength, tailStart).catch(() => null);
-  return tailRead && tailRead.bytesRead > 0
-    ? tailBuf.subarray(0, tailRead.bytesRead)
-    : EMPTY_BUFFER;
-}
-
-function parseSessionHeaderFromFirstLine(head: Buffer): PiSessionHeader | null {
+function parseSessionHeaderFromFirstLine(head: Buffer): SessionHeader | null {
   const nl = head.indexOf(0x0a);
   const lineBuf = extractJsonObjectLine(head, 0, nl === -1 ? head.length : nl);
   if (!lineBuf) return null;
   return parseSessionHeader(lineBuf.toString("utf8").trim());
 }
 
-function mightMatchHeadLine(lineBuf: Buffer, needFirstUserMessage: boolean): boolean {
-  return (
-    lineBuf.includes(UNICODE_ESCAPE) ||
-    lineBuf.includes(NEEDLE_SESSION_INFO) ||
-    lineBuf.includes(NEEDLE_MODEL_CHANGE) ||
-    lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE) ||
-    lineBuf.includes(NEEDLE_PROVIDER) ||
-    (needFirstUserMessage &&
-      lineBuf.includes(NEEDLE_VAL_USER) &&
-      hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER))
-  );
-}
-
-function applyHeadEntry(state: PiSessionHead, entry: Record<string, unknown>): boolean {
-  state.title = explicitSessionName(entry) ?? state.title;
-  state.model = extractModel(entry) ?? state.model;
-  state.thinkingOptionId = extractThinkingOptionId(entry) ?? state.thinkingOptionId;
-
-  if (
-    !state.firstUserMessage &&
-    entry.type === "message" &&
-    isRecord(entry.message) &&
-    entry.message.role === "user"
-  ) {
-    state.firstUserMessage = extractMessageText(entry.message.content);
-  }
-
-  return Boolean(state.title && state.firstUserMessage && state.model && state.thinkingOptionId);
-}
-
-function parseSessionHeadFromBuffer(head: Buffer): PiSessionHead {
-  const state: PiSessionHead = {
-    title: null,
-    firstUserMessage: null,
-    model: null,
-    thinkingOptionId: null,
-  };
-  let lineCount = 0;
-  let lineStart = 0;
-  const len = head.length;
-
-  while (lineStart < len) {
-    const nl = head.indexOf(0x0a, lineStart);
-    const end = nl === -1 ? len : nl;
-    const lineBuf = extractJsonObjectLine(head, lineStart, end);
-    lineStart = nl === -1 ? len : nl + 1;
-    lineCount += 1;
-    if (!lineBuf) continue;
-
-    if (mightMatchHeadLine(lineBuf, !state.firstUserMessage)) {
-      const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
-      if (!entry) continue;
-      if (applyHeadEntry(state, entry)) break;
-    }
-
-    if (lineCount >= FULL_SCAN_LINE_LIMIT && state.firstUserMessage) {
-      break;
-    }
-  }
-
-  return state;
-}
-
-async function readFileMtime(filePath: string): Promise<Date | null> {
-  try {
-    return (await stat(filePath)).mtime;
-  } catch {
-    return null;
-  }
-}
-
-function parseSessionHeader(firstLine: string): PiSessionHeader | null {
-  const entry = parseJsonRecord(firstLine);
-  if (!entry || entry.type !== "session") return null;
-  const sessionId = typeof entry.id === "string" ? entry.id : null;
-  const cwd = typeof entry.cwd === "string" ? entry.cwd : null;
-  if (!sessionId || !cwd) return null;
-  const createdAt = parseDate(entry.timestamp);
-  return { sessionId, cwd, createdAt };
-}
-
-interface PiTailScanState extends PiSessionTail {
-  fallbackTimestamp: Date | null;
-}
-
-function mightMatchTailLine(lineBuf: Buffer, state: PiTailScanState): boolean {
-  if (lineBuf.includes(UNICODE_ESCAPE)) return true;
-  if (!state.title && lineBuf.includes(NEEDLE_SESSION_INFO)) return true;
-  if (!state.thinkingOptionId && lineBuf.includes(NEEDLE_THINKING_LEVEL_CHANGE)) return true;
-  if (
-    !state.model &&
-    (lineBuf.includes(NEEDLE_MODEL_CHANGE) || lineBuf.includes(NEEDLE_PROVIDER))
-  ) {
-    return true;
-  }
-  if (
-    !state.lastActivityAt &&
-    lineBuf.includes(NEEDLE_TIMESTAMP) &&
-    (!state.fallbackTimestamp || lineBuf.includes(NEEDLE_MESSAGE))
-  ) {
-    return true;
-  }
-  return (
-    !state.lastUserMessage &&
-    lineBuf.includes(NEEDLE_VAL_USER) &&
-    hasJsonStringField(lineBuf, NEEDLE_KEY_ROLE, NEEDLE_VAL_USER)
-  );
-}
-
-function applyTailEntry(state: PiTailScanState, entry: Record<string, unknown>): boolean {
-  state.title ??= explicitSessionName(entry);
-  if (!state.model) {
-    state.model = extractModel(entry);
-  }
-  if (!state.thinkingOptionId) {
-    state.thinkingOptionId = extractThinkingOptionId(entry);
-  }
-
-  const entryTimestamp = !state.lastActivityAt ? parseDate(entry.timestamp) : null;
-  if (!state.fallbackTimestamp && entryTimestamp) {
-    state.fallbackTimestamp = entryTimestamp;
-  }
-
-  if (entry.type === "message") {
-    if (!state.lastActivityAt && entryTimestamp) {
-      state.lastActivityAt = entryTimestamp;
-    }
-    if (!state.lastUserMessage && isRecord(entry.message) && entry.message.role === "user") {
-      state.lastUserMessage = extractMessageText(entry.message.content);
-    }
-  }
-
-  return Boolean(
-    state.title &&
-    state.lastActivityAt &&
-    state.lastUserMessage &&
-    state.model &&
-    state.thinkingOptionId,
-  );
-}
-
-function parseSessionTailFromBuffer(tail: Buffer): PiSessionTail {
-  const state: PiTailScanState = {
-    title: null,
-    lastActivityAt: null,
-    fallbackTimestamp: null,
-    lastUserMessage: null,
-    model: null,
-    thinkingOptionId: null,
-  };
-
-  let lineEnd = tail.length;
-  while (lineEnd > 0) {
-    const nl = tail.lastIndexOf(0x0a, lineEnd - 1);
-    const lineBuf = extractJsonObjectLine(tail, nl === -1 ? 0 : nl + 1, lineEnd);
-    lineEnd = nl;
-
-    if (lineBuf && mightMatchTailLine(lineBuf, state)) {
-      const entry = parseJsonRecord(lineBuf.toString("utf8").trim());
-      if (entry && applyTailEntry(state, entry)) {
-        break;
-      }
-    }
-
-    if (nl === -1) break;
-  }
-
-  return {
-    title: state.title,
-    lastActivityAt: state.lastActivityAt ?? state.fallbackTimestamp,
-    lastUserMessage: state.lastUserMessage,
-    model: state.model,
-    thinkingOptionId: state.thinkingOptionId,
-  };
-}
-
-function extractModel(entry: Record<string, unknown>): string | null {
-  if (entry.type === "model_change") {
-    return buildModelId(entry.provider, entry.modelId);
-  }
-
-  if (entry.type === "message" && isRecord(entry.message)) {
-    return buildModelId(entry.message.provider, entry.message.model);
-  }
-
-  return null;
-}
-
-function extractThinkingOptionId(entry: Record<string, unknown>): string | null {
-  return entry.type === "thinking_level_change" ? readNonEmptyString(entry.thinkingLevel) : null;
-}
-
-function buildModelId(provider: unknown, modelId: unknown): string | null {
-  const providerName = readNonEmptyString(provider);
-  const modelName = readNonEmptyString(modelId);
-  if (!providerName || !modelName) {
-    return null;
-  }
-  return `${providerName}/${modelName}`;
-}
-
-function parseJsonRecord(line: string): Record<string, unknown> | null {
-  if (!line) return null;
-  try {
-    const parsed = JSON.parse(line) as unknown;
-    return isRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 function explicitSessionName(entry: Record<string, unknown> | null): string | null {
   return entry?.type === "session_info" && entry.autoTitle !== true
     ? readNonEmptyString(entry.name)
     : null;
-}
-
-function readNonEmptyString(value: unknown): string | null {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function normalizePromptPreview(text: string | null): string | null {
-  const normalized = text?.trim().replace(/\s+/g, " ") ?? "";
-  if (!normalized) return null;
-  return normalized.length > 160 ? normalized.slice(0, 160) : normalized;
-}
-
-function parseDate(value: unknown): Date | null {
-  if (typeof value !== "string" && typeof value !== "number") {
-    return null;
-  }
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function extractMessageText(content: unknown): string | null {
-  if (typeof content === "string") {
-    return content.trim() || null;
-  }
-  if (!Array.isArray(content)) {
-    return null;
-  }
-  const text = content
-    .flatMap((part) =>
-      isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-    )
-    .join("\n\n")
-    .trim();
-  return text || null;
 }

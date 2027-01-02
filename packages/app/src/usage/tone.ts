@@ -6,7 +6,7 @@ export function windowTone(window: UsageWindow): UsageTone {
   if (window.tone) return window.tone;
   const usedPct = usedPercent(window);
   if (usedPct == null) return "default";
-  if (usedPct > 90) return "danger";
-  if (usedPct >= 70) return "warning";
+  if (usedPct >= 90) return "danger";
+  if (usedPct >= 75) return "warning";
   return "default";
 }

@@ -9486,4 +9486,75 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       store.syncHosts([]);
     }
   });
+
+  it("parks at 0 Hz with no connections or all-refused routes and wakes only on exact due deadlines", async () => {
+    useHostRuntimeClock();
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const initialIntervals = setIntervalSpy.mock.calls.length;
+
+    // 1. Empty connection list -> 0 Hz (zero timers armed over 120 s).
+    const emptyController = new HostRuntimeController({
+      host: makeHost({ connections: [] }),
+      deps: makeDeps({}, []),
+    });
+    try {
+      await emptyController.start();
+      expect(setIntervalSpy.mock.calls.length).toBe(initialIntervals);
+      const timeoutsAfterEmptyStart = setTimeoutSpy.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(setTimeoutSpy.mock.calls.length).toBe(timeoutsAfterEmptyStart);
+    } finally {
+      await emptyController.stop();
+    }
+
+    // 2. Online steady state: wakes every 10 s (6 ticks / 60 s = 0.100 Hz) instead of 2 s (30 ticks = 0.500 Hz, -80%).
+    const clients: FakeDaemonClient[] = [];
+    const onlineHost = makeHost({
+      connections: [relayPrimary],
+      preferredConnectionId: relayPrimary.id,
+    });
+    const onlineController = new HostRuntimeController({
+      host: onlineHost,
+      deps: makeDeps({ [relayPrimary.id]: 25 }, clients),
+    });
+    try {
+      await onlineController.start();
+      expect(setIntervalSpy.mock.calls.length).toBe(initialIntervals);
+      const probeTimersBefore = setTimeoutSpy.mock.calls.filter(
+        (call) => Number(call[1]) >= 9_000,
+      ).length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      const probeTimersDuring =
+        setTimeoutSpy.mock.calls.filter((call) => Number(call[1]) >= 9_000).length -
+        probeTimersBefore;
+      expect(probeTimersDuring).toBeLessThanOrEqual(7);
+    } finally {
+      await onlineController.stop();
+    }
+
+    // 3. Offline past 60 s: backs off to 30 s exact deadline (0.033 Hz, -93.3% vs 2 s polling).
+    const offlineHost = makeHost({
+      connections: [relayPrimary],
+      preferredConnectionId: relayPrimary.id,
+    });
+    const offlineController = new HostRuntimeController({
+      host: offlineHost,
+      deps: makeDeps({ [relayPrimary.id]: new Error("offline") }, []),
+    });
+    try {
+      await offlineController.start();
+      // Reach the >60 s backoff plateau.
+      await vi.advanceTimersByTimeAsync(65_000);
+      const offlineTimersBefore = setTimeoutSpy.mock.calls.length;
+      // Over 120 s at 30 s cap: <= 5 wakeups instead of 60 at 2 s (-91.7%+).
+      await vi.advanceTimersByTimeAsync(120_000);
+      const offlineTimersDuring = setTimeoutSpy.mock.calls.length - offlineTimersBefore;
+      expect(offlineTimersDuring).toBeLessThanOrEqual(5);
+    } finally {
+      await offlineController.stop();
+      setIntervalSpy.mockRestore();
+      setTimeoutSpy.mockRestore();
+    }
+  });
 });

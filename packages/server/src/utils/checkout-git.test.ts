@@ -4976,6 +4976,18 @@ const x = 1;
       expect(isPaseoWorktreePath("C:\\Users\\dev\\.paseo\\worktrees\\feature")).toBe(true);
     });
 
+    it("matches Hexu server/paseo, legacy .hexu/paseo, and .hexu worktree paths", () => {
+      expect(isPaseoWorktreePath("/home/user/.hexu/server/paseo/worktrees/feature")).toBe(true);
+      expect(isPaseoWorktreePath("/tmp/custom-hexu/server/paseo/worktrees/feature")).toBe(true);
+      expect(isPaseoWorktreePath("C:\\Users\\dev\\.hexu\\server\\paseo\\worktrees\\feature")).toBe(
+        true,
+      );
+      expect(isPaseoWorktreePath("/home/user/.hexu/paseo/worktrees/feature")).toBe(true);
+      expect(isPaseoWorktreePath("C:\\Users\\dev\\.hexu\\paseo\\worktrees\\feature")).toBe(true);
+      expect(isPaseoWorktreePath("/home/user/.hexu/worktrees/feature")).toBe(true);
+      expect(isPaseoWorktreePath("C:\\Users\\dev\\.hexu\\worktrees\\feature")).toBe(true);
+    });
+
     it("matches worktrees under a custom PASEO_HOME", () => {
       const customPaseoHome = process.platform === "win32" ? "C:\\paseo" : "/var/lib/paseo";
       const worktreePath =
@@ -4990,9 +5002,12 @@ const x = 1;
       ).toBe(true);
     });
 
-    it("rejects paths without .paseo/worktrees segment", () => {
+    it("rejects paths without .paseo or .hexu worktree segments", () => {
       expect(isPaseoWorktreePath("/home/user/repo")).toBe(false);
       expect(isPaseoWorktreePath("C:\\Users\\dev\\repo")).toBe(false);
+      expect(isPaseoWorktreePath("/home/user/.hexu/server/paseo/other/feature")).toBe(false);
+      expect(isPaseoWorktreePath("/home/user/my-hexu/worktrees/feature")).toBe(false);
+      expect(isPaseoWorktreePath("/home/user/my-paseo/worktrees/feature")).toBe(false);
     });
   });
 

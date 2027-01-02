@@ -1,3 +1,5 @@
+import { watch, type FSWatcher } from "node:fs";
+import { basename, dirname } from "node:path";
 import type { Logger } from "pino";
 import type {
   AgentPermissionRequest,
@@ -29,13 +31,18 @@ export type PiExtensionEventOutput = PiExtensionOutput<
   PiExtensionToolMapping | PiExtensionCustomMapping
 >;
 
+const FOLLOW_POLL_INITIAL_MS = 250;
+const FOLLOW_POLL_MAX_MS = 2_000;
+
 interface Session {
   id: string;
   adapter: PiExtensionSession;
 }
 
 interface Follower {
+  file: string;
   reader: PiChildSessionFollower;
+  watcher?: FSWatcher;
   /** Reads run in order so a final read cannot overtake a tick. */
   pending: Promise<void>;
 }
@@ -47,7 +54,8 @@ export class PiExtensionHost {
   /** Calls that launched a child and have no row of their own, by the call that has it. */
   private readonly launchRows = new Map<string, string>();
   private onFollowEvent?: (event: AgentStreamEvent) => void;
-  private followTimer?: ReturnType<typeof setInterval>;
+  private followTimer?: ReturnType<typeof setTimeout>;
+  private followDelayMs = FOLLOW_POLL_INITIAL_MS;
   private pollingExtensions = false;
 
   constructor(
@@ -69,48 +77,159 @@ export class PiExtensionHost {
   /** Live sessions follow child files and adapter polls; replay hosts read each file once. */
   follow(onEvent: (event: AgentStreamEvent) => void): void {
     this.onFollowEvent = onEvent;
-    this.followTimer ??= setInterval(() => {
-      for (const [id, follower] of this.followers) void this.readFollower(id, follower);
-      void this.pollExtensions();
-    }, 250);
+    this.syncFollowLoop(true);
   }
 
   close(): void {
-    if (this.followTimer) clearInterval(this.followTimer);
-    this.followTimer = undefined;
+    this.stopFollowTimer();
     this.onFollowEvent = undefined;
+    for (const follower of this.followers.values()) {
+      follower.watcher?.close();
+      follower.watcher = undefined;
+    }
     this.followers.clear();
   }
 
-  private readFollower(id: string, follower: Follower): Promise<void> {
-    follower.pending = follower.pending
+  private hasPollableExtensions(): boolean {
+    return this.sessions.some(
+      ({ id, adapter }) =>
+        typeof adapter.poll === "function" &&
+        (adapter.hasActivePolls
+          ? this.safe(id, "hasActivePolls", () => adapter.hasActivePolls?.()) !== false
+          : true),
+    );
+  }
+
+  private hasFollowWork(): boolean {
+    return this.followers.size > 0 || this.hasPollableExtensions();
+  }
+
+  private stopFollowTimer(): void {
+    if (this.followTimer) {
+      clearTimeout(this.followTimer);
+      this.followTimer = undefined;
+    }
+  }
+
+  private scheduleFollowTick(delayMs = this.followDelayMs): void {
+    if (!this.onFollowEvent || !this.hasFollowWork()) {
+      this.stopFollowTimer();
+      return;
+    }
+    if (this.followTimer) return;
+    this.followTimer = setTimeout(() => {
+      this.followTimer = undefined;
+      void this.runFollowTick();
+    }, delayMs);
+    this.followTimer.unref?.();
+  }
+
+  private syncFollowLoop(resetBackoff = false): void {
+    if (!this.onFollowEvent || !this.hasFollowWork()) {
+      this.stopFollowTimer();
+      return;
+    }
+    if (resetBackoff) {
+      this.followDelayMs = FOLLOW_POLL_INITIAL_MS;
+      this.stopFollowTimer();
+    }
+    this.scheduleFollowTick(this.followDelayMs);
+  }
+
+  private async runFollowTick(): Promise<void> {
+    if (!this.onFollowEvent || !this.hasFollowWork()) {
+      this.stopFollowTimer();
+      return;
+    }
+    const followerReads = [...this.followers.entries()].map(([id, follower]) =>
+      this.readFollower(id, follower),
+    );
+    const [readResults, pollHadActivity] = await Promise.all([
+      Promise.all(followerReads),
+      this.pollExtensions(),
+    ]);
+    const hadActivity = pollHadActivity || readResults.some(Boolean);
+    if (!this.onFollowEvent || !this.hasFollowWork()) {
+      this.stopFollowTimer();
+      return;
+    }
+    this.followDelayMs = hadActivity
+      ? FOLLOW_POLL_INITIAL_MS
+      : Math.min(this.followDelayMs * 2, FOLLOW_POLL_MAX_MS);
+    this.scheduleFollowTick(this.followDelayMs);
+  }
+
+  private attachFollowerWatcher(id: string, follower: Follower): void {
+    try {
+      const targetName = basename(follower.file);
+      const watcher = watch(
+        dirname(follower.file),
+        { persistent: false },
+        (_eventType, filename) => {
+          if (!this.onFollowEvent || this.followers.get(id) !== follower) return;
+          if (filename && filename.toString() !== targetName) return;
+          void this.readFollower(id, follower);
+        },
+      );
+      watcher.on("error", () => {
+        watcher.close();
+        if (follower.watcher === watcher) follower.watcher = undefined;
+      });
+      follower.watcher = watcher;
+    } catch {
+      // Directory may not exist yet or platform may not support fs.watch; fallback timer covers it.
+    }
+  }
+
+  private removeFollower(id: string): void {
+    const follower = this.followers.get(id);
+    if (!follower) return;
+    follower.watcher?.close();
+    follower.watcher = undefined;
+    this.followers.delete(id);
+  }
+
+  private readFollower(id: string, follower: Follower): Promise<boolean> {
+    const next = follower.pending
       .then(async () => {
         const events = await follower.reader.readNew();
         for (const event of events) {
           this.onFollowEvent?.({ type: "provider_subagent", provider: "pi", event });
         }
-        return undefined;
+        return events.length > 0;
       })
       .catch((error) => {
         this.logger?.warn(
           { err: error, operation: "follow", childId: id },
           "Pi child follow failed",
         );
+        return false;
       });
-    return follower.pending;
+    follower.pending = next.then(() => undefined);
+    return next;
   }
 
-  private async pollExtensions(): Promise<void> {
-    if (this.pollingExtensions || !this.onFollowEvent) return;
+  private async pollExtensions(): Promise<boolean> {
+    if (this.pollingExtensions || !this.onFollowEvent) return false;
     this.pollingExtensions = true;
+    let hadActivity = false;
     try {
       for (const { id, adapter } of this.sessions) {
+        if (
+          typeof adapter.poll !== "function" ||
+          (adapter.hasActivePolls &&
+            this.safe(id, "hasActivePolls", () => adapter.hasActivePolls?.()) === false)
+        ) {
+          continue;
+        }
         const mapping = this.safe(id, "poll", () => adapter.poll?.());
         if (!mapping) continue;
+        hadActivity = true;
         const output = this.prepare(id, mapping);
         for (const event of output.events) this.onFollowEvent?.(event);
         for (const event of await output.hydration) this.onFollowEvent?.(event);
       }
+      return hadActivity;
     } finally {
       this.pollingExtensions = false;
     }
@@ -208,10 +327,13 @@ export class PiExtensionHost {
   ): Promise<AgentStreamEvent[]> {
     for (const { id, file } of mapping.childSessions ?? []) {
       if (!this.followers.has(id)) {
-        this.followers.set(id, {
+        const follower: Follower = {
+          file,
           reader: new PiChildSessionFollower(id, file),
           pending: Promise.resolve(),
-        });
+        };
+        this.followers.set(id, follower);
+        this.attachFollowerWatcher(id, follower);
       }
     }
     const finished = (mapping.subagents ?? []).flatMap((event) =>
@@ -223,7 +345,8 @@ export class PiExtensionHost {
       const follower = this.followers.get(id);
       return follower ? [this.readFollower(id, follower)] : [];
     });
-    for (const id of finished) this.followers.delete(id);
+    for (const id of finished) this.removeFollower(id);
+    this.syncFollowLoop(true);
     await Promise.all(reads);
     return [];
   }

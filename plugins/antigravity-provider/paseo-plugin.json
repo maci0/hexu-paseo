@@ -1,1 +1,8 @@
-{ "id": "antigravity-provider", "requirements": { "paseo": ">=0.16.2" } }
+{
+  "id": "antigravity-provider",
+  "name": "Antigravity Provider",
+  "description": "Run Antigravity CLI coding agent sessions and track Antigravity usage quotas.",
+  "requirements": {
+    "paseo": ">=0.16.2"
+  }
+}

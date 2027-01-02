@@ -1,1 +1,8 @@
-{ "id": "codex-usage-source", "requirements": { "paseo": ">=0.11.0" } }
+{
+  "id": "codex-usage-source",
+  "name": "Codex Usage",
+  "description": "Track OpenAI Codex usage limits and account quotas from local stores.",
+  "requirements": {
+    "paseo": ">=0.11.0"
+  }
+}

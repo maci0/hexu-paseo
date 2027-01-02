@@ -606,6 +606,8 @@ const SHM_IDX_C2S_ARMED = 18;
 const SHM_IDX_CLOSED = 19;
 
 const DOORBELL_BYTE = Buffer.from([1]);
+const TP3_SHM_DEFAULT_FALLBACK_POLL_MS = 2;
+const TP3_SHM_MAX_FALLBACK_POLL_MS = 250;
 
 /**
  * Lock-free SPSC shared-memory ring transport compatible with `WebSocketLike`.
@@ -628,7 +630,10 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
   private readonly rxArmedIdx: number;
   private readonly rxOffset: number;
   private state = 1;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly doorbellEnabled: boolean;
+  private readonly fallbackPollBaseMs: number;
+  private currentFallbackPollMs: number;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private bellServer: Server | null = null;
   private bellSocket: Socket | null = null;
   private readonly bellPath: string;
@@ -699,14 +704,53 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
       this.rxOffset = TP3_SHM_HEADER_BYTES;
     }
 
-    if (options.enableDoorbell !== false) {
+    this.doorbellEnabled = options.enableDoorbell !== false;
+    this.fallbackPollBaseMs =
+      options.pollIntervalMs !== undefined
+        ? Math.max(0, options.pollIntervalMs)
+        : TP3_SHM_DEFAULT_FALLBACK_POLL_MS;
+    this.currentFallbackPollMs = this.fallbackPollBaseMs;
+
+    if (this.doorbellEnabled) {
+      // Arm rx doorbell before the peer connects so the very first inbound frame rings the bell.
+      // No periodic poll timer runs while the Unix doorbell is active; adaptive fallback polling
+      // is only armed if doorbell setup fails or the doorbell socket disconnects unexpectedly.
+      Atomics.store(this.hdr, this.rxArmedIdx, 1);
       this.initDoorbell();
+    } else if (this.fallbackPollBaseMs > 0) {
+      this.scheduleFallbackPoll();
     }
-    const pollMs = options.pollIntervalMs ?? 2;
-    if (pollMs > 0) {
-      this.pollTimer = setInterval(() => this.drainInbound(), pollMs);
-      (this.pollTimer as unknown as { unref?: () => void }).unref?.();
+  }
+
+  private stopFallbackPoll(): void {
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
     }
+    this.currentFallbackPollMs = this.fallbackPollBaseMs;
+  }
+
+  private scheduleFallbackPoll(): void {
+    if (this.state !== 1 || this.fallbackPollBaseMs <= 0 || this.pollTimer) return;
+    const delayMs = this.currentFallbackPollMs;
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      if (this.state !== 1) return;
+      if (this.bellSocket && !this.bellSocket.destroyed) {
+        this.currentFallbackPollMs = this.fallbackPollBaseMs;
+        return;
+      }
+      const drained = this.drainInbound();
+      if (this.state !== 1) return;
+      if (drained > 0) {
+        this.currentFallbackPollMs = this.fallbackPollBaseMs;
+      } else {
+        const maxMs = Math.max(this.fallbackPollBaseMs, TP3_SHM_MAX_FALLBACK_POLL_MS);
+        this.currentFallbackPollMs = Math.min(maxMs, Math.max(1, this.currentFallbackPollMs * 2));
+      }
+      this.scheduleFallbackPoll();
+    }, delayMs);
+    (this.pollTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   private initDoorbell(): void {
@@ -719,27 +763,85 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
       const srv = createServer((sock) => {
         this.bellSocket?.destroy();
         this.bellSocket = sock;
+        this.stopFallbackPoll();
         sock.on("data", () => this.drainInbound());
         sock.on("error", () => {});
         sock.on("close", () => {
-          if (this.bellSocket === sock) this.bellSocket = null;
+          if (this.bellSocket === sock) {
+            this.bellSocket = null;
+            if (this.state === 1) {
+              this.drainInbound();
+              if (this.state === 1) {
+                this.scheduleFallbackPoll();
+              }
+            }
+          }
         });
+        this.drainInbound();
+        if (this.state === 1 && this.bufferedAmount > 0) {
+          this.ringPeerDoorbell();
+        }
       });
-      srv.on("error", () => {});
-      srv.listen(this.bellPath);
-      this.bellServer = srv;
+      srv.on("error", () => {
+        if (this.bellServer === srv) {
+          this.bellServer = null;
+        }
+        if (this.state === 1) {
+          this.scheduleFallbackPoll();
+        }
+      });
+      try {
+        srv.listen(this.bellPath);
+        this.bellServer = srv;
+      } catch {
+        if (this.state === 1) {
+          this.scheduleFallbackPoll();
+        }
+      }
     } else if (existsSync(this.bellPath)) {
       const sock = netConnect(this.bellPath);
-      sock.on("data", () => this.drainInbound());
-      sock.on("error", () => {});
       this.bellSocket = sock;
+      sock.on("connect", () => {
+        this.stopFallbackPoll();
+        this.drainInbound();
+        if (this.state === 1 && this.bufferedAmount > 0) {
+          this.ringPeerDoorbell();
+        }
+      });
+      sock.on("data", () => this.drainInbound());
+      sock.on("error", () => {
+        if (this.bellSocket === sock) {
+          this.bellSocket = null;
+        }
+        if (this.state === 1) {
+          this.scheduleFallbackPoll();
+        }
+      });
+      sock.on("close", () => {
+        if (this.bellSocket === sock) {
+          this.bellSocket = null;
+          if (this.state === 1) {
+            this.drainInbound();
+            if (this.state === 1) {
+              this.scheduleFallbackPoll();
+            }
+          }
+        }
+      });
+    } else {
+      this.scheduleFallbackPoll();
     }
   }
 
   private ringPeerDoorbell(): void {
-    if (Atomics.load(this.hdr, this.txArmedIdx) !== 0 && this.bellSocket && !this.bellSocket.destroyed) {
-      Atomics.store(this.hdr, this.txArmedIdx, 0);
-      this.bellSocket.write(DOORBELL_BYTE);
+    const sock = this.bellSocket;
+    if (
+      sock &&
+      !sock.destroyed &&
+      Atomics.load(this.hdr, this.txArmedIdx) !== 0 &&
+      Atomics.exchange(this.hdr, this.txArmedIdx, 0) !== 0
+    ) {
+      sock.write(DOORBELL_BYTE);
     }
   }
 
@@ -838,28 +940,49 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
   /** Drain all currently queued inbound frames and emit `message` / `close` events. */
   drainInbound(): number {
     let count = 0;
-    while (this.state === 1) {
-      const frame = this.tryReadFrameInto();
-      if (!frame) break;
+    const dispatch = (frame: { kind: number; payload: Buffer }): boolean => {
       count++;
       if (frame.kind === TP3_UNIX_FRAME_TEXT) {
         this.emit("message", frame.payload.toString("utf8"), false);
-      } else if (frame.kind === TP3_UNIX_FRAME_BINARY || frame.kind === TP3_UNIX_FRAME_RAW_BIN) {
-        this.emit("message", frame.payload, true);
-      } else if (frame.kind === TP3_UNIX_FRAME_CLOSE) {
-        this.finishClose(1000, Buffer.from(frame.payload));
-        return count;
-      } else {
-        this.close(1002, "Unknown SHM TP3 frame kind");
-        return count;
+        return true;
       }
-    }
-    if (this.state === 1) {
+      if (frame.kind === TP3_UNIX_FRAME_BINARY || frame.kind === TP3_UNIX_FRAME_RAW_BIN) {
+        this.emit("message", frame.payload, true);
+        return true;
+      }
+      if (frame.kind === TP3_UNIX_FRAME_CLOSE) {
+        this.finishClose(1000, Buffer.from(frame.payload));
+        return false;
+      }
+      this.close(1002, "Unknown SHM TP3 frame kind");
+      return false;
+    };
+
+    while (this.state === 1) {
+      while (this.state === 1) {
+        const frame = this.tryReadFrameInto();
+        if (!frame) break;
+        if (!dispatch(frame)) return count;
+      }
+      if (this.state !== 1) return count;
       if (Atomics.load(this.hdr, SHM_IDX_CLOSED) !== 0) {
         this.finishClose(1000, Buffer.alloc(0));
-      } else {
-        Atomics.store(this.hdr, this.rxArmedIdx, 1);
+        return count;
       }
+      // Arm doorbell before a final SeqCst ring check (Dekker store-load ordering) so a frame
+      // written concurrently with arming cannot miss a wakeup.
+      Atomics.store(this.hdr, this.rxArmedIdx, 1);
+      const lateFrame = this.tryReadFrameInto();
+      if (lateFrame) {
+        Atomics.store(this.hdr, this.rxArmedIdx, 0);
+        if (!dispatch(lateFrame)) return count;
+        continue;
+      }
+      if (Atomics.load(this.hdr, SHM_IDX_CLOSED) !== 0) {
+        Atomics.store(this.hdr, this.rxArmedIdx, 0);
+        this.finishClose(1000, Buffer.alloc(0));
+      }
+      break;
     }
     return count;
   }
@@ -918,10 +1041,7 @@ export class Tp3ShmRing extends EventEmitter implements Tp3UnixSocketLike {
   private finishClose(code: number, reason: Buffer): void {
     if (this.state === 3) return;
     this.state = 3;
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+    this.stopFallbackPoll();
     this.bellSocket?.destroy();
     this.bellSocket = null;
     if (this.bellServer) {

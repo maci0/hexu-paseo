@@ -56,8 +56,8 @@ daemon for a greeting through an RPC.
 
 ```text
 workspace-plugin/
-  paseo-plugin.json      # plugin ID and supported Paseo versions
-  index.client.tsx       # runs in the Paseo app
+  paseo-plugin.json      # plugin ID, metadata, and supported Paseo versions
+  index.client.tsx       # runs in the Paseo app (and Hexu when index.hexu.tsx is absent)
   index.server.ts        # runs in a daemon subprocess
   client/greeting.tsx    # the screen component
   client/web.ts          # the only file allowed to touch browser APIs
@@ -117,6 +117,45 @@ Client code runs on phones as well as in browsers. The project typechecks withou
 so `document` and `window` are errors outside `client/web.ts`, which shows how to gate a browser
 API behind `Platform.OS` with a native fallback. See
 [Cross-platform rules](/docs/reference/plugins#cross-platform-rules) before writing UI.
+
+### Manifest metadata (`paseo-plugin.json`)
+
+Keep `paseo-plugin.json` complete and accurate from the start so listings, host checks, and
+settings rows stay clear across releases:
+
+```json
+{
+  "id": "workspace-plugin",
+  "name": "Workspace plugin",
+  "description": "Adds a workspace overview panel and greeting RPC",
+  "requirements": { "paseo": ">=0.19.0" },
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+- **`id`:** Lowercase ASCII (`^[a-z][a-z0-9-]*$`, `paseo` reserved). Keep it stable across
+  releases because daemon settings and plugin state persist under it.
+- **`name` and `description`:** Set a clear display `name` and a concise one-sentence
+  `description` (matching `package.json` for npm packages). Never include secrets or local paths.
+- **`requirements.paseo`:** Declare the minimum Paseo version your plugin relies on (and
+  `requirements.app` when client code depends on newer app APIs).
+- **`media`:** For visual plugins, declare package-relative English screenshots (or public HTTPS
+  image/video URLs) and include local asset directories in `package.json`'s `files` list.
+- **Optional `managerSummary` and `managerActions`:** Additive manifest keys for Manager-capable
+  hosts such as Hexu (safely ignored by stock Paseo). Pair `managerSummary` with a read-only
+  `manager.summary` RPC, and declare an explicit `effect` (`"read"` or `"change"`), `title`,
+  `description`, and strict JSON Schema `input` for every exposed action.
+
+> **Cross-host compatibility (Paseo and Hexu).** A standard plugin built with `paseo-plugin.json`,
+> `index.client.tsx`, and `index.server.ts` runs on both stock Paseo (desktop, web, mobile, and
+> daemon) and Hexu (`hexu-ui`, `hexu-server`, `hexu-cli`). Keep `paseo-plugin.json` as your primary
+> manifest, feature-guard optional client APIs, honor `layout.compact` and `theme.colors`, and keep
+> DOM code inside `client/web.ts`. When you want a tailored native Hexu interface alongside the
+> universal client, add an optional `index.hexu.tsx` entry while sharing `index.server.ts` and
+> `shared/` contracts—Hexu loads `index.hexu.tsx` when present and stock Paseo loads
+> `index.client.tsx`. See [Publishing plugins](/docs/plugins/publishing) for the full
+> [manifest metadata quality checklist](/docs/plugins/publishing#manifest-metadata-quality-checklist)
+> and [cross-host compatibility guide](/docs/plugins/publishing#cross-host-compatibility-paseo-hexu-and-compatible-hosts).
 
 ## Install and try it
 
@@ -317,8 +356,8 @@ log.
   provider-owned timeline items, test it, and publish it.
 - [Sidebar views](/docs/plugins/sidebar-views): replace Paseo's sidebar content with a custom React
   Native view.
-- [Publishing plugins](/docs/plugins/publishing): share through npm, a private registry, Git, or
-  the Paseo plugin registry.
+- [Publishing plugins](/docs/plugins/publishing): manifest metadata quality, cross-host
+  compatibility, and sharing through npm, a private registry, Git, or the Paseo plugin registry.
 - [Plugin API](/docs/reference/plugins): every contribution type, its fields, lifecycle hooks, the
   runtime modules, hosts, and the CLI.
 - [TypeScript SDK](/docs/sdk): the workspace, agent, provider, and configuration API available as

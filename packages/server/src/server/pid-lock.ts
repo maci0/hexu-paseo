@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, watch, type FSWatcher } from "node:fs";
 import { open, readFile, stat, unlink, utimes } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { ensurePrivateDirectory } from "./private-files.js";
@@ -92,6 +92,8 @@ export class PidLockError extends Error {
 }
 
 const PID_LOCK_HEARTBEAT_INTERVAL_MS = 30_000;
+const PID_LOCK_HEARTBEAT_MAX_FALLBACK_INTERVAL_MS = 120_000;
+const PID_LOCK_WATCH_DEBOUNCE_MS = 25;
 const PID_LOCK_READ_RETRY_ATTEMPTS = 10;
 const PID_LOCK_READ_RETRY_DELAY_MS = 50;
 
@@ -378,38 +380,172 @@ async function readPidLockFromHandleWithRetry(fd: FileHandle): Promise<PidLockIn
   return null;
 }
 
+/**
+ * Verifies PID lock ownership with a read-only open (zero disk writes or mtime updates).
+ * Throws {@link PidLockError} if the lock file was deleted, corrupted, or taken over.
+ */
+async function verifyPidLockOwnership(
+  paseoHome: string,
+  options?: { ownerPid?: number },
+): Promise<void> {
+  const pidPath = getPidFilePath(paseoHome);
+  const lockOwnerPid = resolveOwnerPid(options?.ownerPid);
+  let fd;
+  try {
+    fd = await open(pidPath, "r");
+  } catch (error) {
+    if (isErrnoException(error) && error.code === "ENOENT") {
+      throw new PidLockError("Cannot refresh PID lock: lock file is missing");
+    }
+    throw error;
+  }
+
+  try {
+    const lock = await readPidLockFromHandleWithRetry(fd);
+    if (!lock) {
+      throw new PidLockError("Cannot refresh PID lock: invalid lock file");
+    }
+    if (lock.pid !== lockOwnerPid) {
+      throw new PidLockError(`Cannot refresh PID lock owned by PID ${lock.pid}`, lock);
+    }
+  } finally {
+    await fd.close();
+  }
+}
+
 export function startPidLockHeartbeat(
   paseoHome: string,
   options?: {
     ownerPid?: number;
     intervalMs?: number;
     onError?: (error: unknown) => void;
+    watchDirectory?: typeof watch;
   },
 ): () => void {
-  const intervalMs = options?.intervalMs ?? PID_LOCK_HEARTBEAT_INTERVAL_MS;
-  let refreshing = false;
+  const baseIntervalMs = Math.max(50, options?.intervalMs ?? PID_LOCK_HEARTBEAT_INTERVAL_MS);
+  const maxFallbackIntervalMs = Math.max(
+    baseIntervalMs,
+    PID_LOCK_HEARTBEAT_MAX_FALLBACK_INTERVAL_MS,
+  );
+  const watchDir = options?.watchDirectory ?? watch;
+  let stopped = false;
+  let checking = false;
+  let recheckQueued = false;
+  let watcher: FSWatcher | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let fallbackDelayMs = baseIntervalMs;
 
-  const timer = setInterval(() => {
-    if (refreshing) {
+  const reportError = (error: unknown) => {
+    if (stopped) {
       return;
     }
-    refreshing = true;
-    refreshPidLock(paseoHome, { ownerPid: options?.ownerPid })
-      .catch((error) => {
-        if (options?.onError) {
-          options.onError(error);
-          return;
-        }
-        const message = error instanceof Error ? error.message : String(error);
-        process.stderr.write(`PID lock heartbeat failed: ${message}\n`);
-      })
-      .finally(() => {
-        refreshing = false;
-      });
-  }, intervalMs);
-  timer.unref();
+    if (options?.onError) {
+      options.onError(error);
+      return;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`PID lock heartbeat failed: ${message}\n`);
+  };
 
-  return () => clearInterval(timer);
+  const runCheck = () => {
+    if (stopped) {
+      return;
+    }
+    if (checking) {
+      recheckQueued = true;
+      return;
+    }
+    checking = true;
+    recheckQueued = false;
+    verifyPidLockOwnership(paseoHome, { ownerPid: options?.ownerPid })
+      .catch(reportError)
+      .finally(() => {
+        checking = false;
+        if (recheckQueued && !stopped) {
+          recheckQueued = false;
+          runCheck();
+        }
+      });
+  };
+
+  const scheduleFallback = () => {
+    if (stopped || fallbackTimer) {
+      return;
+    }
+    const delay = fallbackDelayMs;
+    fallbackDelayMs = Math.min(maxFallbackIntervalMs, fallbackDelayMs * 2);
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = null;
+      if (stopped) {
+        return;
+      }
+      runCheck();
+      scheduleFallback();
+    }, delay);
+    fallbackTimer.unref?.();
+  };
+
+  const switchToFallback = () => {
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore close errors
+      }
+      watcher = null;
+    }
+    if (!stopped) {
+      runCheck();
+      scheduleFallback();
+    }
+  };
+
+  const scheduleWatchCheck = () => {
+    if (stopped || debounceTimer) {
+      return;
+    }
+    debounceTimer = setTimeout(() => {
+      debounceTimer = null;
+      runCheck();
+    }, PID_LOCK_WATCH_DEBOUNCE_MS);
+    debounceTimer.unref?.();
+  };
+
+  try {
+    watcher = watchDir(paseoHome, { persistent: false }, (_eventType, filename) => {
+      if (stopped) {
+        return;
+      }
+      const name = filename === null ? null : String(filename);
+      if (name === null || name === "paseo.pid") {
+        scheduleWatchCheck();
+      }
+    });
+    watcher.on("error", switchToFallback);
+  } catch {
+    scheduleFallback();
+  }
+
+  return () => {
+    stopped = true;
+    if (debounceTimer) {
+      clearTimeout(debounceTimer);
+      debounceTimer = null;
+    }
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    if (watcher) {
+      try {
+        watcher.close();
+      } catch {
+        // ignore close errors
+      }
+      watcher = null;
+    }
+  };
 }
 
 export async function updatePidLock(

@@ -57,6 +57,9 @@ export function createPaseoMcpServer(
         // runtime, but the two entry points carry distinct type identities, so a
         // single narrowing cast is required at this boundary.
         inputSchema: tool.inputSchema as StandardSchemaWithJSON,
+        ...(tool.alwaysLoad !== undefined
+          ? { _meta: { "anthropic/alwaysLoad": tool.alwaysLoad } }
+          : {}),
       },
       async (args: unknown, context?: McpToolContext) =>
         toMcpToolResult(

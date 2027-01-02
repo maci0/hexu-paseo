@@ -165,7 +165,7 @@ describe("OMP session metrics", () => {
         ompReplyStep(reply()),
       ),
     ).toEqual([
-      { label: "Tokens", value: "50.0K ↑ · 4.0K ↓" },
+      { label: "Tokens", value: "50k ↑ · 4k ↓" },
       { label: "Cache (last reply)", value: "75%", tone: "ok" },
       { label: "Cost", value: "$2.50" },
       { label: "Tool calls", value: "12" },
@@ -217,7 +217,7 @@ describe("OMP metrics through the session", () => {
     expect(metric(metrics, "Model time")).toBe("4.0s");
     expect(metric(metrics, "Average TTFT")).toBe("0.5s");
     expect(metric(metrics, "Steps")).toBe("2");
-    expect(metric(metrics, "Tokens")).toBe("2.0K ↑ · 1.2K ↓");
+    expect(metric(metrics, "Tokens")).toBe("2k ↑ · 1.2k ↓");
     expect(metric(metrics, "Cost")).toBe("$0.024");
     expect(metrics?.some((entry) => entry.label === "Elapsed")).toBe(true);
 
@@ -225,7 +225,7 @@ describe("OMP metrics through the session", () => {
       .poll(() => lastEvent(events, "session_metrics_updated"))
       .toMatchObject({
         metrics: [
-          { label: "Tokens", value: "2.0K ↑ · 1.2K ↓" },
+          { label: "Tokens", value: "2k ↑ · 1.2k ↓" },
           { label: "Cache (last reply)", value: "75%", tone: "ok" },
           { label: "Cost", value: "$0.024" },
         ],
@@ -345,7 +345,7 @@ describe("OMP history metrics", () => {
     for await (const event of session.streamHistory()) events.push(event);
     expect(lastEvent(events, "session_metrics_updated")).toMatchObject({
       metrics: [
-        { label: "Tokens", value: "1.0K ↑ · 600 ↓" },
+        { label: "Tokens", value: "1k ↑ · 600 ↓" },
         { label: "Cache (last reply)", value: "75%", tone: "ok" },
         { label: "Cost", value: "$0.012" },
       ],

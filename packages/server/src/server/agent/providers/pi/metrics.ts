@@ -1,23 +1,13 @@
-import { isRecord } from "./record.js";
 import type { AgentMetric } from "../../agent-sdk-types.js";
 import {
-  type MeasuredStep,
-  ReplayedTurns,
-  sessionTotalsMetrics,
-  type TurnMessageReader,
-} from "../turn-metrics.js";
+  buildPiLikeSessionMetrics,
+  createPiLikeTurnReader,
+  extractReplyUsage,
+  nonEmptyLabel,
+  nonnegativeCount,
+} from "../pi-shared/metrics.js";
+import { type MeasuredStep, ReplayedTurns } from "../turn-metrics.js";
 import type { PiAgentMessage, PiSessionStats } from "./rpc-types.js";
-
-// Fields Pi records on a message that only metrics read. Each one falls back on its
-// own: a value of an unexpected shape should cost that metric, not the message.
-function nonnegativeCount(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-}
-function nonEmptyLabel(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-const UNFINISHED_STOP_REASONS = new Set(["toolUse", "error", "aborted"]);
 
 function modelName(raw: Record<string, unknown>): string | null {
   const model = nonEmptyLabel(raw.responseModel) ?? nonEmptyLabel(raw.model);
@@ -33,27 +23,7 @@ export function piReplyStep(
 ): MeasuredStep | null {
   if (message.role !== "assistant") return null;
   const raw = message as Record<string, unknown>;
-  let tokens: MeasuredStep["tokens"] = null;
-  let costUsd: number | null = null;
-  const rawUsage = raw.usage;
-  if (isRecord(rawUsage)) {
-    const input = nonnegativeCount(rawUsage.input);
-    const output = nonnegativeCount(rawUsage.output);
-    const cacheRead = nonnegativeCount(rawUsage.cacheRead);
-    const cacheWrite = nonnegativeCount(rawUsage.cacheWrite);
-    if (
-      input !== undefined &&
-      output !== undefined &&
-      cacheRead !== undefined &&
-      cacheWrite !== undefined
-    ) {
-      tokens = { input, output, cacheRead, cacheWrite };
-      const rawCost = rawUsage.cost;
-      if (isRecord(rawCost)) {
-        costUsd = nonnegativeCount(rawCost.total) ?? null;
-      }
-    }
-  }
+  const { tokens, costUsd } = extractReplyUsage(raw);
   const timestamp = nonnegativeCount(raw.timestamp);
   const durationMs = nonnegativeCount(raw.durationMs);
   return {
@@ -66,26 +36,8 @@ export function piReplyStep(
   };
 }
 
-function isFinalReply(message: PiAgentMessage): boolean {
-  if (message.role !== "assistant" || message.errorMessage) return false;
-  return !UNFINISHED_STOP_REASONS.has(message.stopReason ?? "");
-}
-
-const reader: TurnMessageReader<PiAgentMessage> = {
-  prompt: (message) =>
-    message.role === "user"
-      ? { startedAt: nonnegativeCount((message as Record<string, unknown>).timestamp) ?? null }
-      : null,
-  reply: (message) => {
-    const step = piReplyStep(message);
-    return step
-      ? {
-          step,
-          final: isFinalReply(message),
-          endedOnTools: message.role === "assistant" && message.stopReason === "toolUse",
-        }
-      : null;
-  },
+const reader = createPiLikeTurnReader<PiAgentMessage>({
+  replyStep: piReplyStep,
   // A tool result is stamped when the tool finished.
   toolRun: (message) => {
     if (message.role !== "toolResult") return undefined;
@@ -95,7 +47,7 @@ const reader: TurnMessageReader<PiAgentMessage> = {
     if (timestamp === undefined || durationMs === undefined || durationMs > timestamp) return null;
     return [timestamp - durationMs, timestamp];
   },
-};
+});
 
 export function piReplayedTurns(): ReplayedTurns<PiAgentMessage> {
   return new ReplayedTurns(reader);
@@ -105,16 +57,7 @@ export function piSessionMetrics(
   stats: PiSessionStats,
   lastReply: MeasuredStep | null,
 ): AgentMetric[] {
-  const metrics = sessionTotalsMetrics(
-    {
-      input: stats.tokens?.input ?? 0,
-      output: stats.tokens?.output ?? 0,
-      costUsd: stats.cost ?? null,
-    },
-    lastReply,
-  );
-  if (stats.toolCalls) metrics.push({ label: "Tool calls", value: String(stats.toolCalls) });
-  return metrics;
+  return buildPiLikeSessionMetrics(stats, lastReply);
 }
 
 const CONTENT_START_EVENTS = new Set(["text_start", "thinking_start", "toolcall_start"]);

@@ -1,5 +1,7 @@
 {
   "id": "linear",
+  "name": "Linear",
+  "description": "Search Linear issues from the composer and attach a stable issue snapshot to an agent.",
   "requirements": {
     "paseo": ">=0.8.0"
   }

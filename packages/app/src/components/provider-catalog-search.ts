@@ -1,18 +1,17 @@
 import { tokenizeQuery } from "@getpaseo/protocol/search/text-match";
+import {
+  TIER_EXACT,
+  TIER_SUBSEQUENCE,
+  buildTokenBoundaryChars,
+  isBetterFieldScore,
+  scoreTokenInField,
+  tokenFieldScore,
+} from "@/utils/token-field-score";
 
 export interface SearchableCatalogEntry {
   id: string;
   title: string;
 }
-
-const TIER_EXACT = 0;
-const TIER_WHOLE_WORD = 1;
-const TIER_PREFIX = 2;
-const TIER_WORD_START = 3;
-const TIER_SUBSTRING = 4;
-const TIER_SUBSEQUENCE = 5;
-
-const UNICODE_WHITESPACE = /\s/u;
 
 const compareTitleStrings = new Intl.Collator(undefined, { sensitivity: "base" }).compare;
 
@@ -39,118 +38,6 @@ function compareScoredEntries<T extends SearchableCatalogEntry>(
   return compareTitles(a.entry, b.entry);
 }
 
-function isWordBoundaryCode(code: number): boolean {
-  return !((code >= 97 && code <= 122) || (code >= 48 && code <= 57));
-}
-
-function isWhitespaceAt(text: string, index: number, code: number): boolean {
-  if (code < 128) {
-    return code === 32 || (code >= 9 && code <= 13);
-  }
-  return UNICODE_WHITESPACE.test(text[index]);
-}
-
-// Reusable scratch slots to avoid per-field MatchScore allocations during ranking.
-let matchTier = 0;
-let matchOffset = 0;
-let matchSpread = 0;
-
-function scoreSubstringInField(token: string, text: string, firstFound: number): boolean {
-  const textLen = text.length;
-  const tokenLen = token.length;
-  const maxPos = textLen - tokenLen;
-  let found = firstFound;
-  let bestTier = TIER_SUBSEQUENCE;
-  let bestOffset = -1;
-  while (found !== -1) {
-    const startsAtBoundary = found === 0 || isWordBoundaryCode(text.charCodeAt(found - 1));
-    const endPos = found + tokenLen;
-    if (startsAtBoundary && (endPos === textLen || isWordBoundaryCode(text.charCodeAt(endPos)))) {
-      matchTier = TIER_WHOLE_WORD;
-      matchOffset = found;
-      matchSpread = tokenLen;
-      return true;
-    }
-    let tier = TIER_SUBSTRING;
-    if (found === 0) tier = TIER_PREFIX;
-    else if (startsAtBoundary) tier = TIER_WORD_START;
-    if (tier < bestTier) {
-      bestTier = tier;
-      bestOffset = found;
-    }
-    if (found >= maxPos) break;
-    found = text.indexOf(token, found + 1);
-  }
-  matchTier = bestTier;
-  matchOffset = bestOffset;
-  matchSpread = tokenLen;
-  return true;
-}
-
-function scoreSubsequenceInField(
-  token: string,
-  firstChar: string,
-  lastChar: string,
-  text: string,
-): boolean {
-  const tokenLen = token.length;
-  if (tokenLen <= 1) return false;
-  let start = text.indexOf(firstChar, 0);
-  if (start === -1) return false;
-  const end = text.lastIndexOf(lastChar);
-  const latestStart = end - tokenLen + 1;
-  if (start > latestStart) return false;
-
-  while (start !== -1 && start <= latestStart) {
-    let queryIndex = 1;
-    let index = start + 1;
-    let targetCode = token.charCodeAt(1);
-    while (queryIndex < tokenLen && index <= end) {
-      const code = text.charCodeAt(index);
-      index += 1;
-      if (isWhitespaceAt(text, index - 1, code)) break;
-      if (code === targetCode) {
-        queryIndex += 1;
-        if (queryIndex < tokenLen) targetCode = token.charCodeAt(queryIndex);
-      }
-    }
-    if (queryIndex === tokenLen) {
-      matchTier = TIER_SUBSEQUENCE;
-      matchOffset = start;
-      matchSpread = index - start;
-      return true;
-    }
-    start = text.indexOf(firstChar, index);
-  }
-  return false;
-}
-
-function scoreTokenInField(
-  token: string,
-  firstChar: string,
-  lastChar: string,
-  text: string,
-): boolean {
-  const textLen = text.length;
-  const tokenLen = token.length;
-  if (textLen < tokenLen) return false;
-  if (textLen === tokenLen) {
-    if (text === token) {
-      matchTier = TIER_EXACT;
-      matchOffset = 0;
-      matchSpread = tokenLen;
-      return true;
-    }
-    return false;
-  }
-
-  const found = text.indexOf(token, 0);
-  if (found !== -1) {
-    return scoreSubstringInField(token, text, found);
-  }
-  return scoreSubsequenceInField(token, firstChar, lastChar, text);
-}
-
 function scoreCatalogEntry(
   entry: SearchableCatalogEntry,
   tokens: readonly string[],
@@ -175,29 +62,25 @@ function scoreCatalogEntry(
     let matched = false;
 
     if (scoreTokenInField(token, firstChar, lastChar, lowerTitle)) {
-      if (matchTier === TIER_EXACT) {
+      if (tokenFieldScore.tier === TIER_EXACT) {
         totalSpread += token.length;
         continue;
       }
-      bestTier = matchTier;
-      bestOffset = matchOffset;
-      bestSpread = matchSpread;
+      bestTier = tokenFieldScore.tier;
+      bestOffset = tokenFieldScore.offset;
+      bestSpread = tokenFieldScore.spread;
       matched = true;
     }
 
     if (lowerId === undefined) lowerId = entry.id.toLowerCase();
-    if (scoreTokenInField(token, firstChar, lastChar, lowerId)) {
-      if (
-        !matched ||
-        matchTier < bestTier ||
-        (matchTier === bestTier &&
-          (matchOffset < bestOffset || (matchOffset === bestOffset && matchSpread < bestSpread)))
-      ) {
-        bestTier = matchTier;
-        bestOffset = matchOffset;
-        bestSpread = matchSpread;
-        matched = true;
-      }
+    if (
+      scoreTokenInField(token, firstChar, lastChar, lowerId, bestTier >= TIER_SUBSEQUENCE) &&
+      isBetterFieldScore(matched, bestTier, bestOffset, bestSpread)
+    ) {
+      bestTier = tokenFieldScore.tier;
+      bestOffset = tokenFieldScore.offset;
+      bestSpread = tokenFieldScore.spread;
+      matched = true;
     }
 
     if (!matched) return false;
@@ -206,9 +89,9 @@ function scoreCatalogEntry(
     totalSpread += bestSpread;
   }
 
-  matchTier = totalTier;
-  matchOffset = totalOffset;
-  matchSpread = totalSpread;
+  tokenFieldScore.tier = totalTier;
+  tokenFieldScore.offset = totalOffset;
+  tokenFieldScore.spread = totalSpread;
   return true;
 }
 
@@ -230,13 +113,7 @@ export function rankProviderCatalog<T extends SearchableCatalogEntry>(
     return entries.length === 1 ? [entries[0]] : entries.slice().sort(compareTitles);
   }
 
-  const firstChars: string[] = [];
-  const lastChars: string[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    firstChars.push(token[0]);
-    lastChars.push(token[token.length - 1]);
-  }
+  const { firstChars, lastChars } = buildTokenBoundaryChars(tokens);
 
   const scored: ScoredEntry<T>[] = [];
   for (let i = 0; i < entries.length; i += 1) {
@@ -244,9 +121,9 @@ export function rankProviderCatalog<T extends SearchableCatalogEntry>(
     if (scoreCatalogEntry(entry, tokens, firstChars, lastChars)) {
       scored.push({
         entry,
-        tier: matchTier,
-        offset: matchOffset,
-        spread: matchSpread,
+        tier: tokenFieldScore.tier,
+        offset: tokenFieldScore.offset,
+        spread: tokenFieldScore.spread,
       });
     }
   }
