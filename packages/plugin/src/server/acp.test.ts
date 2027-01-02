@@ -14712,3 +14712,169 @@ lines.on("line", (line) => {
     }
   });
 });
+
+describe("runAcpProvider RPC timeouts and child exit liveness", () => {
+  it("times out hung session/load and hung session.configure without deadlocking", async () => {
+    const executable = await fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: message.params.protocolVersion,
+        agentCapabilities: { loadSession: true },
+      },
+    });
+  } else if (message.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        sessionId: "native-1",
+        configOptions: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            type: "select",
+            currentValue: "m1",
+            options: [
+              { value: "m1", name: "M1" },
+              { value: "m2", name: "M2" },
+            ],
+          },
+        ],
+      },
+    });
+  }
+  // Intentionally leave session/load and session/set_config_option unanswered.
+});
+`);
+
+    const registration = runAcpProvider({
+      id: "test-acp-timeout",
+      label: "Test ACP Timeout",
+      command: [process.execPath, executable],
+      acpOptions: {
+        sessionLoadTimeoutMs: 120,
+        controlRequestTimeoutMs: 120,
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      // 1. Hung session/load fails with a bounded timeout.
+      await connection.send({
+        ...openInput(),
+        requestId: "open-hang-load",
+        sessionId: "s-load",
+        persistence: { version: 1, data: { sessionId: "native-1" } },
+      });
+      const loadFailed = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "request.failed" }> =>
+          event.type === "request.failed" && event.requestId === "open-hang-load",
+      );
+      expect(loadFailed.error.message).toMatch(/session\/load timed out/i);
+
+      // 2. Open a fresh session, then hang session.configure (model switch).
+      await connection.send({
+        ...openInput(),
+        requestId: "open-ok",
+        sessionId: "s-ok",
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.requestId === "open-ok",
+      );
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "cfg-hang",
+        sessionId: "s-ok",
+        changes: { model: "m2" },
+      });
+      const cfgFailed = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "request.failed" }> =>
+          event.type === "request.failed" && event.requestId === "cfg-hang",
+      );
+      expect(cfgFailed.error.message).toMatch(/timed out/i);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("fails an active turn even if a grandchild keeps stdout open after the ACP child exits", async () => {
+    const executable = await fakeAcp(`
+const { spawn } = require("node:child_process");
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-grandchild" } });
+  } else if (message.method === "session/prompt") {
+    // Spawn a detached sleeper inheriting stdout, then exit immediately without replying.
+    const sleeper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], {
+      stdio: ["ignore", 1, "ignore"],
+      detached: true,
+    });
+    sleeper.unref();
+    process.exit(1);
+  }
+});
+`);
+
+    const registration = runAcpProvider({
+      id: "test-acp-grandchild",
+      label: "Test ACP Grandchild",
+      command: [process.execPath, executable],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["session.persistence", "prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({ ...openInput(), requestId: "open-gc", sessionId: "s-gc" });
+      await waitForEvent(
+        events,
+        (event) => event.type === "session.ready" && event.requestId === "open-gc",
+      );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s-gc",
+        prompt: {
+          clientMessageId: "m-gc",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "crash with grandchild" }] },
+        },
+      });
+      const failed = await waitForEvent(
+        events,
+        (event) =>
+          event.type === "session.runtime_failed" ||
+          (event.type === "turn.ended" && event.state === "failed"),
+      );
+      expect(failed).toBeDefined();
+    } finally {
+      await connection.close();
+    }
+  });
+});

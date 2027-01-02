@@ -77,11 +77,13 @@ const PANE = testPane({
   target: { kind: "new_tab" },
 });
 
+const launchSpy = vi.fn();
+
 const LAUNCHER_VALUE = {
   showChanges: true,
   showPullRequest: false,
   showBrowser: true,
-  launch: noop,
+  launch: launchSpy,
 };
 
 function NewTabKeyboardHarness({
@@ -197,14 +199,13 @@ describe("NewTabPanel spacing and plugin panel grouping", () => {
     expect(document.activeElement).toBe(first);
 
     const scan = vi.spyOn(panel, "querySelectorAll");
-    const click = vi.spyOn(first, "click");
+    launchSpy.mockClear();
     act(() => {
       first.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
       first.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
     expect(scan).not.toHaveBeenCalled();
-    expect(click).toHaveBeenCalledTimes(1);
-    click.mockRestore();
+    expect(launchSpy).toHaveBeenCalledTimes(1);
 
     act(() => {
       first.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));

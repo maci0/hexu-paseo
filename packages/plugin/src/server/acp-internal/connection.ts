@@ -3004,6 +3004,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
+      stillRunning: input.process === "interrupted",
       toolCallPresenter: (sessionId) => this.toolCallPresenter(sessionId),
       emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
@@ -3227,13 +3228,18 @@ class AcpRuntime {
   }
 
   private call<Value>(operation: Promise<Value>, signal?: AbortSignal): Promise<Value> {
+    if (this.processFailed) {
+      return Promise.reject(
+        new Error(this.processFailureMessage ?? "ACP process exited unexpectedly"),
+      );
+    }
     if (this.connection.signal.aborted) {
       return Promise.reject(this.transportClosedError("ACP transport is closed"));
     }
     const closed = this.connection.closed.then(() => {
       throw this.transportClosedError("ACP transport closed unexpectedly");
     });
-    const pending = Promise.race([operation, closed]);
+    const pending = Promise.race([operation, this.processExited, closed]);
     return signal ? withAbortSignal(pending, signal) : pending;
   }
 

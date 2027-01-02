@@ -3332,7 +3332,9 @@ class ClaudeAgentSession implements AgentSession {
     callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
     options?: { timelineOwner: true },
   ): () => void {
-    return this.subscribers.subscribe(callback, options);
+    const unsubscribe = this.subscribers.subscribe(callback, options);
+    for (const event of this.outputGate.release()) this.deliver(event);
+    return unsubscribe;
   }
 
   async stopBackgroundWork(id: string): Promise<void> {
@@ -4633,6 +4635,7 @@ class ClaudeAgentSession implements AgentSession {
       built = await this.buildOptions(launchMode, skipExternalMcp);
       pendingPaseoMcpServer = built.mcpPlan.paseoMcpServer;
       const queryFactory = this.queryFactory ?? (await loadClaudeQuery());
+      const preparedProcess = await this.processHost?.prepare();
       // Closure can finish while launch options are being prepared.
       if (this.closed) throw new Error("Claude session is closed");
       this.logger.debug({ options: summarizeClaudeOptionsForLog(built.options) }, "claude query");
@@ -4646,6 +4649,7 @@ class ClaudeAgentSession implements AgentSession {
         {
           ...this.sessionLaunch(),
           queryFactory,
+          preparedProcess,
           onChildProcess: (child) => {
             this.childProcess = child;
             child.once("error", () => this.handleRuntimeExit(child, null, null));
