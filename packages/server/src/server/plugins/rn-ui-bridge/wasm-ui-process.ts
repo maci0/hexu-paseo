@@ -12,6 +12,9 @@ export interface WasmUiReply {
   error?: string;
 }
 
+/** Passed to the process that runs the guest. */
+export const UI_GUEST_ARG = "--ui-wasm-guest";
+
 const MAX_MODULE_BYTES = 512 * 1024;
 const MAX_MESSAGE_BYTES = 512 * 1024;
 const MAX_MEMORY_PAGES = 256;
@@ -181,7 +184,9 @@ function createUiGuest(encoded: string) {
 }
 
 let guest: ReturnType<typeof createUiGuest> | undefined;
-if (typeof process.send === "function") {
+// The daemon imports this module for the ABI check and has its own parent channel: only serve when
+// this process was started as the guest.
+if (process.argv[2] === UI_GUEST_ARG && typeof process.send === "function") {
   process.on("message", (message: WasmUiRequest) => {
     try {
       if (message.module) guest = createUiGuest(message.module);
