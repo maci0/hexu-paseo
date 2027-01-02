@@ -467,10 +467,15 @@ class ProviderRuntime {
       cwd?: string;
       limit?: number;
     } = {},
+    signal?: AbortSignal,
   ): Promise<Extract<ProviderEvent, { type: "sessions" }>["sessions"]> {
+    signal?.throwIfAborted();
     const connection = await this.ensureConnectionForListing();
     if (!connection || !connection.capabilities.includes("session.list")) return [];
-    const event = await this.complete({ type: "sessions", requestId: randomUUID(), ...input });
+    const event = await this.complete(
+      { type: "sessions", requestId: randomUUID(), ...input },
+      signal,
+    );
     if (event.type !== "sessions")
       throw new Error("Provider returned an invalid sessions response");
     return event.sessions;
@@ -1548,11 +1553,10 @@ class PluginAgentClient implements AgentClient {
   async listImportableSessions(
     options: ListImportableSessionsOptions = {},
   ): Promise<ImportableProviderSession[]> {
-    const sessions = await this.runtime.listSessions({
-      query: options.query,
-      cwd: options.cwd,
-      limit: options.limit,
-    });
+    const sessions = await this.runtime.listSessions(
+      { query: options.query, cwd: options.cwd, limit: options.limit },
+      options.signal,
+    );
     return sessions.map((session) => ({
       providerHandleId: encodePersistence(session.persistence),
       cwd: session.cwd,
