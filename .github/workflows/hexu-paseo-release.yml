@@ -3,13 +3,13 @@ name: hexu-paseo release
 on:
   push:
     tags:
-      - 'hexu-paseo-v*'
+      - "hexu-paseo-v*"
   workflow_dispatch:
     inputs:
       hexu_ref:
         description: Branch, tag, or commit of hexuai/hexu used for native hexud builds
         type: string
-        default: 'main'
+        default: "main"
       build_native:
         description: Also build native Porffor hexud binaries using hexuai/hexu
         type: boolean
@@ -28,8 +28,8 @@ concurrency:
 
 env:
   ONNXRUNTIME_NODE_INSTALL: skip
-  NPM_CONFIG_AUDIT: 'false'
-  NPM_CONFIG_FUND: 'false'
+  NPM_CONFIG_AUDIT: "false"
+  NPM_CONFIG_FUND: "false"
 
 jobs:
   package-js:
@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '22'
+          node-version: "22"
           cache: ${{ runner.environment != 'self-hosted' && 'npm' || '' }}
       - name: Configure persistent local caches (self-hosted sortie)
         if: runner.environment == 'self-hosted'
@@ -173,7 +173,7 @@ jobs:
           fi
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: '24.22.3'
+          node-version: "24.22.3"
       - name: Check release tag version
         if: github.ref_type == 'tag'
         shell: bash
@@ -272,9 +272,9 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: |
           pkgs=()
           for pkg in libuv openssl@3 brotli zstd pkg-config; do

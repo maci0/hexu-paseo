@@ -549,9 +549,7 @@ export class RelayDurableObject {
       // Send current connection list so the daemon can attach existing connections.
       try {
         const syncMsg = { type: "sync" as const, connectionIds: this.listConnectedConnectionIds() };
-        server.send(
-          turbopaseo ? encodeTurbopaseoControlMessage(syncMsg) : JSON.stringify(syncMsg),
-        );
+        server.send(turbopaseo ? encodeTurbopaseoControlMessage(syncMsg) : JSON.stringify(syncMsg));
       } catch {
         // ignore
       }

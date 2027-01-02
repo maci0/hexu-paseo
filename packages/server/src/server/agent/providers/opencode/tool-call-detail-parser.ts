@@ -418,7 +418,10 @@ function deriveOpencodeGlobDetail(input: unknown, output: unknown): ToolCallDeta
     : undefined;
 }
 
-function deriveOpencodeWebSearchDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
+function deriveOpencodeWebSearchDetail(
+  input: unknown,
+  output: unknown,
+): ToolCallDetail | undefined {
   const parsedInput = input === null ? null : parseToolSearchInput(input);
   if (parsedInput !== undefined) {
     const detail = toOpencodeWebSearchDetail(parsedInput, output);

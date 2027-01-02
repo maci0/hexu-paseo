@@ -130,7 +130,9 @@ export class TerminalOutputRing {
     }
 
     this.baseOffset =
-      this.headIndex < this.chunks.length ? this.chunks[this.headIndex]!.startOffset : this.endOffset;
+      this.headIndex < this.chunks.length
+        ? this.chunks[this.headIndex]!.startOffset
+        : this.endOffset;
 
     return {
       epoch: this.epoch,

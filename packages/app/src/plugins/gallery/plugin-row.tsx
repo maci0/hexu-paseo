@@ -34,7 +34,12 @@ export function PluginTile({
   const onError = useCallback(() => setFailedIcon(icon), [icon]);
   if (source && icon !== failedIcon) {
     return (
-      <Image source={source} style={imageStyle} onError={onError} accessibilityIgnoresInvertColors />
+      <Image
+        source={source}
+        style={imageStyle}
+        onError={onError}
+        accessibilityIgnoresInvertColors
+      />
     );
   }
   return (

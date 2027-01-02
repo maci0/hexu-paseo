@@ -74,6 +74,19 @@ function useDragCursor(dragging: boolean, cursor: string) {
   }, [cursor, dragging]);
 }
 
+/** Dragging past the viewport edge can scroll the page sideways, so a held handle undoes that. */
+function useHorizontalScrollReset(dragging: boolean) {
+  useEffect(() => {
+    if (!isWeb || !dragging) return;
+    const reset = () => {
+      if (window.scrollX !== 0) window.scrollTo(0, window.scrollY);
+    };
+    reset();
+    window.addEventListener("scroll", reset, { passive: true });
+    return () => window.removeEventListener("scroll", reset);
+  }, [dragging]);
+}
+
 function PointerHandle({
   placement,
   pressed,
@@ -87,6 +100,7 @@ function PointerHandle({
   const axis = placement === "row-divider" ? "vertical" : "horizontal";
   const cursor = resolveResizeHandleCursor(axis);
   useDragCursor(pressed, cursor);
+  useHorizontalScrollReset(pressed);
   const hitAreaStyle = [
     styles.hitArea,
     hitAreaPosition(placement, offset, thickness),

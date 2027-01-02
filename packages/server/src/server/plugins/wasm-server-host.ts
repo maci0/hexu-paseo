@@ -263,18 +263,22 @@ export class WasmServerHost {
     await this.loopbackHttpController.reconcile();
   }
 
+  private registerManagerActions(manifest: PluginManifest, discoveryError: string | undefined) {
+    // A shared UI module may expose only the RPCs listed in managerActions.
+    if (manifest.wasm?.ui !== manifest.wasm?.server || !manifest.managerActions)
+      throw new Error(discoveryError);
+    const actions = z
+      .record(z.string(), z.object({ rpc: z.boolean().optional(), input: z.unknown() }))
+      .parse(manifest.managerActions);
+    for (const [name, action] of Object.entries(actions)) {
+      if (action.rpc) this.methods.set(method.parse(name), schema.parse(action.input));
+    }
+  }
+
   private register(manifest: PluginManifest, reply: WasmReply, store?: PluginSettingsStore) {
     const result = parseReply(reply);
     if ("error" in result) {
-      // A shared UI module may expose only the RPCs listed in managerActions.
-      if (manifest.wasm?.ui !== manifest.wasm?.server || !manifest.managerActions)
-        throw new Error(result.error);
-      const actions = z
-        .record(z.string(), z.object({ rpc: z.boolean().optional(), input: z.unknown() }))
-        .parse(manifest.managerActions);
-      for (const [name, action] of Object.entries(actions)) {
-        if (action.rpc) this.methods.set(method.parse(name), schema.parse(action.input));
-      }
+      this.registerManagerActions(manifest, result.error);
     } else {
       const { methods, tools, stringMap: map } = discovery.parse(result.output);
       for (const name of methods) {

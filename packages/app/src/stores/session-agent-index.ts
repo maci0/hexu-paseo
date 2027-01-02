@@ -86,6 +86,7 @@ export function updateSessionAgentIndex(input: {
   const parents = editBuckets(index.subagentsByParent);
   let ownershipChanged = false;
   let added = 0;
+  const reparentedTo = new Set<string>();
 
   for (const [agentId, agent] of next) {
     const old = previous.get(agentId);
@@ -94,8 +95,12 @@ export function updateSessionAgentIndex(input: {
     if (workspaces.move(agentId, old && workspaceKey(old), workspaceKey(agent), agent)) {
       ownershipChanged = true;
     }
-    parents.move(agentId, old && subagentKey(old, serverId), subagentKey(agent, serverId), agent);
+    const parent = subagentKey(agent, serverId);
+    if (parents.move(agentId, old && subagentKey(old, serverId), parent, agent) && old && parent) {
+      reparentedTo.add(parent);
+    }
   }
+  for (const parent of reparentedTo) parents.sortLike(parent, next);
 
   if (next.size - added < previous.size) {
     for (const [agentId, old] of previous) {
@@ -160,6 +165,13 @@ function editBuckets(source: AgentBuckets) {
       }
       if (to !== undefined) bucketFor(to).set(agentId, agent);
       return from !== to;
+    },
+    /** Restores the order of `agents`, which a moved agent would otherwise leave. */
+    sortLike(key: string, agents: ReadonlyMap<string, Agent>): void {
+      const bucket = bucketFor(key);
+      const sorted = [...agents].filter(([agentId]) => bucket.has(agentId));
+      bucket.clear();
+      for (const [agentId, agent] of sorted) bucket.set(agentId, agent);
     },
     result(): AgentBuckets {
       return buckets ?? source;

@@ -46,12 +46,7 @@ function buildMinimalUiWasm(options?: {
 }): Uint8Array {
   const header = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
   // Type 0: () -> i32, Type 1: (i32) -> i64, Type 2: () -> ()
-  const typeSection = section(1, [
-    3,
-    0x60, 0, 1, 0x7f,
-    0x60, 1, 0x7f, 1, 0x7e,
-    0x60, 0, 0,
-  ]);
+  const typeSection = section(1, [3, 0x60, 0, 1, 0x7f, 0x60, 1, 0x7f, 1, 0x7e, 0x60, 0, 0]);
   const importSection = options?.withImport
     ? section(2, [1, ...encodeString("env"), ...encodeString("host_fn"), 0x00, 2])
     : [];
@@ -63,9 +58,15 @@ function buildMinimalUiWasm(options?: {
   const fnOffset = options?.withImport ? 1 : 0;
   const exportSection = section(7, [
     3,
-    ...encodeString("memory"), 0x02, 0,
-    ...encodeString("hexu_input_v1"), 0x00, fnOffset,
-    ...encodeString("hexu_eval_v1"), 0x00, fnOffset + 1,
+    ...encodeString("memory"),
+    0x02,
+    0,
+    ...encodeString("hexu_input_v1"),
+    0x00,
+    fnOffset,
+    ...encodeString("hexu_eval_v1"),
+    0x00,
+    fnOffset + 1,
   ]);
   const startSection = options?.withStart ? section(8, [fnOffset + 2]) : [];
   const body0 = [0, 0x41, 0x00, 0x0b];
@@ -74,7 +75,7 @@ function buildMinimalUiWasm(options?: {
   const bodies = options?.withStart ? [body0, body1, body2] : [body0, body1];
   const codeSection = section(10, [
     bodies.length,
-    ...bodies.flatMap((b) => [...encodeUleb(b.length), ...b]),
+    ...bodies.flatMap((b) => encodeUleb(b.length).concat(b)),
   ]);
   return new Uint8Array([
     ...header,
@@ -356,9 +357,11 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
       },
       useState(initial: unknown) {
         const idx = stateIdx++;
-        if (states.length <= idx) states.push(typeof initial === "function" ? (initial as () => unknown)() : initial);
+        if (states.length <= idx)
+          states.push(typeof initial === "function" ? (initial as () => unknown)() : initial);
         const setState = (next: unknown) => {
-          states[idx] = typeof next === "function" ? (next as (prev: unknown) => unknown)(states[idx]) : next;
+          states[idx] =
+            typeof next === "function" ? (next as (prev: unknown) => unknown)(states[idx]) : next;
         };
         return [states[idx], setState];
       },
@@ -422,7 +425,13 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
                 { id: "fail", label: "Fail", count: 4, tone: "danger" },
               ],
               workerBars: [
-                { workerId: "w1", label: "Worker 1", elapsedMs: 12000, timeoutMs: 30000, tone: "accent" },
+                {
+                  workerId: "w1",
+                  label: "Worker 1",
+                  elapsedMs: 12000,
+                  timeoutMs: 30000,
+                  tone: "accent",
+                },
               ],
             },
             {
@@ -438,7 +447,9 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
             {
               type: "StreamFeed",
               title: "Worker Logs",
-              lines: [{ seq: 1, gutterTag: "w1", kind: "stdout", text: "Compiling...", repeatCount: 2 }],
+              lines: [
+                { seq: 1, gutterTag: "w1", kind: "stdout", text: "Compiling...", repeatCount: 2 },
+              ],
             },
             {
               type: "ChecklistTree",
@@ -447,7 +458,15 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
                 {
                   id: "g1",
                   title: "Environment",
-                  items: [{ id: "i1", label: "WASM verified", checked: true, status: "done", interactive: true }],
+                  items: [
+                    {
+                      id: "i1",
+                      label: "WASM verified",
+                      checked: true,
+                      status: "done",
+                      interactive: true,
+                    },
+                  ],
                 },
               ],
             },
@@ -459,7 +478,11 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
                   actionId: "abort",
                   label: "Force Abort",
                   tone: "danger",
-                  confirm: { promptLabel: "Abort all workers?", confirmLabel: "Yes, Abort", cancelLabel: "Cancel" },
+                  confirm: {
+                    promptLabel: "Abort all workers?",
+                    confirmLabel: "Yes, Abort",
+                    cancelLabel: "Cancel",
+                  },
                 },
               ],
             },
@@ -468,23 +491,46 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
               id: "runtime_cfg",
               title: "Runtime Controls",
               fields: [
-                { fieldId: "fail_fast", label: "Fail Fast", control: { kind: "toggle", value: true } },
-                { fieldId: "workers", label: "Workers", control: { kind: "slider", value: 4, min: 1, max: 16, step: 1 } },
-                { fieldId: "retries", label: "Retries", control: { kind: "number", value: 2, min: 0, max: 5, step: 1 } },
+                {
+                  fieldId: "fail_fast",
+                  label: "Fail Fast",
+                  control: { kind: "toggle", value: true },
+                },
+                {
+                  fieldId: "workers",
+                  label: "Workers",
+                  control: { kind: "slider", value: 4, min: 1, max: 16, step: 1 },
+                },
+                {
+                  fieldId: "retries",
+                  label: "Retries",
+                  control: { kind: "number", value: 2, min: 0, max: 5, step: 1 },
+                },
                 {
                   fieldId: "profile",
                   label: "Profile",
-                  control: { kind: "select", value: "fast", options: [{ value: "fast", label: "Fast" }] },
+                  control: {
+                    kind: "select",
+                    value: "fast",
+                    options: [{ value: "fast", label: "Fast" }],
+                  },
                 },
                 { fieldId: "branch", label: "Branch", control: { kind: "text", value: "main" } },
-                { fieldId: "token", label: "Token", control: { kind: "password", configured: true } },
+                {
+                  fieldId: "token",
+                  label: "Token",
+                  control: { kind: "password", configured: true },
+                },
               ],
             },
             {
               type: "CommandPreview",
               title: "Launch Command",
               program: "gauntlet",
-              args: [{ text: "run", redacted: false }, { text: "secret", redacted: true }],
+              args: [
+                { text: "run", redacted: false },
+                { text: "secret", redacted: true },
+              ],
               blockedReason: "Waiting on preflight",
               launchActions: [{ actionId: "launch", label: "Launch" }],
             },
@@ -511,8 +557,16 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
             },
             {
               type: "Split",
-              left: { type: "Callout", tone: "info", title: "Note", body: "Responsive mobile stack" },
-              right: { type: "KeyValueGrid", entries: [{ key: "Host", value: "127.0.0.1", mono: true }] },
+              left: {
+                type: "Callout",
+                tone: "info",
+                title: "Note",
+                body: "Responsive mobile stack",
+              },
+              right: {
+                type: "KeyValueGrid",
+                entries: [{ key: "Host", value: "127.0.0.1", mono: true }],
+              },
             },
             {
               type: "Tabs",
@@ -524,20 +578,66 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
                   content: {
                     type: "v_stack",
                     children: [
-                      { type: "LinePlot", title: "Loss", series: [{ id: "s1", label: "Train", points: [{ x: 1, y: 1.5 }, { x: 2, y: 0.9 }] }] },
-                      { type: "ScatterPlot", title: "Pareto", series: [{ id: "p1", label: "Runs", points: [{ x: 10, y: 0.95 }] }] },
-                      { type: "BarChart", title: "Errors", categories: ["Timeout", "Conflict"], series: [{ id: "b1", label: "Count", values: [3, 1] }] },
-                      { type: "Histogram", title: "Latency", samples: [10, 20, 30, 45, 80, 120], quantileMarkers: [50, 95] },
-                      { type: "Heatmap", title: "Matrix", rowLabels: ["R1"], colLabels: ["C1", "C2"], values: [0.2, 0.9], showCellValues: true },
+                      {
+                        type: "LinePlot",
+                        title: "Loss",
+                        series: [
+                          {
+                            id: "s1",
+                            label: "Train",
+                            points: [
+                              { x: 1, y: 1.5 },
+                              { x: 2, y: 0.9 },
+                            ],
+                          },
+                        ],
+                      },
+                      {
+                        type: "ScatterPlot",
+                        title: "Pareto",
+                        series: [{ id: "p1", label: "Runs", points: [{ x: 10, y: 0.95 }] }],
+                      },
+                      {
+                        type: "BarChart",
+                        title: "Errors",
+                        categories: ["Timeout", "Conflict"],
+                        series: [{ id: "b1", label: "Count", values: [3, 1] }],
+                      },
+                      {
+                        type: "Histogram",
+                        title: "Latency",
+                        samples: [10, 20, 30, 45, 80, 120],
+                        quantileMarkers: [50, 95],
+                      },
+                      {
+                        type: "Heatmap",
+                        title: "Matrix",
+                        rowLabels: ["R1"],
+                        colLabels: ["C1", "C2"],
+                        values: [0.2, 0.9],
+                        showCellValues: true,
+                      },
                       { type: "Sparkline", values: [1, 3, 2, 5], latestLabel: "5ms" },
                     ],
                   },
                 },
               ],
             },
-            { type: "DataTable", title: "Timings", filterable: true, columns: [{ id: "name", label: "Name" }], rows: [{ id: "1", cells: [{ kind: "text", text: "case-1" }] }] },
+            {
+              type: "DataTable",
+              title: "Timings",
+              filterable: true,
+              columns: [{ id: "name", label: "Name" }],
+              rows: [{ id: "1", cells: [{ kind: "text", text: "case-1" }] }],
+            },
             { type: "Stepper", steps: [{ id: "s1", label: "Init", status: "done" }] },
-            { type: "DiffStrip", path: "src/app.ts", addedLines: 2, removedLines: 1, lines: [{ kind: 1, text: "added" }] },
+            {
+              type: "DiffStrip",
+              path: "src/app.ts",
+              addedLines: 2,
+              removedLines: 1,
+              lines: [{ kind: 1, text: "added" }],
+            },
             { type: "unknown_future_node_v2" },
           ],
         },
@@ -570,9 +670,9 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
       throw new Error(`Unexpected module requested by synthesized bundle: ${name}`);
     };
 
-    const factory = new Function(`return ${bundle}`)() as (
-      req: (name: string) => unknown,
-    ) => { default: (plugin: unknown) => () => void };
+    const factory = new Function(`return ${bundle}`)() as (req: (name: string) => unknown) => {
+      default: (plugin: unknown) => () => void;
+    };
     const exported = factory(mockRequire);
     expect(typeof exported.default).toBe("function");
 
@@ -638,11 +738,11 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
     expect(renderedText).toContain("••• •••");
     expect(renderedText).toContain("s remaining");
     expect(renderedText).toContain("Unsupported element: unknown_future_node_v2");
-    expect(renderedText).toContain("flexDirection\":\"column\"");
+    expect(renderedText).toContain('flexDirection":"column"');
     expect(renderedText).toContain("n=6 | p50=");
 
     // Trigger 2-step ActionBar confirm: first press arms, second press confirms.
-    const findPressable = (node: unknown, label: string): ((() => void) | null) => {
+    const findPressable = (node: unknown, label: string): (() => void) | null => {
       if (!node || typeof node !== "object") return null;
       if (Array.isArray(node)) {
         for (const item of node) {
@@ -651,8 +751,16 @@ describe("rn-ui-bridge generic React Native client bundle synthesis", () => {
         }
         return null;
       }
-      const rec = node as { type?: unknown; props?: { onPress?: () => void }; children?: unknown[] };
-      if (rec.type === "Pressable" && JSON.stringify(rec.children).includes(label) && typeof rec.props?.onPress === "function") {
+      const rec = node as {
+        type?: unknown;
+        props?: { onPress?: () => void };
+        children?: unknown[];
+      };
+      if (
+        rec.type === "Pressable" &&
+        JSON.stringify(rec.children).includes(label) &&
+        typeof rec.props?.onPress === "function"
+      ) {
         return rec.props.onPress;
       }
       if (Array.isArray(rec.children)) {

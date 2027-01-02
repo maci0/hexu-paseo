@@ -7103,15 +7103,21 @@ it("steers one turn twice without cancelling its running tool", async () => {
         timeout: 3_000,
       })
       .toMatchObject({ turnId: "acp:m1", state: "completed" });
-    expect(events.some((e) => e.type === "timeline.item" && e.item.type === "assistant_message" && e.item.text.includes("cancels=0"))).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "timeline.item" &&
+          e.item.type === "assistant_message" &&
+          e.item.text.includes("cancels=0"),
+      ),
+    ).toBe(true);
     expect(events.some((e) => e.type === "session.turn" && e.state === "canceled")).toBe(false);
   } finally {
     await connection.close();
   }
 });
 
-it("maps run_workflow tool calls with bot icon and workflow metadata", async () => {
-  const { mapToolCall } = await import("./tool-calls.js");
+it("maps run_workflow tool calls with bot icon and workflow metadata", () => {
   const mapped = mapToolCall(
     {
       id: "call-wf-1",
@@ -7255,7 +7261,7 @@ describe("antigravity queuedMessages setting", () => {
       launch: {
         command: process.execPath,
         args: [scriptPath, "acp"],
-        env: { ...(resolved.env ?? {}) },
+        env: { ...resolved.env },
       },
       versions: [1],
       capabilities: ["prompt.message", "prompt.steer"],
@@ -7265,11 +7271,7 @@ describe("antigravity queuedMessages setting", () => {
         argv: string[];
         hasInternalEnv: boolean;
       };
-      expect(captured.argv).toEqual([
-        "--settings",
-        '{"queuedMessages":"send-immediately"}',
-        "acp",
-      ]);
+      expect(captured.argv).toEqual(["--settings", '{"queuedMessages":"send-immediately"}', "acp"]);
       expect(captured.hasInternalEnv).toBe(false);
     } finally {
       await immediateConnection.close();

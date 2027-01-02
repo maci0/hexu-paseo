@@ -310,7 +310,9 @@ it("applies minWidth non-destructively across tab switches and clamps live resiz
       window.scrollTo(80, 0);
       expect(window.scrollX).toBe(80);
       await expect.poll(() => window.scrollX).toBe(0);
-      await mouse("mouseMoved", secondX - 80, startY);
+      for (const distance of [20, 40, 60, 80]) {
+        await mouse("mouseMoved", secondX - distance, startY);
+      }
     } finally {
       await mouse("mouseReleased", secondX - 80, startY);
       overflow.remove();

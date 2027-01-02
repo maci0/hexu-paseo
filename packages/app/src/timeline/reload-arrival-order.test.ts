@@ -157,7 +157,9 @@ class Device {
       storage: {
         readTimeline: async () => this.saved,
         readTimelineSync: () => this.saved ?? null,
-        commitTimeline: (_serverId, _agentId, timeline) => (this.saved = timeline),
+        commitTimeline: (_serverId, _agentId, { liveHead, ...timeline }) => {
+          this.saved = { ...timeline, items: [...timeline.items, ...(liveHead ?? [])] };
+        },
       },
       canCheckFreshness: () => true,
       fetchPage: (_agentId, request, options) => read(request, options),

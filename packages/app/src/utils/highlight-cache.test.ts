@@ -1,7 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   createHighlightEngineLoader,
-  ensureHighlightEngineLoaded,
   highlightEngineLoader,
   highlightToKeyedLines,
   MAX_HIGHLIGHT_CHARS,

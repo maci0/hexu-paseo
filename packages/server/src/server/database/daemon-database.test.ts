@@ -896,7 +896,7 @@ it("keeps flushed commits through a power cut and refuses to flush inside a tran
 });
 
 describe("compact", () => {
-  it("checkpoints and truncates the WAL and incrementally reclaims free pages", () => {
+  it("checkpoints and truncates the WAL and incrementally reclaims free pages", async () => {
     const database = open([notes]);
     const bigPayload = "x".repeat(64 * 1024);
     database.write((sql) => {
@@ -908,7 +908,7 @@ describe("compact", () => {
       sql.run("DELETE FROM notes_items WHERE id > 1");
     });
 
-    const result = database.compact!();
+    const result = await database.compact!();
     expect(result.mode).toBe("checkpoint");
     expect(result.walTruncated).toBe(true);
     expect(result.walBusy).toBe(false);
@@ -918,7 +918,7 @@ describe("compact", () => {
     expect(count(database, "notes_items")).toBe(1);
   });
 
-  it("runs full VACUUM when requested and preserves live rows", () => {
+  it("runs full VACUUM when requested and preserves live rows", async () => {
     const database = open([notes]);
     const bigPayload = "y".repeat(64 * 1024);
     database.write((sql) => {
@@ -930,7 +930,7 @@ describe("compact", () => {
       sql.run("DELETE FROM notes_items WHERE id > 2");
     });
 
-    const result = database.compact!({ mode: "vacuum" });
+    const result = await database.compact!({ mode: "vacuum" });
     expect(result.mode).toBe("vacuum");
     expect(result.walTruncated).toBe(true);
     expect(result.walBusy).toBe(false);
@@ -942,7 +942,8 @@ describe("compact", () => {
 
   it("refuses to compact inside a transaction or after close", () => {
     const database = open([notes]);
-    expect(() => database.write(() => database.compact!())).toThrow("inside a transaction");
+    const compact = () => database.compact!();
+    expect(() => database.write(compact)).toThrow("inside a transaction");
     database.close();
     expect(() => database.compact!()).toThrow(DatabaseClosedError);
   });

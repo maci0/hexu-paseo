@@ -110,9 +110,7 @@ export function compileEventPattern(pattern: string): CompiledEventPattern {
     }
 
     if (!NORMAL_SEGMENT_RE.test(seg)) {
-      throw new InvalidEventPatternError(
-        `Invalid segment "${seg}" in event pattern "${pattern}"`,
-      );
+      throw new InvalidEventPatternError(`Invalid segment "${seg}" in event pattern "${pattern}"`);
     }
     segments.push(seg);
   }

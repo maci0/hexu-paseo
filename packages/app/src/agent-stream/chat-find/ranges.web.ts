@@ -149,6 +149,20 @@ function advanceZeroLengthIndex(pattern: RegExp, text: string, totalLength: numb
   return true;
 }
 
+function createMatchRange(
+  start: Text | HTMLBRElement,
+  startOffset: number,
+  end: Text | HTMLBRElement,
+  endOffset: number,
+): Range {
+  const range = document.createRange();
+  if (start instanceof Text) range.setStart(start, startOffset);
+  else range.setStartBefore(start);
+  if (end instanceof Text) range.setEnd(end, endOffset);
+  else range.setEndAfter(end);
+  return range;
+}
+
 function collectGroupMatches(
   texts: (Text | HTMLBRElement)[],
   pattern: RegExp,
@@ -191,14 +205,14 @@ function collectGroupMatches(
 
     const startBase = startIdx === 0 ? 0 : ends[startIdx - 1]!;
     const endBase = endIdx === 0 ? 0 : ends[endIdx - 1]!;
-    const range = document.createRange();
-    const start = nodes[startIdx]!;
-    const end = nodes[endIdx]!;
-    if (start instanceof Text) range.setStart(start, matchStart - startBase);
-    else range.setStartBefore(start);
-    if (end instanceof Text) range.setEnd(end, endOffset - endBase);
-    else range.setEndAfter(end);
-    ranges.push(range);
+    ranges.push(
+      createMatchRange(
+        nodes[startIdx]!,
+        matchStart - startBase,
+        nodes[endIdx]!,
+        endOffset - endBase,
+      ),
+    );
   }
 }
 

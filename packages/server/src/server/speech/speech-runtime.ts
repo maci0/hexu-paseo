@@ -322,9 +322,7 @@ export interface SpeechService {
   ready: Promise<void>;
 }
 
-function isOpenAiEndpointUsable(
-  site: { apiKey?: string; baseUrl?: string } | undefined,
-): boolean {
+function isOpenAiEndpointUsable(site: { apiKey?: string; baseUrl?: string } | undefined): boolean {
   if (!site) {
     return false;
   }

@@ -1,4 +1,8 @@
-import type { AgentFileExplorerState, ExplorerDirectory, ExplorerEntry } from "@/stores/session-store";
+import type {
+  AgentFileExplorerState,
+  ExplorerDirectory,
+  ExplorerEntry,
+} from "@/stores/session-store";
 import type { WorkspaceExplorerCache } from "./workspace-cache";
 
 export const DIRECTORY_LISTING_INVALIDATED = Symbol("directory-listing-invalidated");

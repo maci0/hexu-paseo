@@ -5345,7 +5345,7 @@ describe("countUntrackedFileLines and countUntrackedAdditions", () => {
         expect(await countUntrackedFileLines(filePath, pooled), name).toBe(expected);
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTempDirSync(dir);
     }
   });
 
@@ -5370,7 +5370,7 @@ describe("countUntrackedFileLines and countUntrackedAdditions", () => {
 
       expect(await countUntrackedFileLines(join(dir, "does-not-exist.txt"))).toBe(0);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTempDirSync(dir);
     }
   });
 
@@ -5411,7 +5411,7 @@ describe("countUntrackedFileLines and countUntrackedAdditions", () => {
       });
       expect(total).toEqual({ additions: 2000 + 2001 + 1024 + 1024 + 1500, complete: true });
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTempDirSync(dir);
     }
   });
 });

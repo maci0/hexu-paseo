@@ -538,6 +538,11 @@ export function compareWorkspaceAge(
   return left.workspaceId.localeCompare(right.workspaceId);
 }
 
+function compareWorkspaceIds(left: string, right: string): number {
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
+}
+
 function createdTime(createdAt: string): number {
   const time = Date.parse(createdAt);
   return Number.isNaN(time) ? Infinity : time;
@@ -1232,11 +1237,7 @@ export class FileBackedWorkspaceRegistry
         if (left.archivedAt !== right.archivedAt) {
           return left.archivedAt < right.archivedAt ? 1 : -1;
         }
-        return left.workspaceId < right.workspaceId
-          ? -1
-          : left.workspaceId > right.workspaceId
-            ? 1
-            : 0;
+        return compareWorkspaceIds(left.workspaceId, right.workspaceId);
       });
     const filtered = query.before
       ? archived.filter(
@@ -1316,7 +1317,7 @@ export class FileBackedWorkspaceRegistry
         return true;
       })
       .map((record) => record.workspaceId)
-      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+      .sort(compareWorkspaceIds);
   }
 
   peekNearDirectories(directories: readonly string[]): PersistedWorkspaceRecord[] | undefined {

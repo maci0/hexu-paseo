@@ -29,37 +29,37 @@ Missing models for enabled features download automatically at daemon startup int
 
 ### Local STT models and language support
 
-| Model ID                                    | Runtime          | Download | Languages                                          |
-| ------------------------------------------- | ---------------- | -------- | -------------------------------------------------- |
-| `parakeet-tdt-0.6b-v2-int8`                 | `sherpa-onnx`    | 482 MB   | English only (default)                             |
-| `parakeet-tdt-110m-en-int8`                 | `sherpa-onnx`    | 108 MB   | English only                                       |
-| `parakeet-tdt-0.6b-v3-int8`                 | `sherpa-onnx`    | 488 MB   | 25 European languages, automatic detection         |
-| `whisper-tiny-en`                           | `sherpa-onnx`    | 118 MB   | English only                                       |
-| `whisper-base`                              | `sherpa-onnx`    | 208 MB   | 99 languages, automatic detection                  |
-| `whisper-turbo`                             | `sherpa-onnx`    | 564 MB   | 99 languages + Cantonese, automatic detection      |
-| `sense-voice-int8`                          | `sherpa-onnx`    | 166 MB   | Chinese, Cantonese, English, Japanese, Korean      |
-| `dolphin-base-int8`                         | `sherpa-onnx`    | 81 MB    | 40 Asian and Middle Eastern languages              |
-| `giga-am-v3-ru`                             | `sherpa-onnx`    | 170 MB   | Russian                                            |
-| `parakeet-tdt-ctc-0.6b-ja-int8`             | `sherpa-onnx`    | 489 MB   | Japanese                                           |
-| `nemotron-3.5-asr-streaming-0.6b-560ms-int8`| `sherpa-onnx`    | 475 MB   | 40 locales (streaming), automatic detection        |
-| `moonshine-base-en-v2-int8`                 | `sherpa-onnx`    | 111 MB   | English only                                       |
-| `gguf-parakeet-tdt-0.6b-v2-q8`              | `transcribe-cpp` | 730 MB   | English only (GPU/CPU)                             |
-| `gguf-parakeet-tdt-0.6b-v3-q8`              | `transcribe-cpp` | 740 MB   | 25 European languages, automatic detection (GPU/CPU)|
-| `gguf-cohere-transcribe-2.0-nano-q8`        | `transcribe-cpp` | 528 MB   | 14 languages incl. CJK, automatic detection (GPU/CPU)|
-| `gguf-moonshine-streaming-medium-q8`        | `transcribe-cpp` | 296 MB   | English only, low-latency streaming (GPU/CPU)      |
-| `gguf-nemotron-3.5-asr-streaming-0.6b-q8`   | `transcribe-cpp` | 751 MB   | 40 locales (streaming), automatic detection (GPU/CPU)|
+| Model ID                                     | Runtime          | Download | Languages                                             |
+| -------------------------------------------- | ---------------- | -------- | ----------------------------------------------------- |
+| `parakeet-tdt-0.6b-v2-int8`                  | `sherpa-onnx`    | 482 MB   | English only (default)                                |
+| `parakeet-tdt-110m-en-int8`                  | `sherpa-onnx`    | 108 MB   | English only                                          |
+| `parakeet-tdt-0.6b-v3-int8`                  | `sherpa-onnx`    | 488 MB   | 25 European languages, automatic detection            |
+| `whisper-tiny-en`                            | `sherpa-onnx`    | 118 MB   | English only                                          |
+| `whisper-base`                               | `sherpa-onnx`    | 208 MB   | 99 languages, automatic detection                     |
+| `whisper-turbo`                              | `sherpa-onnx`    | 564 MB   | 99 languages + Cantonese, automatic detection         |
+| `sense-voice-int8`                           | `sherpa-onnx`    | 166 MB   | Chinese, Cantonese, English, Japanese, Korean         |
+| `dolphin-base-int8`                          | `sherpa-onnx`    | 81 MB    | 40 Asian and Middle Eastern languages                 |
+| `giga-am-v3-ru`                              | `sherpa-onnx`    | 170 MB   | Russian                                               |
+| `parakeet-tdt-ctc-0.6b-ja-int8`              | `sherpa-onnx`    | 489 MB   | Japanese                                              |
+| `nemotron-3.5-asr-streaming-0.6b-560ms-int8` | `sherpa-onnx`    | 475 MB   | 40 locales (streaming), automatic detection           |
+| `moonshine-base-en-v2-int8`                  | `sherpa-onnx`    | 111 MB   | English only                                          |
+| `gguf-parakeet-tdt-0.6b-v2-q8`               | `transcribe-cpp` | 730 MB   | English only (GPU/CPU)                                |
+| `gguf-parakeet-tdt-0.6b-v3-q8`               | `transcribe-cpp` | 740 MB   | 25 European languages, automatic detection (GPU/CPU)  |
+| `gguf-cohere-transcribe-2.0-nano-q8`         | `transcribe-cpp` | 528 MB   | 14 languages incl. CJK, automatic detection (GPU/CPU) |
+| `gguf-moonshine-streaming-medium-q8`         | `transcribe-cpp` | 296 MB   | English only, low-latency streaming (GPU/CPU)         |
+| `gguf-nemotron-3.5-asr-streaming-0.6b-q8`    | `transcribe-cpp` | 751 MB   | 40 locales (streaming), automatic detection (GPU/CPU) |
 
 ### Recommended setups
 
 These presets are available for one-click selection in **Settings → Voice**:
 
-| Scenario                             | Model ID                                  | Device | Notes                                                                |
-| ------------------------------------ | ----------------------------------------- | ------ | -------------------------------------------------------------------- |
-| **Best overall (GPU)**               | `gguf-cohere-transcribe-2.0-nano-q8`      | `gpu`  | 14 languages (incl. CJK), 0% WER in heavy noise, ~225x RT on GPU     |
-| **Fastest English (GPU)**            | `gguf-parakeet-tdt-0.6b-v2-q8`            | `gpu`  | English, 0% WER down to -5 dB SNR, ~245x RT, lowest host RAM         |
-| **Best English (CPU only)**          | `parakeet-tdt-0.6b-v2-int8`               | `cpu`  | 0% WER in noise, ~11–14x RT on CPU without a GPU                     |
-| **Fastest lightweight (CPU)**        | `gguf-moonshine-streaming-medium-q8`      | `cpu`  | 296 MB download, ~31 ms cold start, ~18x RT on CPU                   |
-| **European multilingual (CPU)**      | `parakeet-tdt-0.6b-v3-int8`               | `cpu`  | 25 European languages with auto-detect, ~18x RT on CPU               |
+| Scenario                                | Model ID                                  | Device | Notes                                                                    |
+| --------------------------------------- | ----------------------------------------- | ------ | ------------------------------------------------------------------------ |
+| **Best overall (GPU)**                  | `gguf-cohere-transcribe-2.0-nano-q8`      | `gpu`  | 14 languages (incl. CJK), 0% WER in heavy noise, ~225x RT on GPU         |
+| **Fastest English (GPU)**               | `gguf-parakeet-tdt-0.6b-v2-q8`            | `gpu`  | English, 0% WER down to -5 dB SNR, ~245x RT, lowest host RAM             |
+| **Best English (CPU only)**             | `parakeet-tdt-0.6b-v2-int8`               | `cpu`  | 0% WER in noise, ~11–14x RT on CPU without a GPU                         |
+| **Fastest lightweight (CPU)**           | `gguf-moonshine-streaming-medium-q8`      | `cpu`  | 296 MB download, ~31 ms cold start, ~18x RT on CPU                       |
+| **European multilingual (CPU)**         | `parakeet-tdt-0.6b-v3-int8`               | `cpu`  | 25 European languages with auto-detect, ~18x RT on CPU                   |
 | **Multilingual streaming (40 locales)** | `gguf-nemotron-3.5-asr-streaming-0.6b-q8` | `auto` | 40 locales, 5.5x faster than ONNX on CPU, GPU-accelerated when available |
 
 ### Compute device and language

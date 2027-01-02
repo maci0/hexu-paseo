@@ -906,12 +906,12 @@ describe("KeybindingRegistry indexed dispatch & edge cases", () => {
   it("dispatches Digit wildcards for Digit1-9, Numpad1-9, and key-only digits, excluding Digit0", () => {
     const { registry, actions, press } = createHarness();
     const received: Array<number | undefined> = [];
-    actions.registerHandler("paseo/tab.select", (invocation) => {
+    actions.registerHandler("paseo.tab.select", (invocation) => {
       received.push(invocation.index);
     });
     registry.registerBinding({
       id: "tab-digit",
-      actionId: "paseo/tab.select",
+      actionId: "paseo.tab.select",
       combo: "Mod+Digit",
     });
 
@@ -928,28 +928,28 @@ describe("KeybindingRegistry indexed dispatch & edge cases", () => {
     const { registry, actions, press } = createHarness();
     const calls: string[] = [];
     for (const id of [
-      "paseo/paste",
-      "paseo/dot",
-      "paseo/bold",
-      "paseo/alt-t",
-      "paseo/space",
-      "paseo/enter",
-      "paseo/no-repeat",
-      "paseo/repeat-fallback",
+      "paseo.paste",
+      "paseo.dot",
+      "paseo.bold",
+      "paseo.alt-t",
+      "paseo.space",
+      "paseo.enter",
+      "paseo.no-repeat",
+      "paseo.repeat-fallback",
     ]) {
       actions.registerHandler(id, () => {
         calls.push(id);
       });
     }
     registry.registerBindings([
-      { id: "paste", actionId: "paseo/paste", combo: "Cmd+V" },
-      { id: "dot", actionId: "paseo/dot", combo: "Cmd+." },
-      { id: "bold", actionId: "paseo/bold", combo: "Cmd+B" },
-      { id: "alt-t", actionId: "paseo/alt-t", combo: "Alt+T" },
-      { id: "space", actionId: "paseo/space", combo: "Cmd+Space" },
-      { id: "enter", actionId: "paseo/enter", combo: "Cmd+Enter" },
-      { id: "no-repeat", actionId: "paseo/no-repeat", combo: "Cmd+R", repeat: false },
-      { id: "repeat-fallback", actionId: "paseo/repeat-fallback", combo: "Cmd+R" },
+      { id: "paste", actionId: "paseo.paste", combo: "Cmd+V" },
+      { id: "dot", actionId: "paseo.dot", combo: "Cmd+." },
+      { id: "bold", actionId: "paseo.bold", combo: "Cmd+B" },
+      { id: "alt-t", actionId: "paseo.alt-t", combo: "Alt+T" },
+      { id: "space", actionId: "paseo.space", combo: "Cmd+Space" },
+      { id: "enter", actionId: "paseo.enter", combo: "Cmd+Enter" },
+      { id: "no-repeat", actionId: "paseo.no-repeat", combo: "Cmd+R", repeat: false },
+      { id: "repeat-fallback", actionId: "paseo.repeat-fallback", combo: "Cmd+R" },
     ]);
 
     // Dvorak: logical 'v' on physical Period triggers Cmd+V, not Cmd+.
@@ -962,7 +962,8 @@ describe("KeybindingRegistry indexed dispatch & edge cases", () => {
     // Space & Enter codeFallback
     expect(press({ key: " ", code: "Space", metaKey: true }).binding?.id).toBe("space");
     expect(press({ key: "Enter", code: "Enter", metaKey: true }).binding?.id).toBe("enter");
-    expect(press({ key: "Enter", code: "", metaKey: true }).handled).toBe(false);
+    // The logical key is enough when the event carries no physical code
+    expect(press({ key: "Enter", code: "", metaKey: true }).binding?.id).toBe("enter");
     // repeat: false skips repeated events and falls through
     expect(press({ key: "r", code: "KeyR", metaKey: true, repeat: false }).binding?.id).toBe(
       "no-repeat",
@@ -971,14 +972,15 @@ describe("KeybindingRegistry indexed dispatch & edge cases", () => {
       "repeat-fallback",
     );
     expect(calls).toEqual([
-      "paseo/paste",
-      "paseo/bold",
-      "paseo/alt-t",
-      "paseo/alt-t",
-      "paseo/space",
-      "paseo/enter",
-      "paseo/no-repeat",
-      "paseo/repeat-fallback",
+      "paseo.paste",
+      "paseo.bold",
+      "paseo.alt-t",
+      "paseo.alt-t",
+      "paseo.space",
+      "paseo.enter",
+      "paseo.enter",
+      "paseo.no-repeat",
+      "paseo.repeat-fallback",
     ]);
     registry.dispose();
   });
@@ -1074,8 +1076,8 @@ describe("KeybindingRegistry indexed dispatch & edge cases", () => {
         combo: "Cmd+E",
         when: { scope: "scope-5" },
       },
-      { id: "global-1", actionId: "paseo/global-1", combo: "Cmd+E" },
-      { id: "global-2", actionId: "paseo/global-2", combo: "Cmd+E" },
+      { id: "global-1", actionId: "paseo.global-1", combo: "Cmd+E" },
+      { id: "global-2", actionId: "paseo.global-2", combo: "Cmd+E" },
     );
     registry.registerBindings(inputs);
 
@@ -1104,50 +1106,50 @@ describe("KeybindingRegistry indexed dispatch & edge cases", () => {
 
   it("re-indexes dispatch, conflicts, and display keys cleanly across add, remove, and overrides", () => {
     const { registry, runnable, press } = createHarness();
-    runnable("paseo/a");
-    runnable("paseo/b");
+    runnable("paseo.a");
+    runnable("paseo.b");
     const macDesktop = { isMac: true, usesDesktopBindings: true };
     const macWeb = { isMac: true, usesDesktopBindings: false };
 
     const unregA = registry.registerBinding({
       id: "a",
-      actionId: "paseo/a",
+      actionId: "paseo.a",
       combo: "Cmd+U",
       when: { desktop: true },
     });
     const unregB = registry.registerBinding({
       id: "b",
-      actionId: "paseo/b",
+      actionId: "paseo.b",
       combo: "Cmd+I",
     });
 
     // Warm all three indexes
     expect(press({ key: "u", code: "KeyU", metaKey: true }).binding?.id).toBe("a");
     expect(registry.getConflicts({ mac: true })).toEqual([]);
-    const keysBefore = registry.getDisplayKeys("paseo/a", macDesktop);
+    const keysBefore = registry.getDisplayKeys("paseo.a", macDesktop);
     expect(keysBefore).toEqual([["mod", "U"]]);
-    expect(registry.getDisplayKeys("paseo/a", macWeb)).toBeNull();
+    expect(registry.getDisplayKeys("paseo.a", macWeb)).toBeNull();
     // Mutating returned display keys must not pollute cache
     keysBefore?.push(["alt", "Z"]);
-    expect(registry.getDisplayKeys("paseo/a", macDesktop)).toEqual([["mod", "U"]]);
+    expect(registry.getDisplayKeys("paseo.a", macDesktop)).toEqual([["mod", "U"]]);
 
     // Override b onto Cmd+U -> creates conflict & overrides dispatch precedence
     registry.setOverrides({ b: "Cmd+U" });
     expect(press({ key: "u", code: "KeyU", metaKey: true }).binding?.id).toBe("b");
     expect(press({ key: "i", code: "KeyI", metaKey: true }).handled).toBe(false);
     expect(registry.getConflicts({ mac: true })).toHaveLength(1);
-    expect(registry.getDisplayKeys("paseo/b", macDesktop)).toEqual([["mod", "U"]]);
+    expect(registry.getDisplayKeys("paseo.b", macDesktop)).toEqual([["mod", "U"]]);
 
     // Unregister a -> conflict disappears, display keys for a become null
     unregA();
     expect(registry.getConflicts({ mac: true })).toEqual([]);
-    expect(registry.getDisplayKeys("paseo/a", macDesktop)).toBeNull();
+    expect(registry.getDisplayKeys("paseo.a", macDesktop)).toBeNull();
     expect(press({ key: "u", code: "KeyU", metaKey: true }).binding?.id).toBe("b");
 
     // Unassign b -> no dispatch, no display keys
     registry.setOverrides({ b: UNASSIGNED_COMBO });
     expect(press({ key: "u", code: "KeyU", metaKey: true }).handled).toBe(false);
-    expect(registry.getDisplayKeys("paseo/b", macDesktop)).toBeNull();
+    expect(registry.getDisplayKeys("paseo.b", macDesktop)).toBeNull();
 
     unregB();
     expect(registry.getBindings()).toEqual([]);

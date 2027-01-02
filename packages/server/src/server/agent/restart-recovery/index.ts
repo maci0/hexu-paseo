@@ -281,6 +281,24 @@ export function createResumeDispatch({
   };
 }
 
+/** Restoring wins over dismissing. Ids that are not in the batch are ignored. */
+function selectInterruptedIds(
+  sessions: readonly InterruptedSessionSummary[],
+  input: ResolveInterruptedInput,
+): { restoreList: string[]; dismissSet: Set<string> } {
+  const presentIds = new Set(sessions.map((entry) => entry.agentId));
+  const restoreSet = new Set<string>();
+  for (const id of input.restoreIds ?? []) {
+    if (presentIds.has(id)) restoreSet.add(id);
+  }
+  const dismissSet = new Set<string>();
+  const dismissAllIds = input.dismissAll === true ? presentIds : [];
+  for (const id of [...(input.dismissIds ?? []), ...dismissAllIds]) {
+    if (presentIds.has(id) && !restoreSet.has(id)) dismissSet.add(id);
+  }
+  return { restoreList: [...restoreSet], dismissSet };
+}
+
 export function createRestartRecovery(deps: Dependencies): RestartRecoveryController {
   const slotLeaseMs = deps.slotLeaseMs ?? DEFAULT_SLOT_LEASE_MS;
   if (!(slotLeaseMs >= 1 && slotLeaseMs <= MAX_TIMER_MS)) {
@@ -770,26 +788,7 @@ export function createRestartRecovery(deps: Dependencies): RestartRecoveryContro
           };
         }
 
-        const presentIds = new Set(interruptedBatch.sessions.map((entry) => entry.agentId));
-        const restoreList: string[] = [];
-        const restoreSet = new Set<string>();
-        for (const id of input.restoreIds ?? []) {
-          if (presentIds.has(id) && !restoreSet.has(id)) {
-            restoreSet.add(id);
-            restoreList.push(id);
-          }
-        }
-        const dismissSet = new Set<string>();
-        for (const id of input.dismissIds ?? []) {
-          if (presentIds.has(id) && !restoreSet.has(id)) {
-            dismissSet.add(id);
-          }
-        }
-        if (input.dismissAll === true) {
-          for (const id of presentIds) {
-            if (!restoreSet.has(id)) dismissSet.add(id);
-          }
-        }
+        const { restoreList, dismissSet } = selectInterruptedIds(interruptedBatch.sessions, input);
 
         if (restoreList.length === 0 && dismissSet.size === 0) {
           return {

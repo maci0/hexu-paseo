@@ -464,6 +464,19 @@ function hasLeadingPartialTurnSummary(items: readonly StreamItem[]): boolean {
   return first?.kind === "turn_summary" && first.isPartial === true;
 }
 
+function resolveRemoteHistoryPagination(
+  provided: AgentStreamViewProps["historyPagination"],
+  agentHistory: ReturnType<typeof useLoadOlderAgentHistory>,
+) {
+  if (!provided) return agentHistory;
+  return {
+    isLoadingOlder: provided.isLoadingOlder,
+    hasOlder: provided.hasOlder,
+    progressKey: provided.progressKey,
+    loadOlder: provided.onLoadOlder,
+  };
+}
+
 function resolveOlderHistoryProgressKey(
   remoteProgressKey: string | null,
   historyWindowStart: number,
@@ -568,14 +581,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       hasOlder: remoteHasOlder,
       progressKey: remoteProgressKey,
       loadOlder: loadRemoteOlder,
-    } = historyPagination
-      ? {
-          isLoadingOlder: historyPagination.isLoadingOlder,
-          hasOlder: historyPagination.hasOlder,
-          progressKey: historyPagination.progressKey,
-          loadOlder: historyPagination.onLoadOlder,
-        }
-      : agentHistoryPagination;
+    } = resolveRemoteHistoryPagination(historyPagination, agentHistoryPagination);
 
     const isActive = useRetainedPanelActive();
     const openInlineFile = useStableEvent(
@@ -1450,7 +1456,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </ToolCallExpansionContext.Provider>
               </MessageOuterSpacingProvider>
               {outlineInset > 0 &&
-              (chatOutline.prompts.length >= 2 || chatOutline.loadNewer || chatOutline.loadOlder) ? (
+              (chatOutline.prompts.length >= 2 ||
+                chatOutline.loadNewer ||
+                chatOutline.loadOlder) ? (
                 <ChatOutlineRail
                   prompts={chatOutline.prompts}
                   activePrompt={chatOutline.activePrompt}

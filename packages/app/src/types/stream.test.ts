@@ -3440,8 +3440,10 @@ describe("reconcileReplacementHeadAgainstTail & replaceWithCanonicalStream equiv
 
   function baselineMergeRetainedLifecycleItem(
     reconciledTail: StreamItem[],
-    retained: StreamItem,
+    retainedHead: StreamItem[],
+    headIndex: number,
   ): StreamItem[] | null {
+    const retained = retainedHead[headIndex]!;
     if (retained.kind === "plugin") {
       return baselineReplacePlugin(reconciledTail, retained);
     }
@@ -3481,11 +3483,11 @@ describe("reconcileReplacementHeadAgainstTail & replaceWithCanonicalStream equiv
       return nextTail;
     }
     if (retained.kind === "compaction" && retained.status === "completed") {
-      const index = reconciledTail.findLastIndex(
-        (item) => item.kind === "compaction" && item.status === "loading",
-      );
+      // Only the latest compaction can still be running; a completed one ends the search.
+      const rows = [...reconciledTail, ...retainedHead.slice(0, headIndex)];
+      const index = rows.findLastIndex((item) => item.kind === "compaction");
       const existing = reconciledTail[index];
-      if (index < 0 || !existing || existing.kind !== "compaction") return null;
+      if (existing?.kind !== "compaction" || existing.status !== "loading") return null;
       const nextTail = [...reconciledTail];
       nextTail[index] = {
         ...existing,
@@ -3505,8 +3507,8 @@ describe("reconcileReplacementHeadAgainstTail & replaceWithCanonicalStream equiv
   ): { tail: StreamItem[]; head: StreamItem[] } {
     let reconciledTail = tail;
     const reconciledHeadIndexes = new Set<number>();
-    for (const [headIndex, retained] of retainedHead.entries()) {
-      const nextTail = baselineMergeRetainedLifecycleItem(reconciledTail, retained);
+    for (const headIndex of retainedHead.keys()) {
+      const nextTail = baselineMergeRetainedLifecycleItem(reconciledTail, retainedHead, headIndex);
       if (!nextTail) continue;
       reconciledTail = nextTail;
       reconciledHeadIndexes.add(headIndex);

@@ -888,7 +888,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     for (let i = 0; i < effectiveList.length; i += 1) {
       const binding = effectiveList[i];
       const step0 = binding.parsedChord[0];
-      if (!step0) continue;
+      if (!step0 || binding.silent) continue;
       for (let p = 0; p < 2; p += 1) {
         const mac = p === 1;
         if (!whenCanMatchMac(binding.when, mac)) continue;
@@ -910,7 +910,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     const map = new Map<string, EffectiveKeybinding[]>();
     for (let i = 0; i < effectiveList.length; i += 1) {
       const binding = effectiveList[i];
-      if (binding.parsedChord.length === 0) continue;
+      if (binding.parsedChord.length === 0 || binding.silent) continue;
       pushToMapList(map, binding.actionId, binding);
     }
     displayByActionId = map;
@@ -922,7 +922,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     queryOptions: ConflictQueryOptions | undefined,
   ): KeybindingConflict[] {
     const step0 = subject.parsedChord[0];
-    if (!step0) return [];
+    if (!step0 || subject.silent) return [];
     const index = ensureConflictIndex();
 
     const collectCandidates = (

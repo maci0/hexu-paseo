@@ -1,7 +1,6 @@
 import type { PluginSessionsRuntime } from "./agent-tools.js";
 import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
-import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import type pino from "pino";
 import type { ProviderInstallation, ProviderRegistration } from "@getpaseo/plugin/server/provider";
@@ -155,6 +154,28 @@ export interface WarmReadinessStatus {
   failedRequired: string[];
 }
 
+function resolveWarmRequiredPlugins(requiredPlugins: readonly string[] | undefined): Set<string> {
+  const explicitRequired = new Set(requiredPlugins ?? []);
+  const envRequired = process.env.HEXU_WARM_REQUIRED_PLUGINS;
+  if (envRequired) {
+    for (const id of envRequired.split(",")) {
+      const trimmed = id.trim();
+      if (trimmed) explicitRequired.add(trimmed);
+    }
+  }
+  return explicitRequired;
+}
+
+function resolveSlowPluginGraceMs(slowPluginGraceMs: number | undefined): number {
+  const parsedGrace = Number(process.env.HEXU_WARM_SLOW_PLUGIN_GRACE_MS);
+  return (
+    slowPluginGraceMs ??
+    (Number.isFinite(parsedGrace) && parsedGrace >= 0
+      ? parsedGrace
+      : DEFAULT_WARM_SLOW_PLUGIN_GRACE_MS)
+  );
+}
+
 function resolvePluginStatus(input: {
   enabled: boolean;
   globallyEnabled: boolean;
@@ -199,6 +220,8 @@ export class PluginService {
   private startupComplete = false;
   /** Plugins from startup that have not started or failed yet. */
   private readonly startingPlugins = new Set<string>();
+  /** By resolved folder: whether it holds built output. Absent until the folder is probed. */
+  private readonly builtPluginFolders = new Map<string, boolean>();
   private coreSettledAtMs: number | null = null;
   private lateStarts: Promise<void> | null = null;
   private requestStop: () => void = () => undefined;
@@ -498,6 +521,27 @@ export class PluginService {
     return this.lateStarts;
   }
 
+  private listFailedRequired(
+    plugins: ReturnType<DaemonConfigStore["get"]>["plugins"],
+    runningSet: ReadonlySet<string>,
+    explicitRequired: ReadonlySet<string>,
+  ): string[] {
+    const enabledEntries = Object.entries(plugins ?? {}).filter(
+      ([, source]) => source.enabled !== false,
+    );
+    const failedRequired: string[] = [];
+    for (const [pluginId, source] of enabledEntries) {
+      const mustSucceed = source.required === true || explicitRequired.has(pluginId);
+      if (mustSucceed && !runningSet.has(pluginId) && !this.startingPlugins.has(pluginId)) {
+        if (this.startupComplete || this.errors.has(pluginId)) {
+          failedRequired.push(pluginId);
+        }
+      }
+    }
+    failedRequired.sort((a, b) => a.localeCompare(b));
+    return failedRequired;
+  }
+
   /**
    * Reports whether plugins are ready for a warm handover cutover.
    *
@@ -530,35 +574,11 @@ export class PluginService {
 
     const runningSet = new Set(running);
     const starting = [...this.startingPlugins].sort((a, b) => a.localeCompare(b));
-    const explicitRequired = new Set(options?.requiredPlugins ?? []);
-    const envRequired = process.env.HEXU_WARM_REQUIRED_PLUGINS;
-    if (envRequired) {
-      for (const id of envRequired.split(",")) {
-        const trimmed = id.trim();
-        if (trimmed) explicitRequired.add(trimmed);
-      }
-    }
+    const explicitRequired = resolveWarmRequiredPlugins(options?.requiredPlugins);
     const waitAll = options?.waitAll ?? process.env.HEXU_WARM_WAIT_ALL_PLUGINS === "1";
-    const parsedGrace = Number(process.env.HEXU_WARM_SLOW_PLUGIN_GRACE_MS);
-    const slowPluginGraceMs =
-      options?.slowPluginGraceMs ??
-      (Number.isFinite(parsedGrace) && parsedGrace >= 0
-        ? parsedGrace
-        : DEFAULT_WARM_SLOW_PLUGIN_GRACE_MS);
+    const slowPluginGraceMs = resolveSlowPluginGraceMs(options?.slowPluginGraceMs);
 
-    const enabledEntries = Object.entries(config.plugins ?? {}).filter(
-      ([, source]) => source.enabled !== false,
-    );
-    const failedRequired: string[] = [];
-    for (const [pluginId, source] of enabledEntries) {
-      const mustSucceed = source.required === true || explicitRequired.has(pluginId);
-      if (mustSucceed && !runningSet.has(pluginId) && !this.startingPlugins.has(pluginId)) {
-        if (this.startupComplete || this.errors.has(pluginId)) {
-          failedRequired.push(pluginId);
-        }
-      }
-    }
-    failedRequired.sort((a, b) => a.localeCompare(b));
+    const failedRequired = this.listFailedRequired(config.plugins, runningSet, explicitRequired);
 
     if (failedRequired.length > 0) {
       const details = failedRequired
@@ -637,12 +657,7 @@ export class PluginService {
       return Promise.resolve(initial);
     }
 
-    const parsedGrace = Number(process.env.HEXU_WARM_SLOW_PLUGIN_GRACE_MS);
-    const slowPluginGraceMs =
-      options?.slowPluginGraceMs ??
-      (Number.isFinite(parsedGrace) && parsedGrace >= 0
-        ? parsedGrace
-        : DEFAULT_WARM_SLOW_PLUGIN_GRACE_MS);
+    const slowPluginGraceMs = resolveSlowPluginGraceMs(options?.slowPluginGraceMs);
 
     return new Promise<WarmReadinessStatus>((resolve) => {
       let settled = false;
@@ -686,10 +701,7 @@ export class PluginService {
           this.coreSettledAtMs !== null &&
           graceTimer === null
         ) {
-          const remainingGrace = Math.max(
-            0,
-            this.coreSettledAtMs + slowPluginGraceMs - Date.now(),
-          );
+          const remainingGrace = Math.max(0, this.coreSettledAtMs + slowPluginGraceMs - Date.now());
           graceTimer = setTimeout(() => {
             graceTimer = null;
             check();
@@ -718,10 +730,23 @@ export class PluginService {
     const resolved = path.resolve(expandTilde(rawPath));
     const execDir = path.dirname(process.execPath);
     if (resolved.startsWith(`${execDir}${path.sep}`)) return true;
-    for (const marker of ["plugin.wasm", "dist", "prebuilt"]) {
-      if (existsSync(path.join(resolved, marker))) return true;
-    }
-    return false;
+    // Until the probe answers, wait for the plugin rather than report ready too early.
+    return this.builtPluginFolders.get(resolved) ?? true;
+  }
+
+  private async probeBuiltOutput(rawPath: string): Promise<void> {
+    if (!isNativeBuild()) return;
+    const resolved = path.resolve(expandTilde(rawPath));
+    const found = await Promise.all(
+      ["plugin.wasm", "dist", "prebuilt"].map((marker) =>
+        stat(path.join(resolved, marker)).then(
+          () => true,
+          () => false,
+        ),
+      ),
+    );
+    this.builtPluginFolders.set(resolved, found.includes(true));
+    this.notifyWarmReadiness();
   }
 
   /**
@@ -1269,6 +1294,8 @@ export class PluginService {
     const publishTurn = Promise.allSettled([builtins]);
     const configuredStarts = configuredIds.map((pluginId) => {
       this.startingPlugins.add(pluginId);
+      const source = this.configStore.get().plugins?.[pluginId];
+      if (source) void this.probeBuiltOutput(source.path);
       const starting = (async () => {
         if (this.builtinPluginIds.has(pluginId)) await publishTurn;
         await this.startConfigured(pluginId, { publishTurn, announceProviders });

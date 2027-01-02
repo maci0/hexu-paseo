@@ -255,8 +255,7 @@ export default function contribute(server: PluginServerContext) {
     const { members, swarm } = await workspaceContext(paseo, workspaceId);
     const { ids, targets } = await resolveRecipients(members, input.text, input.agentId);
     const allowParentId =
-      input.parentId !== undefined &&
-      Boolean(swarm?.posts.some((post) => post.id === input.parentId));
+      input.parentId !== undefined && Boolean(swarm?.posts.some(({ id }) => id === input.parentId));
     const saved = await boards.append(
       workspaceId,
       { ...input, recipients: ids },

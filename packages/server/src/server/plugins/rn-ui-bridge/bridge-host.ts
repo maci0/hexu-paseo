@@ -10,11 +10,7 @@ import {
   type BridgeScreenMeta,
 } from "./types.js";
 import { sanitizeBridgePayload } from "./sanitize.js";
-import {
-  WasmUiHost,
-  type BridgeRpcInvoker,
-  type IsAccessDeniedError,
-} from "./wasm-ui-host.js";
+import { WasmUiHost, type BridgeRpcInvoker, type IsAccessDeniedError } from "./wasm-ui-host.js";
 
 export interface DeclarativeUiConfig {
   pluginId: string;
@@ -79,13 +75,14 @@ export class RnUiBridgeHost {
         id = `${id}-${suffix}`;
       }
       seen.add(id);
-      return {
+      const meta: BridgeScreenMeta = {
         id,
         rawId: screen.id,
         title: screen.title.trim() || config.pluginName,
-        ...(screen.icon ? { icon: screen.icon } : {}),
-        ...(screen.isSettings !== undefined ? { isSettings: screen.isSettings } : {}),
       };
+      if (screen.icon) meta.icon = screen.icon;
+      if (screen.isSettings !== undefined) meta.isSettings = screen.isSettings;
+      return meta;
     });
     if (screens.length === 0) {
       const id = normalizeContributionId(config.pluginId, "screen");
@@ -187,7 +184,11 @@ export class RnUiBridgeHost {
     if (
       typeof result === "object" &&
       result !== null &&
-      ("root" in result || "screens" in result || "tree" in result || "kind" in result || "type" in result)
+      ("root" in result ||
+        "screens" in result ||
+        "tree" in result ||
+        "kind" in result ||
+        "type" in result)
     ) {
       return sanitizeBridgePayload(
         result,
@@ -228,9 +229,7 @@ export class RnUiBridgeHost {
   }
 }
 
-function sanitizeOutgoingEvent(
-  event: BridgeActionInput["event"],
-): Record<string, unknown> {
+function sanitizeOutgoingEvent(event: BridgeActionInput["event"]): Record<string, unknown> {
   const out: Record<string, unknown> = {
     kind: event.kind,
     ...(event.id !== undefined ? { id: event.id } : {}),

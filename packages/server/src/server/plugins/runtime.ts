@@ -661,12 +661,9 @@ function resolveDeclarativeUiBridgeConfig(input: {
   );
   const subscriptionMethod = subCandidates.find((name) => availableSubscriptions.has(name));
 
-  const screens =
-    manifest.ui?.screens && manifest.ui.screens.length > 0
-      ? manifest.ui.screens
-      : input.fallbackScreens && input.fallbackScreens.length > 0
-        ? input.fallbackScreens
-        : undefined;
+  const screens = [manifest.ui?.screens, input.fallbackScreens].find(
+    (candidate) => candidate && candidate.length > 0,
+  );
 
   return {
     pluginId: input.pluginId,
@@ -676,6 +673,39 @@ function resolveDeclarativeUiBridgeConfig(input: {
     ...(subscriptionMethod ? { subscriptionMethod } : {}),
     ...(screens ? { screens } : {}),
   };
+}
+
+/** Builds the UI bridge of a WASM plugin from its UI module, or from its server's render method. */
+async function createWasmUiBridge(input: {
+  pluginId: string;
+  directory: string;
+  manifest: PluginManifest;
+  wasm: WasmServerHost | undefined;
+}): Promise<RnUiBridgeHost | undefined> {
+  const { pluginId, directory, manifest, wasm } = input;
+  if (manifest.wasm?.ui) {
+    return RnUiBridgeHost.fromWasmUi({
+      directory,
+      uiRelativePath: manifest.wasm.ui,
+      pluginId,
+      pluginName: manifest.name ?? pluginId,
+      subscriptionMethod: manifest.ui?.subscriptionMethod ?? wasm?.settings?.watch,
+    });
+  }
+  if (!wasm) return undefined;
+  const declaredRender = resolveDeclarativeUiBridgeConfig({
+    pluginId,
+    pluginName: manifest.name ?? pluginId,
+    manifest,
+    availableMethods: wasm.methods,
+    availableSubscriptions: new Set(wasm.settings ? [wasm.settings.watch] : []),
+  });
+  return declaredRender ? RnUiBridgeHost.fromDeclarativeUi(declaredRender) : undefined;
+}
+
+function pluginRuntimeKind(loaded: LoadedPlugin): "wasm" | "node" | "client_only" {
+  if (loaded.wasm) return "wasm";
+  return loaded.child ? "node" : "client_only";
 }
 
 function describeError(error: unknown): string {
@@ -1445,97 +1475,10 @@ export class PluginRuntime {
     signal: AbortSignal | undefined,
   ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }> {
     if (method === "hexu.actions.describe" || method === "hexu.actions.tool") {
-      const requiredPermissions = DEFAULT_PLUGIN_RPC_PERMISSIONS;
-      if (!caller?.account.permissions.includes("daemon.manage"))
-        throw new PluginAccessDeniedError(pluginId, method, requiredPermissions);
-      const loaded = this.plugins.get(pluginId);
-      if (!loaded || pluginId === "paseo-manager") throw new Error("Plugin unavailable");
-      const { agentId, actionId } = z
-        .object({
-          agentId: z.string().nullish(),
-          actionId: z.string().optional(),
-        })
-        .parse(input);
-      // Tools run as the plugin's service account. Never widen a scoped connection.
-      const session =
-        agentId && !caller.scopedSession.scope && !caller.account.service
-          ? this.sessionAttachments.managerTools(agentId, pluginId)
-          : undefined;
-      if (method === "hexu.actions.tool") {
-        const args = z.object({ confirm: z.literal(true), input: z.unknown() }).parse(input);
-        const tool = session?.tools.find((t) => "tool:" + t.name === actionId);
-        if (!session || !tool) throw new Error("Tool is not attached to Manager");
-        const output = await this.callTool(
-          pluginId,
-          tool.pluginInstanceId,
-          session.agent,
-          tool.name,
-          args.input,
-        );
-        if (output.isError) throw new Error("Plugin tool failed");
-        return { output, requiredPermissions };
-      }
-      const actions = await this.describePluginActions(loaded, caller, session, actionId);
-      return { output: { actions }, requiredPermissions };
+      return this.invokeManagerAction(pluginId, method, input, caller);
     }
     if (method === UI_BRIDGE_RENDER_METHOD || method === UI_BRIDGE_ACTION_METHOD) {
-      const loaded = this.plugins.get(pluginId);
-      if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
-      if (!loaded.uiBridge) {
-        throw new Error(`Plugin ${pluginId} does not contribute RPC ${method}`);
-      }
-      const targetMethod =
-        method === UI_BRIDGE_RENDER_METHOD
-          ? loaded.uiBridge.renderMethod
-          : (loaded.uiBridge.actionMethod ?? loaded.uiBridge.renderMethod);
-      const requiredPermissions =
-        (targetMethod ? loaded.methodPermissions.get(targetMethod) : undefined) ??
-        DEFAULT_PLUGIN_RPC_PERMISSIONS;
-      if (
-        !caller ||
-        !requiredPermissions.some((permission) => caller.account.permissions.includes(permission))
-      ) {
-        throw new PluginAccessDeniedError(pluginId, method, requiredPermissions);
-      }
-      const invokeRpc = async (
-        rpcMethod: string,
-        rpcInput: unknown,
-        rpcSignal?: AbortSignal,
-      ): Promise<unknown> => {
-        if (
-          rpcMethod === UI_BRIDGE_RENDER_METHOD ||
-          rpcMethod === UI_BRIDGE_ACTION_METHOD ||
-          rpcMethod.startsWith("hexu.actions.")
-        ) {
-          throw new PluginAccessDeniedError(pluginId, rpcMethod, requiredPermissions);
-        }
-        const reply = await this.invokeReadyPlugin(
-          pluginId,
-          rpcMethod,
-          rpcInput,
-          caller,
-          rpcSignal,
-        );
-        return reply.output;
-      };
-      const isAccessDenied = (error: unknown): boolean => error instanceof PluginAccessDeniedError;
-      const output =
-        method === UI_BRIDGE_RENDER_METHOD
-          ? await loaded.uiBridge.render({
-              callerKey: caller.account.id,
-              rawInput: input,
-              invokeRpc,
-              isAccessDenied,
-              signal,
-            })
-          : await loaded.uiBridge.action({
-              callerKey: caller.account.id,
-              rawInput: input,
-              invokeRpc,
-              isAccessDenied,
-              signal,
-            });
-      return { output, requiredPermissions };
+      return this.invokeUiBridge(pluginId, method, input, caller, signal);
     }
     const { loaded, requiredPermissions } = this.resolveContract(pluginId, "rpc", method, caller);
     if (loaded.wasm) {
@@ -1561,6 +1504,106 @@ export class PluginRuntime {
         this.closeCallScope(loaded, callScopeId);
       }
     }
+  }
+
+  private async invokeManagerAction(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller: PluginRpcCaller | undefined,
+  ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }> {
+    const requiredPermissions = DEFAULT_PLUGIN_RPC_PERMISSIONS;
+    if (!caller?.account.permissions.includes("daemon.manage"))
+      throw new PluginAccessDeniedError(pluginId, method, requiredPermissions);
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded || pluginId === "paseo-manager") throw new Error("Plugin unavailable");
+    const { agentId, actionId } = z
+      .object({
+        agentId: z.string().nullish(),
+        actionId: z.string().optional(),
+      })
+      .parse(input);
+    // Tools run as the plugin's service account. Never widen a scoped connection.
+    const session =
+      agentId && !caller.scopedSession.scope && !caller.account.service
+        ? this.sessionAttachments.managerTools(agentId, pluginId)
+        : undefined;
+    if (method === "hexu.actions.tool") {
+      const args = z.object({ confirm: z.literal(true), input: z.unknown() }).parse(input);
+      const tool = session?.tools.find((t) => "tool:" + t.name === actionId);
+      if (!session || !tool) throw new Error("Tool is not attached to Manager");
+      const output = await this.callTool(
+        pluginId,
+        tool.pluginInstanceId,
+        session.agent,
+        tool.name,
+        args.input,
+      );
+      if (output.isError) throw new Error("Plugin tool failed");
+      return { output, requiredPermissions };
+    }
+    const actions = await this.describePluginActions(loaded, caller, session, actionId);
+    return { output: { actions }, requiredPermissions };
+  }
+
+  private async invokeUiBridge(
+    pluginId: string,
+    method: string,
+    input: unknown,
+    caller: PluginRpcCaller | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<{ output: unknown; requiredPermissions: readonly DaemonPermission[] }> {
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
+    if (!loaded.uiBridge) {
+      throw new Error(`Plugin ${pluginId} does not contribute RPC ${method}`);
+    }
+    const targetMethod =
+      method === UI_BRIDGE_RENDER_METHOD
+        ? loaded.uiBridge.renderMethod
+        : (loaded.uiBridge.actionMethod ?? loaded.uiBridge.renderMethod);
+    const requiredPermissions =
+      (targetMethod ? loaded.methodPermissions.get(targetMethod) : undefined) ??
+      DEFAULT_PLUGIN_RPC_PERMISSIONS;
+    if (
+      !caller ||
+      !requiredPermissions.some((permission) => caller.account.permissions.includes(permission))
+    ) {
+      throw new PluginAccessDeniedError(pluginId, method, requiredPermissions);
+    }
+    const invokeRpc = async (
+      rpcMethod: string,
+      rpcInput: unknown,
+      rpcSignal?: AbortSignal,
+    ): Promise<unknown> => {
+      if (
+        rpcMethod === UI_BRIDGE_RENDER_METHOD ||
+        rpcMethod === UI_BRIDGE_ACTION_METHOD ||
+        rpcMethod.startsWith("hexu.actions.")
+      ) {
+        throw new PluginAccessDeniedError(pluginId, rpcMethod, requiredPermissions);
+      }
+      const reply = await this.invokeReadyPlugin(pluginId, rpcMethod, rpcInput, caller, rpcSignal);
+      return reply.output;
+    };
+    const isAccessDenied = (error: unknown): boolean => error instanceof PluginAccessDeniedError;
+    const output =
+      method === UI_BRIDGE_RENDER_METHOD
+        ? await loaded.uiBridge.render({
+            callerKey: caller.account.id,
+            rawInput: input,
+            invokeRpc,
+            isAccessDenied,
+            signal,
+          })
+        : await loaded.uiBridge.action({
+            callerKey: caller.account.id,
+            rawInput: input,
+            invokeRpc,
+            isAccessDenied,
+            signal,
+          });
+    return { output, requiredPermissions };
   }
 
   private async describePluginActions(
@@ -2408,28 +2451,8 @@ export class PluginRuntime {
       let uiBridge: RnUiBridgeHost | undefined;
       if (!clientBundle) {
         try {
-          if (manifest.wasm?.ui) {
-            uiBridge = await RnUiBridgeHost.fromWasmUi({
-              directory,
-              uiRelativePath: manifest.wasm.ui,
-              pluginId,
-              pluginName: manifest.name ?? pluginId,
-              subscriptionMethod: manifest.ui?.subscriptionMethod ?? wasm?.settings?.watch,
-            });
-            clientBundle = synthesizeRnClientBridgeBundle(uiBridge.metadata);
-          } else if (wasm) {
-            const declaredRender = resolveDeclarativeUiBridgeConfig({
-              pluginId,
-              pluginName: manifest.name ?? pluginId,
-              manifest,
-              availableMethods: wasm.methods,
-              availableSubscriptions: new Set(wasm.settings ? [wasm.settings.watch] : []),
-            });
-            if (declaredRender) {
-              uiBridge = RnUiBridgeHost.fromDeclarativeUi(declaredRender);
-              clientBundle = synthesizeRnClientBridgeBundle(uiBridge.metadata);
-            }
-          }
+          uiBridge = await createWasmUiBridge({ pluginId, directory, manifest, wasm });
+          if (uiBridge) clientBundle = synthesizeRnClientBridgeBundle(uiBridge.metadata);
         } catch (error) {
           await wasm?.close().catch(() => undefined);
           throw error;
@@ -3232,7 +3255,7 @@ export class PluginRuntime {
     this.onPluginLifecycle?.({
       kind: "loaded",
       pluginId: loaded.id,
-      runtime: loaded.wasm ? "wasm" : loaded.child ? "node" : "client_only",
+      runtime: pluginRuntimeKind(loaded),
     });
   }
 
@@ -3506,7 +3529,7 @@ export class PluginRuntime {
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
-    const runtimeKind = loaded.wasm ? "wasm" : loaded.child ? "node" : "client_only";
+    const runtimeKind = pluginRuntimeKind(loaded);
     this.onPluginLifecycle?.({
       kind: "draining",
       pluginId: loaded.id,

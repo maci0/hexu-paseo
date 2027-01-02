@@ -229,9 +229,8 @@ export class PluginRegistry {
     const preservedById = new Map<string, PluginIndexEntry>();
     for (let i = 0; i < catalog.length; i += 1) {
       const entry = catalog[i]!;
-      if (!this.isAllowed(serverId, entry)) continue;
       const existing = findMatchingPrevious(previousById, entry, options.replacePluginId);
-      if (existing !== undefined) {
+      if (existing !== undefined && this.isAllowed(serverId, entry)) {
         preserved.push(existing);
         preservedSet.add(existing);
         addToPluginIndex(preservedById, existing);

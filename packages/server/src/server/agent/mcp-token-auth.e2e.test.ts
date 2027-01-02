@@ -10,7 +10,6 @@ import { hashDaemonPassword } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "../auth/password-attempt-limiter.js";
 import { ownerRequest } from "../test-utils/owner-request.js";
-import { withPersistedAgentStorage } from "../test-utils/persisted-agent-storage.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";

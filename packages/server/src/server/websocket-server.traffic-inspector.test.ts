@@ -124,7 +124,6 @@ function createHarness(trafficInspector?: TrafficInspector, eventBridge?: Daemon
     null,
     {
       allowedOrigins: new Set(),
-      deferLocalListeners: true,
       ...serverResources,
       eventBridge,
       ...(trafficInspector ? { trafficInspector } : {}),

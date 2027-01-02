@@ -1,4 +1,4 @@
-import { chmod, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { chmod, mkdir, open, realpath, rm } from "node:fs/promises";
 import {
   chmodSync,
   closeSync,
@@ -12,6 +12,7 @@ import {
 } from "node:fs";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { renameWithWindowsRetry } from "./atomic-file.js";
 
 export const PRIVATE_DIRECTORY_MODE = 0o700;
 export const PRIVATE_FILE_MODE = 0o600;
@@ -135,7 +136,7 @@ export async function writePrivateFileAtomic(
     } finally {
       await handle.close();
     }
-    await rename(temporary, destination);
+    await renameWithWindowsRetry(temporary, destination);
     await ensurePrivateFileAsync(destination);
   } catch (error) {
     await rm(temporary, { force: true });

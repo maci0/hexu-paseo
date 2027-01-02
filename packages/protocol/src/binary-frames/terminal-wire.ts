@@ -26,6 +26,10 @@ export interface TerminalReplayMetadata {
   preambleBytes?: number;
 }
 
+function isByteCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
 export function parseTerminalReplayMetadata(input: unknown): TerminalReplayMetadata | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) {
     return null;
@@ -52,18 +56,10 @@ export function parseTerminalReplayMetadata(input: unknown): TerminalReplayMetad
   if (typeof record.streamEpoch === "string" && record.streamEpoch.length > 0) {
     out.streamEpoch = record.streamEpoch;
   }
-  if (
-    typeof record.streamOffset === "number" &&
-    Number.isSafeInteger(record.streamOffset) &&
-    record.streamOffset >= 0
-  ) {
+  if (isByteCount(record.streamOffset)) {
     out.streamOffset = record.streamOffset;
   }
-  if (
-    typeof record.preambleBytes === "number" &&
-    Number.isSafeInteger(record.preambleBytes) &&
-    record.preambleBytes >= 0
-  ) {
+  if (isByteCount(record.preambleBytes)) {
     out.preambleBytes = record.preambleBytes;
   }
   return out;

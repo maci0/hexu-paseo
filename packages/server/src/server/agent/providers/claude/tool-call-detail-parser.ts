@@ -334,8 +334,7 @@ function deriveClaudeSubagentLaunchDetail(
   if (!isRecord(input)) return undefined;
   const subAgentType =
     nonEmptyClaudeString(input.name) ?? nonEmptyClaudeString(input.subagent_type);
-  const description =
-    nonEmptyClaudeString(input.description) ?? nonEmptyClaudeString(input.prompt);
+  const description = nonEmptyClaudeString(input.description) ?? nonEmptyClaudeString(input.prompt);
   const childSessionId =
     nonEmptyClaudeString(input.resume) ??
     extractClaudeSubagentId(toolUseResult) ??
@@ -387,10 +386,7 @@ function deriveClaudeTeamCreateDetail(input: unknown): ToolCallDetail | undefine
   };
 }
 
-function deriveClaudeTaskOutputDetail(
-  input: unknown,
-  output: unknown,
-): ToolCallDetail | undefined {
+function deriveClaudeTaskOutputDetail(input: unknown, output: unknown): ToolCallDetail | undefined {
   const taskId = isRecord(input)
     ? (nonEmptyClaudeString(input.task_id) ?? nonEmptyClaudeString(input.agent_id))
     : undefined;
@@ -503,7 +499,12 @@ export function deriveClaudeToolDetail({
     };
   }
 
-  const detail = deriveKnownClaudeToolDetail(name, normalizedInput, normalizedOutput, toolUseResult);
+  const detail = deriveKnownClaudeToolDetail(
+    name,
+    normalizedInput,
+    normalizedOutput,
+    toolUseResult,
+  );
   if (detail) {
     return detail;
   }

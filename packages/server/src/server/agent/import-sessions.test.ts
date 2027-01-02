@@ -163,13 +163,6 @@ function createImportWorkspace(
   };
 }
 
-function importListingStorage(records: StoredAgentRecord[]): Pick<AgentStorage, "listAll" | "get"> {
-  return {
-    listAll: async () => records,
-    get: async (id) => records.find((record) => record.id === id) ?? null,
-  };
-}
-
 function makeRequest(
   overrides: Partial<FetchRecentProviderSessionsRequestMessage> = {},
 ): FetchRecentProviderSessionsRequestMessage {

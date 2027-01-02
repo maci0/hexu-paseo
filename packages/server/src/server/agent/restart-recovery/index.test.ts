@@ -1142,7 +1142,12 @@ test("prompt mode captures mid-turn cut-offs atomically, excludes surviving proc
     const now = "2027-01-02T03:00:00.000Z";
     for (const extra of [
       { id: "cut-off-a", lastStatus: "running" as const, title: "Fix auth token=supersecret123" },
-      { id: "cut-off-b", lastStatus: "running" as const, title: "Refactor worker", workspaceId: "ws-1" },
+      {
+        id: "cut-off-b",
+        lastStatus: "running" as const,
+        title: "Refactor worker",
+        workspaceId: "ws-1",
+      },
       { id: "surviving", lastStatus: "running" as const, title: "Still alive" },
       { id: "idle-clean", lastStatus: "idle" as const, title: "Clean idle" },
       { id: "archived-cut", lastStatus: "running" as const, archivedAt: now },

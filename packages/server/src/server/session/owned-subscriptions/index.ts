@@ -426,14 +426,7 @@ export class SessionDelivery {
     legacySlot = family,
     options?: { allow?: () => boolean },
   ): OwnedSubscription {
-    const request = this.currentRequest;
-    if (!request?.active || !request.source.active)
-      throw new Error("Subscription source is closed");
-    const source = request.source;
-    if (source.modern && (!("requestId" in request.request) || !request.request.requestId))
-      throw new Error("Owned subscriptions require a requestId");
-    if (source.modern && requestedId !== undefined)
-      throw new Error("Subscription IDs are assigned by the host");
+    const source = this.requireSubscriptionSource(requestedId);
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove after 2027-03-09 once client floor >= v0.8.0.
     const legacySlots = source.legacySlots;
     const priorOwners = legacySlots?.get(legacySlot);
@@ -500,6 +493,18 @@ export class SessionDelivery {
       },
       release: () => this.releaseOwner(owner),
     };
+  }
+
+  private requireSubscriptionSource(requestedId: string | undefined): Source {
+    const request = this.currentRequest;
+    if (!request?.active || !request.source.active)
+      throw new Error("Subscription source is closed");
+    const source = request.source;
+    if (source.modern && (!("requestId" in request.request) || !request.request.requestId))
+      throw new Error("Owned subscriptions require a requestId");
+    if (source.modern && requestedId !== undefined)
+      throw new Error("Subscription IDs are assigned by the host");
+    return source;
   }
 
   /** A domain extends the originating request until its asynchronous operation ends. */

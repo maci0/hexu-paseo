@@ -14,9 +14,10 @@ import {
   type BridgeScreenMeta,
 } from "./types.js";
 import { sanitizeBridgePayload, sanitizeEffects } from "./sanitize.js";
-import type { WasmUiReply, WasmUiRequest } from "./wasm-ui-process.js";
+import { UI_GUEST_ARG, type WasmUiReply, type WasmUiRequest } from "./wasm-ui-process.js";
 
-const UI_RUNTIME_UNAVAILABLE = "UI WASM requires WebAssembly, which is unavailable in this server runtime";
+const UI_RUNTIME_UNAVAILABLE =
+  "UI WASM requires WebAssembly, which is unavailable in this server runtime";
 
 const MAX_MODULE_BYTES = 512 * 1024;
 const MAX_SESSIONS = 16;
@@ -98,7 +99,7 @@ class WasmUiSessionWorker {
         source ? "./wasm-ui-process.ts" : "./wasm-ui-process.js",
         import.meta.url,
       );
-      const child = fork(fileURLToPath(url), [], {
+      const child = fork(fileURLToPath(url), [UI_GUEST_ARG], {
         execArgv: source && !process.versions.bun ? ["--experimental-strip-types"] : [],
         stdio: ["ignore", "ignore", "ignore", "ipc"],
         windowsHide: true,
@@ -186,18 +187,19 @@ function extractRpcEffects(reply: unknown): RawRpcEffect[] {
     if (!method || method.startsWith("hexu.")) {
       throw new Error(`UI WASM attempted forbidden RPC effect: ${method}`);
     }
-    const call = typeof item.call === "number" && Number.isInteger(item.call) ? item.call : undefined;
+    const call =
+      typeof item.call === "number" && Number.isInteger(item.call) ? item.call : undefined;
     out.push({ call, method, input: item.input ?? {} });
     if (out.length >= MAX_RPC_EFFECTS_PER_ROUND) break;
   }
   return out;
 }
 
-function extractMetadata(
+function extractScreens(
   pluginId: string,
   pluginName: string,
   probeReply: unknown,
-): BridgeMetadata {
+): BridgeScreenMeta[] {
   const screens: BridgeScreenMeta[] = [];
   const seenScreenIds = new Set<string>();
   const rawIdToNormalized = new Map<string, string>();
@@ -205,7 +207,8 @@ function extractMetadata(
   if (isRecord(probeReply) && Array.isArray(probeReply.screens)) {
     for (const rawScreen of probeReply.screens.slice(0, 16)) {
       if (!isRecord(rawScreen)) continue;
-      const rawId = typeof rawScreen.id === "string" && rawScreen.id.trim() ? rawScreen.id.trim() : pluginId;
+      const rawId =
+        typeof rawScreen.id === "string" && rawScreen.id.trim() ? rawScreen.id.trim() : pluginId;
       let id = normalizeContributionId(rawId, "screen");
       if (seenScreenIds.has(id)) {
         let suffix = 2;
@@ -219,7 +222,9 @@ function extractMetadata(
           ? rawScreen.title.trim()
           : pluginName;
       const icon =
-        typeof rawScreen.icon === "string" && rawScreen.icon.trim() ? rawScreen.icon.trim() : undefined;
+        typeof rawScreen.icon === "string" && rawScreen.icon.trim()
+          ? rawScreen.icon.trim()
+          : undefined;
       screens.push({
         id,
         rawId,
@@ -235,6 +240,14 @@ function extractMetadata(
     screens.push({ id, rawId: id, title: pluginName });
   }
 
+  return screens;
+}
+
+function extractCommands(
+  pluginName: string,
+  probeReply: unknown,
+  screenId: string,
+): BridgeCommandMeta[] {
   const commands: BridgeCommandMeta[] = [];
   const seenCommands = new Set<string>();
   if (isRecord(probeReply) && Array.isArray(probeReply.commands)) {
@@ -257,10 +270,21 @@ function extractMetadata(
         title,
         context,
         argumentHint,
-        screenId: screens[0]!.id,
+        screenId,
       });
     }
   }
+
+  return commands;
+}
+
+function extractMetadata(
+  pluginId: string,
+  pluginName: string,
+  probeReply: unknown,
+): BridgeMetadata {
+  const screens = extractScreens(pluginId, pluginName, probeReply);
+  const commands = extractCommands(pluginName, probeReply, screens[0]!.id);
 
   return {
     pluginId,
@@ -299,7 +323,10 @@ export class WasmUiHost {
     // The native server's Wasmi helper supports server guests only.
     // Provide a fallback screen without starting a JS worker.
     if (typeof WebAssembly === "undefined") {
-      return new WasmUiHost(undefined, extractMetadata(input.pluginId, input.pluginName, undefined));
+      return new WasmUiHost(
+        undefined,
+        extractMetadata(input.pluginId, input.pluginName, undefined),
+      );
     }
     const encoded = bytes.toString("base64");
 
@@ -466,14 +493,21 @@ export class WasmUiHost {
 
     const eventPayload: Record<string, unknown> = {
       kind: input.event.kind,
-      id: input.event.id ?? input.event.actionId ?? input.event.fieldId ?? input.event.elementId ?? "",
+      id:
+        input.event.id ??
+        input.event.actionId ??
+        input.event.fieldId ??
+        input.event.elementId ??
+        "",
       gen: input.event.gen ?? worker.lastGen,
     };
     if (input.event.value !== undefined) eventPayload.value = input.event.value;
     if (input.event.stage !== undefined) eventPayload.stage = input.event.stage;
-    if (input.event.confirmToken !== undefined) eventPayload.confirmToken = input.event.confirmToken;
+    if (input.event.confirmToken !== undefined)
+      eventPayload.confirmToken = input.event.confirmToken;
     if (input.baseRevision !== undefined) eventPayload.baseRevision = input.baseRevision;
-    if (input.clientMutationId !== undefined) eventPayload.clientMutationId = input.clientMutationId;
+    if (input.clientMutationId !== undefined)
+      eventPayload.clientMutationId = input.clientMutationId;
 
     const { reply, clientEffects } = await this.evaluateWithEffects(
       worker,

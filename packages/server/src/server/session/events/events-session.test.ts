@@ -43,6 +43,17 @@ function createHarness(options?: {
   return { eventBus, session, delivery, sent, handle, reconnect };
 }
 
+function expectMessage<T extends SessionOutboundMessage["type"]>(
+  sent: readonly SessionOutboundMessage[],
+  type: T,
+): Extract<SessionOutboundMessage, { type: T }> {
+  const message = sent.find(
+    (m): m is Extract<SessionOutboundMessage, { type: T }> => m.type === type,
+  );
+  if (!message) throw new Error(`Missing ${type}`);
+  return message;
+}
+
 describe("EventsSession headless RPCs", () => {
   it("preserves a verified wire cursor across disconnects until resync succeeds", async () => {
     const h = createHarness({ capacity: 4 });
@@ -126,14 +137,11 @@ describe("EventsSession headless RPCs", () => {
 
     // 1. Catalog
     h.handle({ type: "events.catalog.request", requestId: "req-cat" });
-    const cat = h.sent.find((m) => m.type === "events.catalog.response");
-    expect(cat?.type).toBe("events.catalog.response");
-    if (cat?.type === "events.catalog.response") {
-      expect(cat.payload.busEpoch).toBe(h.eventBus.busEpoch);
-      expect(cat.payload.ring.oldestSeq).toBe(2);
-      expect(cat.payload.ring.latestSeq).toBe(5);
-      expect(cat.payload.topics.some((t) => t.topic === "agent.turn.started")).toBe(true);
-    }
+    const cat = expectMessage(h.sent, "events.catalog.response");
+    expect(cat.payload.busEpoch).toBe(h.eventBus.busEpoch);
+    expect(cat.payload.ring.oldestSeq).toBe(2);
+    expect(cat.payload.ring.latestSeq).toBe(5);
+    expect(cat.payload.topics.some((t) => t.topic === "agent.turn.started")).toBe(true);
 
     // 2. List with sinceSeq=0 triggers ring_evicted lag frame
     h.handle({
@@ -143,14 +151,10 @@ describe("EventsSession headless RPCs", () => {
       sinceSeq: 0,
       limit: 10,
     });
-    const listResp = h.sent.find((m) => m.type === "events.list.response");
-    expect(listResp?.type).toBe("events.list.response");
-    let fp = "";
-    if (listResp?.type === "events.list.response") {
-      fp = listResp.payload.scopeFilterFingerprint;
-      expect(listResp.payload.lagged?.reason).toBe("ring_evicted");
-      expect(listResp.payload.events.map((e) => e.seq)).toEqual([2, 3, 4, 5]);
-    }
+    const listResp = expectMessage(h.sent, "events.list.response");
+    const fp = listResp.payload.scopeFilterFingerprint;
+    expect(listResp.payload.lagged?.reason).toBe("ring_evicted");
+    expect(listResp.payload.events.map((e) => e.seq)).toEqual([2, 3, 4, 5]);
 
     // 3. Subscribe with validated busEpoch + scopeFilterFingerprint + sinceSeq=4 replays seq 5, then live seq 6
     h.sent.length = 0;
@@ -162,10 +166,8 @@ describe("EventsSession headless RPCs", () => {
       busEpoch: h.eventBus.busEpoch,
       scopeFilterFingerprint: fp,
     });
-    const subResp = h.sent.find((m) => m.type === "events.subscribe.response");
-    expect(subResp?.type).toBe("events.subscribe.response");
-    const subId =
-      subResp?.type === "events.subscribe.response" ? subResp.payload.subscriptionId : "";
+    const subResp = expectMessage(h.sent, "events.subscribe.response");
+    const subId = subResp.payload.subscriptionId;
     expect(subId).toBeTruthy();
 
     h.eventBus.publish({
@@ -194,13 +196,10 @@ describe("EventsSession headless RPCs", () => {
       scopeFilterFingerprint: fp,
       deliveredSeq: 6,
     });
-    const ackResp = h.sent.find((m) => m.type === "events.ack.response");
-    expect(ackResp?.type).toBe("events.ack.response");
-    if (ackResp?.type === "events.ack.response") {
-      expect(ackResp.payload.deliveredSeq).toBe(6);
-      expect(ackResp.payload.cursor.busEpoch).toBe(h.eventBus.busEpoch);
-      expect(ackResp.payload.cursor.scopeFilterFingerprint).toBe(fp);
-    }
+    const ackResp = expectMessage(h.sent, "events.ack.response");
+    expect(ackResp.payload.deliveredSeq).toBe(6);
+    expect(ackResp.payload.cursor.busEpoch).toBe(h.eventBus.busEpoch);
+    expect(ackResp.payload.cursor.scopeFilterFingerprint).toBe(fp);
 
     // 5. Unsubscribe stops further delivery
     h.sent.length = 0;
@@ -209,11 +208,8 @@ describe("EventsSession headless RPCs", () => {
       requestId: "req-unsub",
       subscriptionId: subId,
     });
-    const unsubResp = h.sent.find((m) => m.type === "events.unsubscribe.response");
-    expect(unsubResp?.type).toBe("events.unsubscribe.response");
-    if (unsubResp?.type === "events.unsubscribe.response") {
-      expect(unsubResp.payload.removed).toBe(true);
-    }
+    const unsubResp = expectMessage(h.sent, "events.unsubscribe.response");
+    expect(unsubResp.payload.removed).toBe(true);
 
     h.eventBus.publish({
       topic: "agent.turn.started",
@@ -229,11 +225,8 @@ describe("EventsSession headless RPCs", () => {
       topic: "custom.cli.ping",
       payload: { hello: "world", apiKey: "sk-live-secret1234567890abcd" },
     });
-    const emitResp = h.sent.find((m) => m.type === "events.emit.response");
-    expect(emitResp?.type).toBe("events.emit.response");
-    if (emitResp?.type === "events.emit.response") {
-      expect((emitResp.payload.event.payload as Record<string, unknown>).apiKey).toBe("[REDACTED]");
-    }
+    const emitResp = expectMessage(h.sent, "events.emit.response");
+    expect((emitResp.payload.event.payload as Record<string, unknown>).apiKey).toBe("[REDACTED]");
 
     h.handle({
       type: "events.emit.request",

@@ -12,6 +12,9 @@ export interface WasmUiReply {
   error?: string;
 }
 
+/** Passed to the process that runs the guest. */
+export const UI_GUEST_ARG = "--ui-wasm-guest";
+
 const MAX_MODULE_BYTES = 512 * 1024;
 const MAX_MESSAGE_BYTES = 512 * 1024;
 const MAX_MEMORY_PAGES = 256;
@@ -66,6 +69,28 @@ export function checkUiWasmAbi(bytes: Uint8Array): void {
     return Array.from(values, (value) => names[0x7f - value]).join(",");
   }
 
+  function checkTable(): void {
+    const count = uint();
+    if (count > 1) throw new Error("Too many UI WASM tables");
+    if (count === 1) {
+      if (bytes[pos++] !== 0x70) throw new Error("Expected funcref table");
+      limits(MAX_TABLE_ELEMENTS);
+    }
+  }
+
+  function checkExports(): void {
+    for (let n = uint(); n > 0; n--) {
+      const name = decoder.decode(vector());
+      const kind = bytes[pos++]!;
+      const index = uint();
+      if (kind !== 0 || !expectedSignatures.has(name)) continue;
+      const funcType = functions[index];
+      if (funcType === undefined || types[funcType] !== expectedSignatures.get(name)) {
+        throw new Error("Invalid UI WASM export signature: " + name);
+      }
+    }
+  }
+
   let sawMemory = false;
   while (pos < bytes.length) {
     const id = bytes[pos++]!;
@@ -85,28 +110,13 @@ export function checkUiWasmAbi(bytes: Uint8Array): void {
     } else if (id === 3) {
       for (let n = uint(); n > 0; n--) functions.push(uint());
     } else if (id === 4) {
-      const count = uint();
-      if (count > 1) throw new Error("Too many UI WASM tables");
-      if (count === 1) {
-        if (bytes[pos++] !== 0x70) throw new Error("Expected funcref table");
-        limits(MAX_TABLE_ELEMENTS);
-      }
+      checkTable();
     } else if (id === 5) {
       if (uint() !== 1) throw new Error("Expected one UI WASM memory");
       limits(MAX_MEMORY_PAGES);
       sawMemory = true;
     } else if (id === 7) {
-      for (let n = uint(); n > 0; n--) {
-        const name = decoder.decode(vector());
-        const kind = bytes[pos++]!;
-        const index = uint();
-        if (kind === 0 && expectedSignatures.has(name)) {
-          const funcType = functions[index];
-          if (funcType === undefined || types[funcType] !== expectedSignatures.get(name)) {
-            throw new Error("Invalid UI WASM export signature: " + name);
-          }
-        }
-      }
+      checkExports();
     } else if (id === 8) {
       throw new Error("UI WASM start function is forbidden");
     }
@@ -174,7 +184,9 @@ function createUiGuest(encoded: string) {
 }
 
 let guest: ReturnType<typeof createUiGuest> | undefined;
-if (typeof process.send === "function") {
+// The daemon imports this module for the ABI check and has its own parent channel: only serve when
+// this process was started as the guest.
+if (process.argv[2] === UI_GUEST_ARG && typeof process.send === "function") {
   process.on("message", (message: WasmUiRequest) => {
     try {
       if (message.module) guest = createUiGuest(message.module);

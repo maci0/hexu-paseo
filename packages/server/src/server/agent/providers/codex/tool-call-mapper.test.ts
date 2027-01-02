@@ -314,30 +314,35 @@ describe("codex tool-call mapper", () => {
     ["sendInput", "Message sub-agent"],
     ["closeAgent", "Close sub-agent"],
     ["resumeAgent", "Resume sub-agent"],
-  ] as const)("labels %s collaboration control items and summarizes multiple targets", (tool, label) => {
-    const item = mapCodexToolCallFromThreadItem({
-      type: "collabAgentToolCall",
-      id: `call-${tool}`,
-      tool,
-      prompt: null,
-      status: "completed",
-      receiverThreadIds: ["child-1", "child-2"],
-      agentsStates: {
-        "child-1": { status: "completed" },
-        "child-2": { status: "completed" },
-      },
-    });
-    expect(item).toMatchObject({
-      callId: `call-${tool}`,
-      name: label,
-      detail: {
-        type: "sub_agent",
-        subAgentType: label,
-        description: "2 sub-agents",
-      },
-    });
-    expect(item?.detail.type === "sub_agent" ? item.detail.childSessionId : undefined).toBeUndefined();
-  });
+  ] as const)(
+    "labels %s collaboration control items and summarizes multiple targets",
+    (tool, label) => {
+      const item = mapCodexToolCallFromThreadItem({
+        type: "collabAgentToolCall",
+        id: `call-${tool}`,
+        tool,
+        prompt: null,
+        status: "completed",
+        receiverThreadIds: ["child-1", "child-2"],
+        agentsStates: {
+          "child-1": { status: "completed" },
+          "child-2": { status: "completed" },
+        },
+      });
+      expect(item).toMatchObject({
+        callId: `call-${tool}`,
+        name: label,
+        detail: {
+          type: "sub_agent",
+          subAgentType: label,
+          description: "2 sub-agents",
+        },
+      });
+      expect(
+        item?.detail.type === "sub_agent" ? item.detail.childSessionId : undefined,
+      ).toBeUndefined();
+    },
+  );
 
   it("maps collabAgentToolCall into canonical sub-agent detail", () => {
     const item = mapCodexToolCallFromThreadItem({

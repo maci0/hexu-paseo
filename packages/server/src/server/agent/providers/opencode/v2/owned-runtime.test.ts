@@ -239,6 +239,11 @@ test("a later runtime continues on the helper an earlier daemon left, and stops 
   const later = new V2Runtime(options);
   try {
     const { server } = await earlier.acquire();
+    if (process.platform === "win32") {
+      // Nothing outlives the daemon on Windows, so there is no helper to continue on.
+      expect(server).toBeUndefined();
+      return;
+    }
     const [first, second] = await Promise.all([
       later.acquire({ adopt: server }),
       later.acquire({ adopt: server }),
