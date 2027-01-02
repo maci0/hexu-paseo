@@ -23,6 +23,7 @@ import {
   ROWS_AFTER_UNBOUNDED_SQL,
   ROWS_BEFORE_SQL,
   ROWS_BEFORE_UNBOUNDED_SQL,
+  RUNNING_TOOL_CALLS_SQL,
   SqliteTimelineBackend,
   TEXT_EXACT_SQL,
   TEXT_FILTERED_SQL,
@@ -912,6 +913,51 @@ it("indexes existing prompts and finds the first active match after reopening", 
     const backend = new SqliteTimelineBackend(database);
     expect(backend.findPromptSeq(scope, "shared")).toBe(1);
     expect(backend.findPromptSeq(scope, "retired")).toBeUndefined();
+  } finally {
+    database.close();
+  }
+});
+
+it("finds running tool calls without reading the finished ones, in a database that predates the index", () => {
+  const path = nextTestDatabasePath();
+  const oldSchema = { ...timelineSchema, migrations: timelineSchema.migrations.slice(0, -1) };
+  const original = openDaemonDatabase({ path, modules: [oldSchema], logger: createTestLogger() });
+  try {
+    const backend = new SqliteTimelineBackend(original);
+    backend.create(scope, {});
+    backend.append(scope, [
+      entry(tool("done", "completed"), { turnId: "t1" }),
+      entry(tool("open", "running"), { turnId: "t1" }),
+      entry(tool("later", "running"), { turnId: "t2" }),
+    ]);
+  } finally {
+    original.close();
+  }
+
+  const database = openTestTimelineDatabase(path);
+  try {
+    const backend = new SqliteTimelineBackend(database);
+    const running = (turnId?: string) =>
+      backend
+        .listRunningToolCalls(scope, turnId ? { turnId } : undefined)
+        .map(({ item }) => (item.type === "tool_call" ? item.callId : item.type));
+    expect(running()).toEqual(["open", "later"]);
+    expect(running("t2")).toEqual(["later"]);
+
+    backend.append(scope, [entry(tool("open", "completed"), { turnId: "t1" })]);
+    expect(running()).toEqual(["later"]);
+
+    const plan = database.read((sql) =>
+      sql.all<{ detail: string }>(`EXPLAIN QUERY PLAN ${RUNNING_TOOL_CALLS_SQL}`, 1),
+    );
+    expect(plan.map((row) => row.detail)).toEqual([
+      expect.stringContaining("timeline_rows_running_tool"),
+    ]);
+
+    // The query names the index, so a lookup that scans the chat instead would still succeed here.
+    database.write((sql) => sql.exec("DROP INDEX timeline_rows_running_tool"));
+    expect(() => running()).toThrow("timeline_rows_running_tool");
+    expect(() => running("t2")).toThrow("timeline_rows_running_tool");
   } finally {
     database.close();
   }

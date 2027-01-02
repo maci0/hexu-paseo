@@ -2,7 +2,7 @@ import { constants as bufferConstants } from "node:buffer";
 import { awaitLater } from "../../../../utils/await-later.js";
 import { assignTaskNotificationReplayIds } from "./task-notification-tool-call.js";
 import fs, { type FileHandle } from "node:fs/promises";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate as scheduleImmediate } from "node:timers";
 import path from "node:path";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import {
@@ -17,10 +17,67 @@ import {
 
 const READ_CHUNK_BYTES = 1024 * 1024;
 // Async iteration between reads uses microtasks, including work inside the consumer.
-const REPLAY_SLICE_MS = 10;
+const REPLAY_SLICE_MS = 4;
 // JSON permits Unicode escapes in keys. Parse ambiguous records before routing them.
 const UNICODE_ESCAPE = Buffer.from("\\u");
 const IS_SIDECHAIN_KEY = Buffer.from('"isSidechain"');
+// Claude Code records a screenshot as `source.data` and again as `toolUseResult.file.base64`.
+const IMAGE_DATA_KEYS = [Buffer.from('"data":"'), Buffer.from('"base64":"')];
+const MIN_OMITTED_IMAGE_BYTES = 4096;
+const BASE64_HEAD_BYTES = 64;
+const BASE64_HEAD = /^[A-Za-z0-9+/]+$/;
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+
+const replaysWaiting: (() => void)[] = [];
+let sliceStartedAt = 0;
+
+function startNextSlice(): void {
+  sliceStartedAt = performance.now();
+  replaysWaiting.shift()!();
+  if (replaysWaiting.length > 0) scheduleImmediate(startNextSlice);
+}
+
+/** Replays take turns: one slice per event-loop turn in total, however many sessions resume. */
+function nextReplaySlice(): Promise<void> {
+  return new Promise((resolve) => {
+    if (replaysWaiting.push(resolve) === 1) scheduleImmediate(startNextSlice);
+  });
+}
+
+function replaySliceSpent(): boolean {
+  return performance.now() - sliceStartedAt >= REPLAY_SLICE_MS;
+}
+
+/** The string value at `from` if it is a large base64 payload, as the offset of its closing quote. */
+function imageDataEnd(record: Buffer, from: number): number | null {
+  const end = record.indexOf(QUOTE, from);
+  if (end - from < MIN_OMITTED_IMAGE_BYTES || record[end - 1] === BACKSLASH) return null;
+  return BASE64_HEAD.test(record.toString("latin1", from, from + BASE64_HEAD_BYTES)) ? end : null;
+}
+
+/** Decodes a record with its image payloads emptied, so they are neither decoded nor parsed. */
+export function decodeWithoutImages(record: Buffer): string {
+  if (record.length < MIN_OMITTED_IMAGE_BYTES) return record.toString("utf8");
+  const omitted: { start: number; end: number }[] = [];
+  for (const key of IMAGE_DATA_KEYS) {
+    let at = record.indexOf(key);
+    while (at !== -1) {
+      const start = at + key.length;
+      const end = imageDataEnd(record, start);
+      if (end !== null) omitted.push({ start, end });
+      at = record.indexOf(key, end ?? start);
+    }
+  }
+  omitted.sort((a, b) => a.start - b.start);
+  let text = "";
+  let from = 0;
+  for (const { start, end } of omitted) {
+    text += record.toString("utf8", from, start);
+    from = end;
+  }
+  return text + record.toString("utf8", from);
+}
 
 interface TranscriptEntry extends ClaudeReplayEntry {
   isSidechain?: unknown;
@@ -254,7 +311,7 @@ function handleSingleChunkSidechainLine(
   }
   const scan = scanRangeForSidechainTrue(buffer, start, end, count, nextKeyIdx);
   if (scan.mayBeSidechain || buffer.subarray(start, end).includes(UNICODE_ESCAPE)) {
-    const entry = parseRecord(buffer.toString("utf8", start, end));
+    const entry = parseRecord(decodeWithoutImages(buffer.subarray(start, end)));
     recordSidechainEntry(
       entry,
       file,
@@ -293,7 +350,7 @@ async function scanSidechainFile(
     const { bytesRead: count } = await fd.read(buffer, 0, toRead, null);
     if (count === 0) break;
     remaining -= count;
-    let sliceStartedAt = performance.now();
+    await nextReplaySlice();
     let nextKeyIdx = findNextSidechainKey(buffer, 0, count);
     let start = 0;
     let end: number;
@@ -339,12 +396,8 @@ async function scanSidechainFile(
         pending.oversized = false;
       }
       start = end + 1;
-      if (
-        (didParse || (++linesSinceYieldCheck & 63) === 0) &&
-        performance.now() - sliceStartedAt >= REPLAY_SLICE_MS
-      ) {
-        await setImmediate();
-        sliceStartedAt = performance.now();
+      if ((didParse || (++linesSinceYieldCheck & 63) === 0) && replaySliceSpent()) {
+        await nextReplaySlice();
       }
     }
     appendTrailingChunk(buffer, start, count, pending);
@@ -382,14 +435,11 @@ async function scanWorkflowFile(
     const { bytesRead: count } = await fd.read(buffer, 0, toRead, null);
     if (count === 0) break;
     remaining -= count;
-    let sliceStartedAt = performance.now();
+    await nextReplaySlice();
     let start = 0;
     let end: number;
     while ((end = buffer.indexOf(10, start)) !== -1 && end < count) {
-      if (performance.now() - sliceStartedAt >= REPLAY_SLICE_MS) {
-        await setImmediate();
-        sliceStartedAt = performance.now();
-      }
+      if (replaySliceSpent()) await nextReplaySlice();
       pending.length += end - start;
       if (
         !pending.oversized &&
@@ -398,7 +448,7 @@ async function scanWorkflowFile(
       ) {
         const entry =
           pending.pieces.length === 0
-            ? parseRecord(buffer.toString("utf8", start, end))
+            ? parseRecord(decodeWithoutImages(buffer.subarray(start, end)))
             : (pending.pieces.push(buffer.subarray(start, end)),
               parseRecordBuffer({ pieces: pending.pieces, length: pending.length }));
         recordWorkflowEntry(entry, file, offset, pending.length, locations);
@@ -425,6 +475,7 @@ async function scanWorkflowFile(
 function indexedRecords(
   locations: readonly RecordLocation[],
   descriptors: ReadonlyMap<string, FileHandle>,
+  images: ReplayImages,
 ): AsyncIterable<TranscriptEntry> {
   return {
     [Symbol.asyncIterator]() {
@@ -438,7 +489,6 @@ function indexedRecords(
     let windowOffset = 0;
     let windowLength = 0;
     let windowBytes: Buffer | undefined;
-    let sliceStartedAt = performance.now();
     for (const location of locations) {
       if (
         windowFile !== location.file ||
@@ -456,14 +506,15 @@ function indexedRecords(
         windowFile = location.file;
         windowOffset = location.offset;
         windowLength = windowBytes.length;
-        sliceStartedAt = performance.now();
-      }
-      if (performance.now() - sliceStartedAt >= REPLAY_SLICE_MS) {
-        await setImmediate();
-        sliceStartedAt = performance.now();
+        await nextReplaySlice();
+      } else if (replaySliceSpent()) {
+        await nextReplaySlice();
       }
       const start = location.offset - windowOffset;
-      const entry = parseRecord(windowBytes!.toString("utf8", start, start + location.length));
+      const record = windowBytes!.subarray(start, start + location.length);
+      const entry = parseRecord(
+        images === "omit" ? decodeWithoutImages(record) : record.toString("utf8"),
+      );
       if (entry) yield entry;
     }
   }
@@ -496,11 +547,11 @@ function parseRecordBuffer(input: {
   length: number;
 }): TranscriptEntry | null {
   try {
-    const line =
-      input.pieces.length === 1
-        ? input.pieces[0]!.toString("utf8")
-        : Buffer.concat(input.pieces, input.length).toString("utf8");
-    return parseRecord(line);
+    return parseRecord(
+      decodeWithoutImages(
+        input.pieces.length === 1 ? input.pieces[0]! : Buffer.concat(input.pieces, input.length),
+      ),
+    );
   } catch {
     return null;
   }
@@ -525,14 +576,20 @@ async function readOptionalFile(file: string): Promise<string | null> {
   }
 }
 
+/** `omit` empties image payloads, which are most of a long transcript's bytes. */
+export type ReplayImages = "read" | "omit";
+
 /** Discover sources without retaining transcript contents. Unrelated sidechains stay excluded
  * by the replay ownership resolver; workflow children retain their separate run ownership. */
 export interface ClaudeReplayHistory {
   parentEntries: AsyncIterable<TranscriptEntry>;
+  /** `parentEntries` without image payloads, for passes that read only how tool calls relate. */
+  parentFactEntries: AsyncIterable<TranscriptEntry>;
   subagents: {
     agentId: string;
     meta: ClaudeSubagentMeta | null;
     entries: AsyncIterable<TranscriptEntry>;
+    factEntries: AsyncIterable<TranscriptEntry>;
   }[];
   workflows: ClaudeWorkflowRun[];
   workflowEntriesByRunId: Map<string, AsyncIterable<TranscriptEntry>>;
@@ -543,10 +600,11 @@ export interface ClaudeReplayHistory {
 export async function withClaudeReplayHistory<T>(
   historyPath: string,
   consume: (history: ClaudeReplayHistory) => Promise<T>,
+  images: ReplayImages = "read",
 ): Promise<T> {
   const descriptors = new Map<string, FileHandle>();
   try {
-    return await consume(await indexHistory(historyPath, descriptors));
+    return await consume(await indexHistory(historyPath, descriptors, images));
   } finally {
     await closeReplaySources(descriptors.values());
   }
@@ -608,6 +666,7 @@ function recordDiscoveredFile(
 async function indexHistory(
   historyPath: string,
   descriptors: Map<string, FileHandle>,
+  images: ReplayImages,
 ): Promise<ClaudeReplayHistory> {
   const sessionDirectory = path.join(
     path.dirname(historyPath),
@@ -704,14 +763,16 @@ async function indexHistory(
       if (b.timestampMs === null) return -1;
       return a.timestampMs - b.timestampMs;
     });
-    workflowEntriesByRunId.set(runId, indexedRecords(locations, descriptors));
+    workflowEntriesByRunId.set(runId, indexedRecords(locations, descriptors, images));
   });
   return {
-    parentEntries: indexedRecords(parentLocations, descriptors),
+    parentEntries: indexedRecords(parentLocations, descriptors, images),
+    parentFactEntries: indexedRecords(parentLocations, descriptors, "omit"),
     subagents: [...locationsByAgentId].map(([agentId, locations]) => ({
       agentId,
       meta: metaByAgentId.get(agentId) ?? null,
-      entries: indexedRecords(locations, descriptors),
+      entries: indexedRecords(locations, descriptors, images),
+      factEntries: indexedRecords(locations, descriptors, "omit"),
     })),
     workflows: await workflowsPromise,
     workflowEntriesByRunId,

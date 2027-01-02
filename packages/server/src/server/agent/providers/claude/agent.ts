@@ -2078,7 +2078,10 @@ export class ClaudeAgentClient implements AgentClient {
       rewindSdk: this.rewindSdk,
     });
     try {
-      await session.ensureHistoryReady();
+      // Taking over a running process starts a query, after which the history cannot be read again.
+      const liveStateOnly =
+        options?.historyStored === true && !launchContext?.processHost?.interrupted;
+      await session.ensureHistoryReady(liveStateOnly);
       await session.takeOverInterruptedProcess();
       return session;
     } catch (error) {
@@ -3365,6 +3368,8 @@ class ClaudeAgentSession implements AgentSession {
     // Reading the transcript again resets state that a running query relies on.
     if (this.historyReleased && !this.query && !this.queryStart) {
       this.resetPersistedHistoryReplayState();
+      // Calls the first read left open would otherwise not be reported again.
+      this.toolUseCache.clear();
       this.historyReady = null;
     }
     await this.ensureHistoryReady();
@@ -6936,12 +6941,13 @@ class ClaudeAgentSession implements AgentSession {
     }
   }
 
-  ensureHistoryReady(): Promise<void> {
+  /** `liveStateOnly` leaves the history itself unread until `streamHistory` asks for it. */
+  ensureHistoryReady(liveStateOnly = false): Promise<void> {
     if (!this.historyReady) {
       if (!this.historySessionId) {
         this.historyReady = Promise.resolve();
       } else {
-        const load = this.loadPersistedHistory(this.historySessionId);
+        const load = this.loadPersistedHistory(this.historySessionId, liveStateOnly);
         const pending = load.catch((error) => {
           if (this.historyReady === pending) {
             this.historyReady = null;
@@ -6974,7 +6980,7 @@ class ClaudeAgentSession implements AgentSession {
     this.historyReleaseTimer.unref();
   }
 
-  private async loadPersistedHistory(sessionId: string): Promise<void> {
+  private async loadPersistedHistory(sessionId: string, liveStateOnly = false): Promise<void> {
     let historyPath: string | null = null;
     this.historyReleased = false;
     this.replayingHistory = true;
@@ -6988,7 +6994,7 @@ class ClaudeAgentSession implements AgentSession {
         );
         return;
       }
-      await withClaudeReplayHistory(historyPath, async (history) => {
+      const consume = async (history: ClaudeReplayHistory) => {
         const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] =
           [];
         const replay = await this.ingestPersistedSidechains(history, providerSubagentEvents);
@@ -6997,6 +7003,10 @@ class ClaudeAgentSession implements AgentSession {
           replay,
           providerSubagentEvents,
         );
+        if (liveStateOnly) {
+          this.historyReleased = true;
+          return;
+        }
         if (providerSubagentEvents.length > 0) {
           this.persistedProviderSubagentEvents = [
             ...this.persistedProviderSubagentEvents,
@@ -7008,7 +7018,8 @@ class ClaudeAgentSession implements AgentSession {
           this.persistedHistory = [...this.persistedHistory, ...timeline];
           this.historyPending = true;
         }
-      });
+      };
+      await withClaudeReplayHistory(historyPath, consume, liveStateOnly ? "omit" : "read");
       this.scheduleHistoryRelease();
     } catch (error) {
       this.resetPersistedHistoryReplayState();
@@ -7059,7 +7070,7 @@ class ClaudeAgentSession implements AgentSession {
       if (toolCallId) sidecarToolCallIdsByTaskId.set(agentId, toolCallId);
     }
     const parentFacts = await readClaudeReplayParentFacts(
-      history.parentEntries,
+      history.parentFactEntries,
       sidecarToolCallIdsByTaskId,
     );
 
@@ -7070,7 +7081,7 @@ class ClaudeAgentSession implements AgentSession {
       subagents.push({
         ...subagent,
         parentFacts: await readClaudeReplayParentFacts(
-          subagent.entries,
+          subagent.factEntries,
           sidecarToolCallIdsByTaskId,
         ),
       });
@@ -7084,7 +7095,7 @@ class ClaudeAgentSession implements AgentSession {
       ...subagentReplay.observations,
       ...(await observeReplayWorkflows({
         workflows: history.workflows,
-        parentEntries: history.parentEntries,
+        parentEntries: history.parentFactEntries,
         entriesByRunId: history.workflowEntriesByRunId,
         convertEntry: (entry) => this.convertHistoryEntry(entry),
       })),

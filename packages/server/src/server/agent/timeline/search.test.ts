@@ -338,10 +338,8 @@ describe("indexed timeline search", () => {
     const path = nextTestDatabasePath();
     const open = (schema: typeof timelineSchema) =>
       openDaemonDatabase({ path, modules: [schema], logger: createTestLogger() });
-    const before = open({
-      ...timelineSchema,
-      migrations: timelineSchema.migrations.slice(0, -1),
-    });
+    // The migration that clears them is the ninth.
+    const before = open({ ...timelineSchema, migrations: timelineSchema.migrations.slice(0, 8) });
     new SqliteTimelineBackend(before).create(scope, { epoch: "e" });
     before.write((sql) =>
       sql.run(

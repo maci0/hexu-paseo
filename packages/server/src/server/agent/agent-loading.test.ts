@@ -89,8 +89,8 @@ test("loads archived records for history and active records with the interactive
     await ensureAgentLoaded(active.id, { agentManager: manager, agentStorage: storage, logger });
 
     expect(resumeOptions).toEqual([
-      { purpose: "history", authoritativeConfig: true },
-      { purpose: "interactive", authoritativeConfig: true },
+      { purpose: "history", authoritativeConfig: true, historyStored: true },
+      { purpose: "interactive", authoritativeConfig: true, historyStored: true },
     ]);
     expect(resolvedWorkspaceIds).toEqual(["workspace-active"]);
     expect(launchContexts[2]?.approveProjectResources).toBeUndefined();
@@ -639,15 +639,17 @@ test("timeline reads of stored history leave the provider closed until a prompt 
       manager.tryRunOutOfBand(agent.id, "second prompt"),
     ]);
     // Ordinary prompts leave loading to dispatch. Only commands need a provider here.
-    expect(purposes).toEqual([{ purpose: "interactive", authoritativeConfig: true }]);
+    expect(purposes).toEqual([
+      { purpose: "interactive", authoritativeConfig: true, historyStored: true },
+    ]);
     await Promise.all([
       manager.tryRunOutOfBand(agent.id, "/first"),
       manager.tryRunOutOfBand(agent.id, "/second"),
     ]);
     // Concurrent commands share one interactive resume after the removed-cwd read.
     expect(purposes).toEqual([
-      { purpose: "interactive", authoritativeConfig: true },
-      { purpose: "interactive", authoritativeConfig: true },
+      { purpose: "interactive", authoritativeConfig: true, historyStored: true },
+      { purpose: "interactive", authoritativeConfig: true, historyStored: true },
     ]);
   } finally {
     await ctx.cleanup();

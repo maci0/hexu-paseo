@@ -500,6 +500,11 @@ export interface AgentResumeSessionOptions {
    * provider defaults) rather than a partial patch over persistence metadata.
    */
   authoritativeConfig?: boolean;
+  /**
+   * The caller already stores this session's history, so the provider may restore only what a live
+   * session needs. `streamHistory` must still replay all of it when called.
+   */
+  historyStored?: boolean;
   /** See AgentCreateSessionOptions.configuredModelIds. */
   configuredModelIds?: readonly string[];
 }
