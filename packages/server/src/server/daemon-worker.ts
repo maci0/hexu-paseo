@@ -13,6 +13,15 @@ import { startThreadpoolAndDropDefaultSize } from "./daemon-threadpool.js";
 
 process.title = "Paseo Daemon";
 
+/** How long a stop may take before the worker exits anyway. */
+const STOP_DEADLINE_MS = 10_000;
+/**
+ * The same for a stop that keeps agents. Supervisors through v1.0.13 keep running across upgrades
+ * and kill the worker's whole process tree, those agents included, 10 s after asking it to stop.
+ * Exiting first, with time to spare on a busy machine, keeps them.
+ */
+const STOP_DEADLINE_KEEPING_AGENTS_MS = 7_000;
+
 type SupervisorLifecycleMessage =
   | {
       type: "paseo:shutdown";
@@ -200,13 +209,18 @@ async function main() {
       );
 
       shutdownPromise = (async () => {
+        // On Windows no agent outlives the worker, so the supervisor's tree kill has to end them.
+        const deadlineMs =
+          keepAgents && process.platform !== "win32"
+            ? STOP_DEADLINE_KEEPING_AGENTS_MS
+            : STOP_DEADLINE_MS;
         const forceExit = setTimeout(() => {
           logger.warn(
             { signal, reason, ...getProcessDiagnostics() },
             "Forcing shutdown - HTTP server didn't close in time",
           );
           process.exit(1);
-        }, 10000);
+        }, deadlineMs);
 
         try {
           if (!daemon) {

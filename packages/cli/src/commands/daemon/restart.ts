@@ -3,6 +3,7 @@ import {
   readDaemonInstance,
   isSameDaemonInstance,
   DaemonInstanceError,
+  guardAgentsOfOverdueWorker,
   retryUnconfirmedTerminalCleanup,
   TerminalCleanupNotConfirmedError,
 } from "@getpaseo/server/daemon-control";
@@ -76,16 +77,14 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
   try {
     workerPid = (await client.getDaemonStatus({ timeout: remaining() })).pid;
     await checkSupervisor();
-    try {
-      await client.restartServer("cli_restart", undefined, {
-        timeout: remaining(),
-        killTerminals,
-        killAgents,
-      });
-      acknowledged = true;
-    } catch (error) {
-      if (!isReconnectFailure(error)) throw error;
-    }
+    const guardAgents =
+      instance && !killAgents ? await guardAgentsOfOverdueWorker(workerPid) : () => {};
+    acknowledged = await requestRestart(client, {
+      timeout: remaining(),
+      killTerminals,
+      killAgents,
+    });
+    guardAgents();
   } finally {
     await client.close();
   }
@@ -138,6 +137,20 @@ export async function runRestartCommand(options: CommandOptions, _command: Comma
     code: "RESTART_NOT_CONFIRMED",
     message: `Replacement was not confirmed for ${describeDaemonTarget(target)}. Restart acknowledged: ${acknowledged}. Last observation: ${String(lastError)}`,
   };
+}
+
+/** False when the connection ended before the daemon acknowledged the request. */
+async function requestRestart(
+  client: Awaited<ReturnType<typeof connectToDaemon>>,
+  options: Parameters<typeof client.restartServer>[2],
+): Promise<boolean> {
+  try {
+    await client.restartServer("cli_restart", undefined, options);
+    return true;
+  } catch (error) {
+    if (!isReconnectFailure(error)) throw error;
+    return false;
+  }
 }
 
 function isReconnectFailure(error: unknown): boolean {

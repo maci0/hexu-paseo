@@ -211,6 +211,26 @@ describe
       expect(await readdir(path.join(lab.home, "runtime", "agent-processes"))).toEqual([]);
     });
 
+    test.for([
+      { left: "background work", settled: false, lost: [SURVIVABLE_AGENT_ID] },
+      { left: "nothing", settled: true, lost: [] },
+    ])("a process that died between turns with $left under way", async (row, { lab, expect }) => {
+      const left = await lab.runDaemonUntilDeath(`
+      agent.host.beginTurn("turn");
+      await agent.send({ type: "say", text: "done" });
+      await agent.read(2);
+      agent.recorded(null, ${row.settled});
+      await agent.send({ type: "say", text: "flushes the recorded state" });
+      await crash();
+    `);
+      process.kill(left.pid, "SIGKILL");
+      await waitForProcessExit(left);
+      const store = openStore(lab.home);
+      await store.collect();
+      expect(store.interruptedAgentIds()).toEqual([]);
+      expect(store.lostAgentIds()).toEqual(row.lost);
+    });
+
     test("a daemon that stops for good ends what earlier daemons left", async ({ lab, expect }) => {
       const left = await lab.runDaemonUntilDeath(`
       agent.host.beginTurn("turn");

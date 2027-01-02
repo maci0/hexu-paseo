@@ -117,8 +117,8 @@ export class SurvivableAgent {
   }
 
   /** Records everything read so far, as the daemon does once its timeline holds it. */
-  recorded(turnId: string | null): void {
-    const event = this.host.handled(this.last!._paseoOffset!, { turnId, settled: turnId === null });
+  recorded(turnId: string | null, settled = turnId === null): void {
+    const event = this.host.handled(this.last!._paseoOffset!, { turnId, settled });
     if (event.type === "process_output_handled") event.save();
   }
 }

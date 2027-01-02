@@ -1,12 +1,12 @@
 import type { Logger } from "pino";
 import type { AgentProvider } from "../agent-sdk-types.js";
 import { AgentProcessHost } from "./agent-process-host.js";
-import type { ProcessFiles } from "./internal/process-files.js";
 import { installDaemonExitGuard } from "./internal/surviving-child-process.js";
 import {
   endProcess,
+  hasWorkUnderWay,
   processDirectory,
-  readRunning,
+  readLeftovers,
   type InterruptedProcess,
 } from "./leftover-processes.js";
 
@@ -20,6 +20,7 @@ export class AgentProcessStore {
   private readonly directory: string;
   private readonly logger: Logger;
   private readonly interrupted = new Map<string, InterruptedProcess>();
+  private lost: string[] = [];
   private readonly takenOver = new Set<string>();
   private readonly activeHosts = new Map<string, Set<AgentProcessHost>>();
 
@@ -35,9 +36,21 @@ export class AgentProcessStore {
    * Call once, before any agent opens.
    */
   async collect(): Promise<void> {
-    for (const found of await readRunning(this.directory)) {
+    const { running, lostAgentIds } = await readLeftovers(this.directory);
+    this.lost = lostAgentIds;
+    if (lostAgentIds.length > 0) {
+      this.logger.warn(
+        { count: lostAgentIds.length, agentIds: lostAgentIds },
+        "Agent processes an earlier daemon left died with work under way",
+      );
+    }
+    for (const found of running) {
       const { agentId } = found.record;
-      if (!this.interrupted.has(agentId) && (await isTakeoverPossible(found.files))) {
+      if (
+        !this.interrupted.has(agentId) &&
+        !(await found.files.inputUncertain()) &&
+        (await hasWorkUnderWay(found.files))
+      ) {
         this.interrupted.set(agentId, found);
       } else {
         void this.abandon(found);
@@ -48,6 +61,11 @@ export class AgentProcessStore {
   /** Agents whose process still works and has not been taken over. */
   interruptedAgentIds(): string[] {
     return [...this.interrupted.keys()];
+  }
+
+  /** Agents whose process died with a turn or background work under way. */
+  lostAgentIds(): string[] {
+    return this.lost;
   }
 
   /** Servers an earlier daemon started, in which agents waiting to be taken over still work. */
@@ -175,14 +193,4 @@ export class AgentProcessStore {
       );
     }
   }
-}
-
-async function isTakeoverPossible(files: ProcessFiles): Promise<boolean> {
-  if ((await files.retired()) || (await files.inputUncertain())) return false;
-  try {
-    await files.restore();
-  } catch {
-    return false;
-  }
-  return !files.state.settled;
 }

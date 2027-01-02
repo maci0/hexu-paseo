@@ -212,6 +212,9 @@ jobs:
           src/server/session.workspaces.test.ts
           src/server/session.workspace-git-watch.test.ts
           src/utils/project-icon.test.ts
+      - name: Verify agents survive a reload whose worker does not stop
+        working-directory: packages/server
+        run: ../../node_modules/.bin/vitest run src/server/daemon-e2e/reload-overrun.e2e.test.ts
       - name: Run CLI unit tests
         run: npm run test:unit --workspace=@getpaseo/cli
       - name: Run server unit tests

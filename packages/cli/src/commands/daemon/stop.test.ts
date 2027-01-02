@@ -10,6 +10,7 @@ import { createStopCommandRunner, type StopCommandDeps } from "./stop.js";
 // advertise terminalsSurviveRestart, and that records any shutdown it is asked for.
 function createFakeDaemon(
   features: { terminalsSurviveRestart?: boolean; agentsSurviveRestart?: boolean } = {},
+  workerPid = 0,
 ) {
   const shutdownRequests: Array<{ keepTerminals?: boolean; keepAgents?: boolean }> = [];
   const deps: StopCommandDeps = {
@@ -20,6 +21,14 @@ function createFakeDaemon(
         serverId: "fake-daemon",
         version: "0.11.0",
         features,
+      }),
+      getDaemonStatus: async () => ({
+        requestId: "fake-request",
+        serverId: "fake-daemon",
+        pid: workerPid,
+        nodePath: process.execPath,
+        listen: null,
+        providers: [],
       }),
       shutdownServer: async (options) => {
         shutdownRequests.push({
@@ -146,6 +155,39 @@ describe("daemon stop --keep-agents", () => {
     );
     expect(daemon.shutdownRequests).toEqual([{ keepTerminals: true, keepAgents: true }]);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "ends only a worker that does not stop, before an older supervisor kills its process tree",
+    async () => {
+      const { home, supervisor } = homeWithRunningSupervisor();
+      const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+        stdio: "ignore",
+      });
+      cleanups.push(() => worker.kill("SIGKILL"));
+      const workerEnd = new Promise((resolve) => {
+        worker.once("exit", (_code, signal) => {
+          supervisor.kill("SIGKILL");
+          resolve(signal);
+        });
+      });
+      const daemon = createFakeDaemon(
+        { terminalsSurviveRestart: true, agentsSurviveRestart: true },
+        worker.pid,
+      );
+      const result = await stop(
+        {
+          daemonTarget: { kind: "instance", home },
+          keepTerminals: true,
+          keepAgents: true,
+          timeout: "9.5",
+        },
+        daemon.deps,
+      );
+      expect(result.data).toMatchObject({ action: "stopped", pid: supervisor.pid });
+      expect(await workerEnd).toBe("SIGKILL");
+    },
+    15_000,
+  );
 
   test("rejects --force with --keep-agents before contacting the daemon", async () => {
     const daemon = createFakeDaemon({ agentsSurviveRestart: true });
